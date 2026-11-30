@@ -1,6 +1,9 @@
 import json
 import logging
+import os
 import subprocess
+import urllib.error
+import urllib.request
 from typing import Any, Dict, List, Optional
 
 import click
@@ -14,6 +17,8 @@ except ImportError:
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+DEFAULT_MANAGED_AGENT_MODEL = "gemini-4-hydrogen"
 
 
 def get_auth_token() -> str:
@@ -173,13 +178,49 @@ def find_existing_managed_agent(project: str, location: str, display_name: str) 
     return None
 
 
+def _update_managed_agent_model(project: str, location: str, display_name: str, model: str) -> None:
+    """Updates an existing Managed Agent's agent_config.model via the Agents Control Plane PATCH API."""
+    host = "aiplatform.googleapis.com" if location == "global" else f"{location}-aiplatform.googleapis.com"
+    url = (
+        f"https://{host}/v1beta1/projects/{project}/locations/{location}/agents/{display_name}"
+        "?update_mask=agent_config"
+    )
+    body = json.dumps(
+        {
+            "name": display_name,
+            "agent_config": {"type": "antigravity", "model": model},
+        }
+    ).encode("utf-8")
+    token = get_auth_token()
+    req = urllib.request.Request(
+        url,
+        data=body,
+        method="PATCH",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            resp.read()
+        logger.info(f"Updated Managed Agent '{display_name}' ({location}) model to '{model}'.")
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode("utf-8", errors="replace")
+        logger.warning(f"Failed to PATCH Managed Agent '{display_name}' model to '{model}' (HTTP {e.code}): {detail}")
+    except Exception as e:
+        logger.warning(f"Failed to PATCH Managed Agent '{display_name}' model to '{model}': {e}")
+
+
 def provision_managed_agent(
     project: str,
     location: str,
     display_name: str,
     allow_placeholder: bool = False,
+    model: str = DEFAULT_MANAGED_AGENT_MODEL,
 ) -> str:
     """Provisions a worker Managed Agent and returns the server-assigned resource ID."""
+    agent_config = {"type": "antigravity", "model": model}
     # 1. Try google.genai SDK
     try:
         from google.genai import Client
@@ -187,10 +228,16 @@ def provision_managed_agent(
         client = None
         for loc in [location, "global"] if location != "global" else ["global"]:
             try:
-                c = Client(enterprise=True, location=loc)
+                c = Client(enterprise=True, project=project, location=loc)
                 agent = c.agents.get(id=display_name)
                 if agent and hasattr(agent, "name") and agent.name:
                     logger.info(f"Found existing Managed Agent via genai SDK ({loc}): {agent.name}")
+                    current_model = getattr(getattr(agent, "agent_config", None), "model", None)
+                    if current_model != model:
+                        logger.info(
+                            f"Existing Managed Agent model ({current_model!r}) differs from target ({model!r}); updating..."
+                        )
+                        _update_managed_agent_model(project, loc, display_name, model)
                     return agent.name
                 client = c
                 break
@@ -198,12 +245,13 @@ def provision_managed_agent(
                 continue
 
         if client is None:
-            client = Client(enterprise=True, location="global")
+            client = Client(enterprise=True, project=project, location="global")
 
-        logger.info(f"Creating Managed Agent '{display_name}' via genai SDK...")
+        logger.info(f"Creating Managed Agent '{display_name}' via genai SDK (model={model})...")
         client.agents.create(
             id=display_name,
             base_agent="antigravity-preview-05-2026",
+            agent_config=agent_config,
             description="Worker Agent for Portfolio Copilot runtime skills",
         )
         agent = client.agents.get(id=display_name)
@@ -294,6 +342,11 @@ def provision_managed_agent(
     help="Display name for the worker Managed Agent",
 )
 @click.option(
+    "--model",
+    default=None,
+    help=f"Underlying Gemini model for the Managed Agent (defaults to MANAGED_AGENT_MODEL env var or {DEFAULT_MANAGED_AGENT_MODEL})",
+)
+@click.option(
     "--allow-placeholder",
     is_flag=True,
     default=False,
@@ -303,12 +356,14 @@ def deploy_managed_agent(
     project: str | None,
     location: str,
     display_name: str,
+    model: str | None = None,
     allow_placeholder: bool = False,
 ):
     if not project:
         _, project = google.auth.default()
 
-    print(f"Provisioning worker Managed Agent '{display_name}' in project {project} ({location})...")
+    resolved_model = (model or "").strip() or os.environ.get("MANAGED_AGENT_MODEL", "").strip() or DEFAULT_MANAGED_AGENT_MODEL
+    print(f"Provisioning worker Managed Agent '{display_name}' in project {project} ({location}, model={resolved_model})...")
 
     try:
         # 1. Provision or resolve server-assigned agent ID (fails loud by default)
@@ -317,6 +372,7 @@ def deploy_managed_agent(
             location,
             display_name,
             allow_placeholder=allow_placeholder,
+            model=resolved_model,
         )
 
         # 2. Store server-assigned MANAGED_AGENT_ID in Secret Manager

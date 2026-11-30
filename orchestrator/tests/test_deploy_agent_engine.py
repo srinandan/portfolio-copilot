@@ -24,3 +24,10 @@ def test_agent_framework_google_adk_constant():
     """Verifies that deploy_agent_engine config declares google-adk as framework."""
     src = inspect.getsource(deploy_agent_engine.deploy_agent_engine.callback)
     assert '"agent_framework": "google-adk"' in src
+
+
+def test_default_managed_agent_model_is_gemini_4_hydrogen():
+    """Verifies that deploy_agent_engine defaults MANAGED_AGENT_MODEL to gemini-4-hydrogen."""
+    assert deploy_agent_engine.DEFAULT_MANAGED_AGENT_MODEL == "gemini-4-hydrogen"
+    src = inspect.getsource(deploy_agent_engine.deploy_agent_engine.callback)
+    assert '"MANAGED_AGENT_MODEL": managed_agent_model' in src

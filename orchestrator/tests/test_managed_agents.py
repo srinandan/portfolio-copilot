@@ -36,18 +36,32 @@ def test_get_worker_agent_id():
 
 
 def test_build_worker_managed_agent():
-    agent = build_worker_managed_agent(
-        name="test-skill-name",
-        description="Instructions for test skill",
-        output_schema=GoalsOnboardingResult,
-        tools=[google_search],
-        agent_id="test-agent-id",
-    )
+    with patch.dict(os.environ, {}, clear=False):
+        os.environ.pop("MANAGED_AGENT_MODEL", None)
+        agent = build_worker_managed_agent(
+            name="test-skill-name",
+            description="Instructions for test skill",
+            output_schema=GoalsOnboardingResult,
+            tools=[google_search],
+            agent_id="test-agent-id",
+        )
     assert agent.name == "test_skill_name"
     assert agent.description == "Instructions for test skill"
     assert agent.agent_id == "test-agent-id"
+    assert agent.agent_config == {"type": "antigravity", "model": "gemini-4-hydrogen"}
     assert agent.output_schema == GoalsOnboardingResult
     assert google_search in agent.tools
+
+
+def test_build_worker_managed_agent_model_overrides():
+    with patch.dict(os.environ, {"MANAGED_AGENT_MODEL": "gemini-4-neon"}):
+        agent_env = build_worker_managed_agent(name="env-skill", description="desc", agent_id="a1")
+        assert agent_env.agent_config == {"type": "antigravity", "model": "gemini-4-neon"}
+
+        agent_explicit = build_worker_managed_agent(
+            name="explicit-skill", description="desc", agent_id="a1", model="gemini-4-argon"
+        )
+        assert agent_explicit.agent_config == {"type": "antigravity", "model": "gemini-4-argon"}
 
 
 def test_get_skill_tools():

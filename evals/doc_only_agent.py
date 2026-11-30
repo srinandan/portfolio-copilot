@@ -4,11 +4,12 @@ Tests the property: Can an agent with nothing but SKILL.md's text answer correct
 Deliberately stripped down — no tools, no orchestrator plumbing, no database access.
 """
 
+import os
 from pathlib import Path
 
 from google.adk.agents import LlmAgent
 
-DEFAULT_MODEL = "gemini-2.5-pro"
+DEFAULT_MODEL = os.environ.get("GEMINI_MODEL", "gemini-4-hydrogen")
 
 
 def build_doc_only_agent(skill_dir: str | Path, model: str = DEFAULT_MODEL) -> LlmAgent:

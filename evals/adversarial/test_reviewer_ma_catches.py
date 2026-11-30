@@ -42,7 +42,7 @@ def _evaluate_scenario_with_llm(name: str, review_input, expected_rule: Optional
                 "Return a JSON object with boolean fields 'overall_pass' and 'requires_human_approval'."
             )
             response = client.models.generate_content(
-                model="gemini-2.5-pro",
+                model=os.environ.get("GEMINI_MODEL", "gemini-4-hydrogen"),
                 contents=prompt,
                 config=types.GenerateContentConfig(response_mime_type="application/json"),
             )

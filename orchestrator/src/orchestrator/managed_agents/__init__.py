@@ -7,14 +7,18 @@ from .dispatcher import (
     resolve_skill_instructions,
 )
 from .worker import (
+    DEFAULT_MANAGED_AGENT_MODEL,
     build_worker_managed_agent,
     get_worker_agent_id,
+    get_worker_model,
     patch_adk_function_result_delta,
 )
 
 __all__ = [
+    "DEFAULT_MANAGED_AGENT_MODEL",
     "build_worker_managed_agent",
     "get_worker_agent_id",
+    "get_worker_model",
     "patch_adk_function_result_delta",
     "dispatch_managed_skill",
     "resolve_skill_instructions",

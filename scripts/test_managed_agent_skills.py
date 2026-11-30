@@ -30,6 +30,7 @@ from orchestrator.registry_client import AgentRegistryClient
 DEFAULT_PROJECT = "srinandans-next25-demo"
 DEFAULT_IMPERSONATE_SA = "portfolio-copilot-frontend-sa@srinandans-next25-demo.iam.gserviceaccount.com"
 DEFAULT_AGENT_ID = "portfolio-copilot-worker"
+DEFAULT_MODEL = os.environ.get("MANAGED_AGENT_MODEL", "gemini-4-hydrogen")
 
 SKILL_TEST_PAYLOADS: Dict[str, Dict[str, Any]] = {
     "goals-onboarding": {
@@ -144,6 +145,7 @@ async def test_single_skill(
     skill_short_name: str,
     payload: Dict[str, Any],
     project_id: str,
+    model: str = DEFAULT_MODEL,
 ) -> Dict[str, Any]:
     """Tests a single skill turn against the Managed Agent and records timing."""
     print("\n=======================================================")
@@ -183,6 +185,7 @@ async def test_single_skill(
             agent=agent_id,
             input=input_text,
             environment={"type": "remote"},
+            agent_config={"type": "antigravity", "model": model},
             background=True,
             stream=True,
         )
@@ -244,6 +247,7 @@ async def main():
     parser.add_argument("--project", default=DEFAULT_PROJECT, help="GCP project ID")
     parser.add_argument("--impersonate-sa", default=DEFAULT_IMPERSONATE_SA, help="Service Account to impersonate")
     parser.add_argument("--agent-id", default=DEFAULT_AGENT_ID, help="Managed Agent ID")
+    parser.add_argument("--model", default=DEFAULT_MODEL, help="Underlying Gemini model for Managed Agent")
     parser.add_argument("--skill", default=None, help="Specific skill short name to test (or all if omitted)")
     args = parser.parse_args()
 
@@ -264,6 +268,7 @@ async def main():
             skill_short_name=skill_name,
             payload=payload,
             project_id=args.project,
+            model=args.model,
         )
         results.append(res)
 
