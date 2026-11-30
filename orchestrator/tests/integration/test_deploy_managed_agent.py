@@ -92,49 +92,11 @@ def test_provision_managed_agent_via_genai_sdk():
     mock_client = MagicMock()
     mock_agent = MagicMock()
     mock_agent.name = "projects/test-proj/locations/global/agents/portfolio-copilot-worker"
-    mock_agent.agent_config.model = "gemini-4-hydrogen"
     mock_client.agents.get.return_value = mock_agent
-
-    with (
-        patch("google.genai.Client", return_value=mock_client),
-        patch("scripts.deploy_managed_agent._update_managed_agent_model") as mock_update,
-    ):
-        result = provision_managed_agent("test-proj", "global", "portfolio-copilot-worker")
-        assert result == "projects/test-proj/locations/global/agents/portfolio-copilot-worker"
-        mock_update.assert_not_called()
-
-
-def test_provision_managed_agent_updates_model_when_existing_differs():
-    mock_client = MagicMock()
-    mock_agent = MagicMock()
-    mock_agent.name = "projects/test-proj/locations/global/agents/portfolio-copilot-worker"
-    mock_agent.agent_config = None
-    mock_client.agents.get.return_value = mock_agent
-
-    with (
-        patch("google.genai.Client", return_value=mock_client),
-        patch("scripts.deploy_managed_agent._update_managed_agent_model") as mock_update,
-    ):
-        result = provision_managed_agent("test-proj", "global", "portfolio-copilot-worker")
-        assert result == "projects/test-proj/locations/global/agents/portfolio-copilot-worker"
-        mock_update.assert_called_once_with("test-proj", "global", "portfolio-copilot-worker", "gemini-4-hydrogen")
-
-
-def test_provision_managed_agent_creates_with_default_hydrogen_model():
-    mock_client = MagicMock()
-    mock_created = MagicMock()
-    mock_created.name = "projects/test-proj/locations/global/agents/portfolio-copilot-worker"
-    mock_client.agents.get.side_effect = [None, mock_created]
 
     with patch("google.genai.Client", return_value=mock_client):
         result = provision_managed_agent("test-proj", "global", "portfolio-copilot-worker")
         assert result == "projects/test-proj/locations/global/agents/portfolio-copilot-worker"
-        mock_client.agents.create.assert_called_once_with(
-            id="portfolio-copilot-worker",
-            base_agent="antigravity-preview-05-2026",
-            agent_config={"type": "antigravity", "model": "gemini-4-hydrogen"},
-            description="Worker Agent for Portfolio Copilot runtime skills",
-        )
 
 
 def test_grant_iam_role_executes_gcloud_binding():

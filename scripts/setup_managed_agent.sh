@@ -1,11 +1,10 @@
 #!/bin/bash
 set -e
 
-# Usage: ./setup_managed_agent.sh [PROJECT_ID] [REGION] [MODEL]
+# Usage: ./setup_managed_agent.sh [PROJECT_ID] [REGION]
 
 PROJECT_ID=${1:-$PROJECT_ID}
 REGION=${2:-${REGION:-us-central1}}
-MANAGED_AGENT_MODEL=${3:-${MANAGED_AGENT_MODEL:-gemini-4-hydrogen}}
 
 if [ -z "$PROJECT_ID" ]; then
   PROJECT_ID=$(gcloud config get-value project)
@@ -31,10 +30,10 @@ fi
 # Run deployment script to register worker MA and store MANAGED_AGENT_ID secret
 if command -v uv &> /dev/null; then
     echo "Running Python worker MA deployment script with uv..."
-    uv run --with "google-genai" --with "google-cloud-secret-manager>=2.16.0" --with "google-auth" --with "click" python scripts/deploy_managed_agent.py --project="$PROJECT_ID" --location="$REGION" --model="$MANAGED_AGENT_MODEL"
+    uv run --with "google-genai" --with "google-cloud-secret-manager>=2.16.0" --with "google-auth" --with "click" python scripts/deploy_managed_agent.py --project="$PROJECT_ID" --location="$REGION"
 elif command -v python3 &> /dev/null; then
     echo "Running Python worker MA deployment script..."
-    python3 scripts/deploy_managed_agent.py --project="$PROJECT_ID" --location="$REGION" --model="$MANAGED_AGENT_MODEL"
+    python3 scripts/deploy_managed_agent.py --project="$PROJECT_ID" --location="$REGION"
 else
     echo "No python or uv found. Storing fallback secret via gcloud..."
     MANAGED_AGENT_ID="projects/${PROJECT_ID}/locations/${REGION}/agents/portfolio-copilot-worker"
