@@ -27,8 +27,6 @@ from vertexai import types
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-DEFAULT_MANAGED_AGENT_MODEL = "gemini-4-hydrogen"
-
 
 AGENT_IDENTITY_ROLES = [
     "roles/datastore.user",  # Firestore: IPS, holdings, liabilities
@@ -149,18 +147,12 @@ def _get_client(project: str, location: str):
     default=None,
     help="User-Agent string for SEC EDGAR requests (defaults to SEC_EDGAR_USER_AGENT env var or standard contact)",
 )
-@click.option(
-    "--model",
-    default=None,
-    help=f"Default Gemini model for Managed Agent worker turns (defaults to MANAGED_AGENT_MODEL env var or {DEFAULT_MANAGED_AGENT_MODEL})",
-)
 def deploy_agent_engine(
     project: str | None,
     location: str,
     display_name: str,
     container_uri: str | None,
     sec_edgar_user_agent: str | None = None,
-    model: str | None = None,
 ):
     if not project:
         _, project = google.auth.default()
@@ -179,11 +171,6 @@ def deploy_agent_engine(
                 or os.environ.get("SEC_EDGAR_USER_AGENT")
                 or "PortfolioCopilot/1.0 (portfolio-copilot@google.com)"
             )
-            managed_agent_model = (
-                (model or "").strip()
-                or os.environ.get("MANAGED_AGENT_MODEL", "").strip()
-                or DEFAULT_MANAGED_AGENT_MODEL
-            )
             env_vars = {
                 "AGENT_ENGINE_ID": "",
                 "PROJECT_ID": project,
@@ -191,7 +178,6 @@ def deploy_agent_engine(
                 "AGENT_REGISTRY_LOCATION": "global",
                 "GOOGLE_GENAI_USE_ENTERPRISE": "true",
                 "GOOGLE_CLOUD_LOCATION": location,
-                "MANAGED_AGENT_MODEL": managed_agent_model,
                 "GOOGLE_API_PREVENT_AGENT_TOKEN_SHARING_FOR_GCP_SERVICES": "false",
                 "GOOGLE_CLOUD_AGENT_ENGINE_ENABLE_TELEMETRY": "true",
                 "OTEL_SEMCONV_STABILITY_OPT_IN": "gen_ai_latest_experimental",
