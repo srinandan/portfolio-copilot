@@ -10,7 +10,7 @@ _COMMIT_SHA ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo local)
 
 export GOOGLE_CLOUD_PROJECT GOOGLE_CLOUD_LOCATION AGENT_REGISTRY_LOCATION DOCUMENT_AI_LOCATION DOCUMENT_AI_PROCESSOR_ID _COMMIT_SHA
 
-.PHONY: help install deploy deploy-frontend deploy-mcp deploy-copilot-agent bind-copilot-agent register-skills register-mcp setup-mcp-sa setup-documentai setup-model-armor setup-all load-testdata local-frontend local-server local-ui local-mcp test test-go test-frontend lint check
+.PHONY: help install deploy deploy-frontend deploy-mcp deploy-copilot-agent bind-copilot-agent deploy-reviewer-agent bind-reviewer-agent register-skills register-mcp setup-mcp-sa setup-documentai setup-model-armor setup-all load-testdata local-frontend local-server local-ui local-mcp test test-go test-frontend lint check
 
 help:
 	@echo "Portfolio Copilot Makefile"
@@ -30,8 +30,10 @@ help:
 	@echo "  make deploy                   - Deploy full stack (MCP server + copilot agent + frontend)"
 	@echo "  make deploy-mcp               - Deploy read-only Go MCP server to Cloud Run"
 	@echo "  make deploy-copilot-agent     - Deploy portfolio-copilot-agent on Cloud Run (agent-harness)"
+	@echo "  make deploy-reviewer-agent    - Deploy independent portfolio-reviewer-agent on Cloud Run"
 	@echo "  make deploy-frontend          - Deploy frontend & Go BFF server to Cloud Run"
 	@echo "  make bind-copilot-agent       - Configure IAM, IAP, and Agent Registry bindings for copilot agent"
+	@echo "  make bind-reviewer-agent      - Configure IAM and IAP access for reviewer agent"
 	@echo "  make register-mcp             - Register Cloud Run MCP server & tool spec in Agent Registry"
 	@echo "  make register-skills          - Register all runtime skills in Agent Registry"
 	@echo "  make setup-mcp-sa             - Create dedicated read-only service account for MCP server"
@@ -68,13 +70,19 @@ deploy-copilot-agent:
 bind-copilot-agent:
 	./scripts/setup_copilot_bindings.sh "$(GOOGLE_CLOUD_PROJECT)" "$(GOOGLE_CLOUD_LOCATION)"
 
+deploy-reviewer-agent:
+	./scripts/deploy_reviewer_agent.sh "$(GOOGLE_CLOUD_PROJECT)" "$(GOOGLE_CLOUD_LOCATION)"
+
+bind-reviewer-agent:
+	./scripts/setup_reviewer_bindings.sh "$(GOOGLE_CLOUD_PROJECT)" "$(GOOGLE_CLOUD_LOCATION)"
+
 register-mcp:
 	./scripts/register_mcp.sh "$(GOOGLE_CLOUD_PROJECT)" "$(GOOGLE_CLOUD_LOCATION)"
 
 deploy-frontend:
 	$(MAKE) -C frontend deploy
 
-deploy: deploy-mcp deploy-copilot-agent deploy-frontend
+deploy: deploy-mcp deploy-copilot-agent deploy-reviewer-agent deploy-frontend
 
 register-skills:
 	./scripts/register_all_skills.sh "$(GOOGLE_CLOUD_PROJECT)" "$(AGENT_REGISTRY_LOCATION)"

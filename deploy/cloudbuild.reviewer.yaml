@@ -1,0 +1,40 @@
+substitutions:
+  _COMMIT_SHA: latest
+  _REGION: us-central1
+  _SERVICE: portfolio-reviewer-agent
+  _AR_REPO: portfolio-copilot
+  _HARNESS_AR_REPO: agent-harness
+  _HARNESS_TAG: v0.8.2
+  _MCP_URL: ''
+
+steps:
+  - name: 'gcr.io/cloud-builders/docker'
+    env:
+      - 'DOCKER_BUILDKIT=1'
+    args:
+      - 'build'
+      - '--build-arg'
+      - 'BRAIN_BASE_IMAGE=${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_HARNESS_AR_REPO}/agent-harness-brain-base:${_HARNESS_TAG}'
+      - '--build-arg'
+      - 'MCP_URL=${_MCP_URL}'
+      - '-t'
+      - '${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPO}/${_SERVICE}:${_COMMIT_SHA}'
+      - '-t'
+      - '${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPO}/${_SERVICE}:latest'
+      - '-f'
+      - 'deploy/Dockerfile.reviewer'
+      - '.'
+
+  - name: 'gcr.io/cloud-builders/docker'
+    args:
+      - 'push'
+      - '--all-tags'
+      - '${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPO}/${_SERVICE}'
+
+images:
+  - '${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPO}/${_SERVICE}:${_COMMIT_SHA}'
+  - '${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPO}/${_SERVICE}:latest'
+
+options:
+  logging: CLOUD_LOGGING_ONLY
+  requestedVerifyOption: VERIFIED

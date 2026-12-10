@@ -117,12 +117,17 @@ a human regardless of policy compliance.
 
 ## Tools / permissions required
 
-- Managed Agent sandbox: reasons over the orchestrator's pre-computed
-  IPS + holdings + ProposedAction context. Produces the typed verdict.
-- Orchestrator (outside sandbox): pre-fetches state, invokes the MA,
-  re-runs the same rules in deterministic Python code, writes the
-  audit entry with both verdicts.
-- **No** Firestore, **no** BigQuery, **no** trade-execution tools.
+- Independent Reviewer service (`portfolio-reviewer-agent` on Agent Harness):
+  calls `portfolio_copilot_mcp` (`evaluate_ips_rules`, `get_portfolio_snapshot`,
+  `calculate_portfolio_drift`) read-only over Cloud Run IAM
+  (`X-Serverless-Authorization`) to independently verify the `ProposedAction`
+  and emit a canonical `reviewer_verdict` JSON block.
+- Trusted Go BFF (`frontend/server/reviewer.go`): invokes
+  `portfolio-reviewer-agent` over A2A v1.0, re-runs all deterministic IPS rules
+  in Go (`pkg/finance.CheckAllRules`) as a fail-closed floor so the LLM can
+  never override a deterministic failure, and appends the immutable
+  `REVIEW_COMPLETED` audit entry to Firestore.
+- **No** Firestore writes, **no** BigQuery, **no** trade-execution tools.
   The reviewer has no way to change state — its output is the verdict.
 
 ## Registry metadata

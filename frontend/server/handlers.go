@@ -44,6 +44,7 @@ type Server struct {
 	Quotes       market.QuoteProvider
 	Alpaca       alpaca.Executor
 	Agent        *A2AClient
+	Reviewer     *A2AClient
 }
 
 // NewServer initializes a Server, attempting to connect to Firestore, BigQuery, and Document AI if configured.
@@ -127,6 +128,10 @@ func NewServer() *Server {
 	if agentClient != nil {
 		slog.Info("Configured A2A v1.0 agent client", "agent_url", agentClient.baseURL, "auth_mode", agentClient.authMode)
 	}
+	reviewerClient := NewReviewerClientFromEnv()
+	if reviewerClient != nil {
+		slog.Info("Configured independent A2A v1.0 reviewer client", "reviewer_url", reviewerClient.baseURL, "auth_mode", reviewerClient.authMode)
+	}
 
 	return &Server{
 		Store:        storeClient,
@@ -136,6 +141,7 @@ func NewServer() *Server {
 		Quotes:       quoteProvider,
 		Alpaca:       alpacaExec,
 		Agent:        agentClient,
+		Reviewer:     reviewerClient,
 	}
 }
 

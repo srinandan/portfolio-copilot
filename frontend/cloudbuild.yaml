@@ -4,6 +4,7 @@ substitutions:
   _SERVICE: portfolio-copilot-frontend
   _AR_REPO: portfolio-copilot
   _AGENT_SERVICE: portfolio-copilot-agent
+  _REVIEWER_SERVICE: portfolio-reviewer-agent
   _AGENT_IAP_AUDIENCE: ""
   _DOCUMENT_AI_PROCESSOR_ID: ""
   _DOCUMENT_AI_LOCATION: "us"
@@ -53,6 +54,10 @@ steps:
           --region="${_REGION}" \
           --format='value(status.url)' 2>/dev/null || echo "")
 
+        REVIEWER_AGENT_URL=$(gcloud run services describe "${_REVIEWER_SERVICE}" \
+          --region="${_REGION}" \
+          --format='value(status.url)' 2>/dev/null || echo "")
+
         AGENT_IAP_AUDIENCE="${_AGENT_IAP_AUDIENCE}"
         if [ -z "$${AGENT_IAP_AUDIENCE}" ]; then
           AGENT_IAP_AUDIENCE=$(gcloud iam service-accounts describe \
@@ -88,6 +93,10 @@ steps:
         else
           echo "WARN: no Cloud Run agent (${_AGENT_SERVICE}) found in ${_REGION};"
           echo "      /api/plan will return 503 until portfolio-copilot-agent is deployed."
+        fi
+        if [ -n "$${REVIEWER_AGENT_URL}" ]; then
+          echo "Deploying ${_SERVICE} with independent REVIEWER_AGENT_URL=$${REVIEWER_AGENT_URL}"
+          ENV_VARS="$${ENV_VARS},REVIEWER_AGENT_URL=$${REVIEWER_AGENT_URL}"
         fi
         if [ -n "$${DOCUMENT_AI_PROCESSOR_ID}" ]; then
           echo "Deploying ${_SERVICE} with DOCUMENT_AI_PROCESSOR_ID=$${DOCUMENT_AI_PROCESSOR_ID} (location: ${_DOCUMENT_AI_LOCATION})"

@@ -399,7 +399,7 @@ func (s *Server) HandlePlanA2A(ctx *gin.Context, req PlanRequest) {
 			"session_id":    contextID,
 			"action":        action,
 		}
-		if verdict := s.buildDeterministicVerdict(reqCtx, req.UserID, action); verdict != nil {
+		if verdict := s.reviewProposedAction(reqCtx, ctx, req.UserID, action); verdict != nil {
 			hitlPayload["reviewer_verdict"] = verdict
 		}
 		writeSSEData(ctx, hitlPayload)
