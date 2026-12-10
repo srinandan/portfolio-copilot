@@ -222,6 +222,7 @@ func TestHandlePlanA2A_ExtractsAndStagesHITLProposal(t *testing.T) {
 	defer fakeAgent.Close()
 
 	ms := newMockStore()
+	seedComplianceStore(ms)
 	srv := &Server{
 		Store: ms,
 		Agent: &A2AClient{baseURL: fakeAgent.URL, authMode: "none", httpClient: fakeAgent.Client()},
@@ -233,12 +234,15 @@ func TestHandlePlanA2A_ExtractsAndStagesHITLProposal(t *testing.T) {
 	r.ServeHTTP(w, req)
 
 	events := parseSSEEvents(t, w.Body.String())
-	var sawNarrative, sawHITL bool
+	var sawNarrative, sawHITL, sawVerdict bool
 	for _, ev := range events {
 		if ev["kind"] == "hitl_approval_request" {
 			sawHITL = true
 			if ev["id"] != "act_rebal_1" || ev["invocation_id"] != "task-hitl" || ev["session_id"] != "sess-hitl" {
 				t.Errorf("unexpected HITL envelope: %v", ev)
+			}
+			if v, ok := ev["reviewer_verdict"].(map[string]any); ok && v["overall_pass"] == true {
+				sawVerdict = true
 			}
 		}
 		if c, ok := ev["content"].(map[string]any); ok {
@@ -252,8 +256,8 @@ func TestHandlePlanA2A_ExtractsAndStagesHITLProposal(t *testing.T) {
 			}
 		}
 	}
-	if !sawNarrative || !sawHITL {
-		t.Fatalf("expected both clean narrative and hitl_approval_request, got events: %v", events)
+	if !sawNarrative || !sawHITL || !sawVerdict {
+		t.Fatalf("expected narrative, hitl_approval_request, and reviewer_verdict, got events: %v", events)
 	}
 
 	staged, ok := ms.proposedActions["act_rebal_1"]

@@ -226,6 +226,27 @@ func TestHandlePlanResumeA2A_EditRespectsAndEnforcesIPSRules(t *testing.T) {
 		}
 	})
 
+	t.Run("nested Vue UI changes payload executes updated quantity and rationale", func(t *testing.T) {
+		ms := newMockStore()
+		seedComplianceStore(ms)
+		fakeExec := &fakeAlpacaExecutor{}
+		srv := &Server{Store: ms, Alpaca: fakeExec}
+
+		r := newTestResumeRouter(srv)
+		w := httptest.NewRecorder()
+		body := `{"user_id":"demo_user","session_id":"sess-1","interrupt_id":"act_1","payload":{"decision":"edit","changes":{"quantity":30,"rationale":"Trimmed size manually"}}}`
+		req := httptest.NewRequest(http.MethodPost, "/api/plan/resume", bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(w, req)
+
+		if len(fakeExec.calls) != 1 || fakeExec.calls[0].Quantity != 30 {
+			t.Fatalf("expected 1 Alpaca call with qty 30, got %+v; body=%s", fakeExec.calls, w.Body.String())
+		}
+		if fakeExec.calls[0].Rationale != "Trimmed size manually" {
+			t.Errorf("rationale = %q, want Trimmed size manually", fakeExec.calls[0].Rationale)
+		}
+	})
+
 	t.Run("edit exceeding concentration limit is blocked fail-closed", func(t *testing.T) {
 		ms := newMockStore()
 		seedComplianceStore(ms)
