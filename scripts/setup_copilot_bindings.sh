@@ -52,6 +52,52 @@ for role in \
   echo "    granted ${role}"
 done
 
+echo "==> Granting roles/aiplatform.agentContextEditor on passive GEAP ReasoningEngine"
+TOKEN="$(gcloud auth application-default print-access-token 2>/dev/null || gcloud auth print-access-token)"
+AIPLATFORM_BASE="https://${REGION}-aiplatform.googleapis.com/v1beta1/projects/${PROJECT_ID}/locations/${REGION}"
+GEAP_AGENT_ENGINE_ID="${GEAP_AGENT_ENGINE_ID:-}"
+if [[ -z "${GEAP_AGENT_ENGINE_ID}" ]]; then
+  GEAP_AGENT_ENGINE_ID="$(curl -fsS -H "Authorization: Bearer ${TOKEN}" -H "x-goog-user-project: ${PROJECT_ID}" \
+    "${AIPLATFORM_BASE}/reasoningEngines" \
+    | jq -r '.reasoningEngines[]? | select(.displayName == "portfolio-copilot-state" or .displayName == "agent-harness-state") | .name' \
+    | head -n1 | awk -F'/' '{print $NF}' || true)"
+fi
+if [[ -n "${GEAP_AGENT_ENGINE_ID}" ]]; then
+  RE_IAM_BASE="${AIPLATFORM_BASE}/reasoningEngines/${GEAP_AGENT_ENGINE_ID}"
+  RE_POLICY="$(curl -fsSL -X POST \
+    -H "Authorization: Bearer ${TOKEN}" \
+    -H "x-goog-user-project: ${PROJECT_ID}" \
+    -H "Content-Type: application/json" \
+    "${RE_IAM_BASE}:getIamPolicy" \
+    -d '{}')"
+  UPDATED_RE_POLICY="$(RE_POLICY="${RE_POLICY}" AGENT_PRINCIPAL="${AGENT_PRINCIPAL}" python3 - <<'PY'
+import json, os
+policy = json.loads(os.environ["RE_POLICY"])
+member = os.environ["AGENT_PRINCIPAL"]
+role = "roles/aiplatform.agentContextEditor"
+bindings = policy.setdefault("bindings", [])
+for b in bindings:
+    if b.get("role") == role:
+        members = b.setdefault("members", [])
+        if member not in members:
+            members.append(member)
+        break
+else:
+    bindings.append({"role": role, "members": [member]})
+print(json.dumps({"policy": policy}))
+PY
+)"
+  curl -fsSL -X POST \
+    -H "Authorization: Bearer ${TOKEN}" \
+    -H "x-goog-user-project: ${PROJECT_ID}" \
+    -H "Content-Type: application/json" \
+    "${RE_IAM_BASE}:setIamPolicy" \
+    -d "${UPDATED_RE_POLICY}" >/dev/null
+  echo "    granted roles/aiplatform.agentContextEditor on reasoningEngines/${GEAP_AGENT_ENGINE_ID}"
+else
+  echo "    WARNING: No passive GEAP ReasoningEngine found; skipping agentContextEditor binding." >&2
+fi
+
 echo "==> Granting roles/run.invoker on ${MCP_SERVICE_NAME} to ${SERVICE_NAME}"
 gcloud run services add-iam-policy-binding "${MCP_SERVICE_NAME}" \
   --project="${PROJECT_ID}" \
