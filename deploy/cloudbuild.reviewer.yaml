@@ -4,7 +4,7 @@ substitutions:
   _SERVICE: portfolio-reviewer-agent
   _AR_REPO: portfolio-copilot
   _HARNESS_AR_REPO: agent-harness
-  _HARNESS_TAG: v0.8.2
+  _HARNESS_TAG: v0.8.3
   _MCP_URL: ''
 
 steps:
