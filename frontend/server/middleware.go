@@ -77,7 +77,7 @@ func StructuredLogMiddleware() gin.HandlerFunc {
 
 		path := c.Request.URL.Path
 		raw := c.Request.URL.RawQuery
-		if raw != "" {
+		if raw != "" && path != "/auth/callback" {
 			path = path + "?" + raw
 		}
 

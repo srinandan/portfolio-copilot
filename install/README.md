@@ -84,7 +84,7 @@ To enable per-user 3LO OAuth for `portfolio-copilot-agent` across both `portfoli
 
 ```bash
 PROVIDER_ID="portfolio-copilot-google-3lo"
-AGENT_URL="$(gcloud run services describe portfolio-copilot-agent --project="${PROJECT_ID}" --region="${REGION}" --format='value(status.url)')"
+FRONTEND_URL="$(gcloud run services describe portfolio-copilot-frontend --project="${PROJECT_ID}" --region="${REGION}" --format='value(status.url)')"
 
 # Ensure your admin user holds roles/agentidentity.admin
 gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
@@ -115,7 +115,7 @@ gcloud agent-identity auth-providers create "${PROVIDER_ID}" \
   --flags-file="${FLAGS_FILE}" \
   --three-legged-oauth-authorization-url="https://accounts.google.com/o/oauth2/v2/auth" \
   --three-legged-oauth-token-url="https://oauth2.googleapis.com/token" \
-  --three-legged-oauth-default-continue-uri="${AGENT_URL}/v1/auth/callback" \
+  --three-legged-oauth-default-continue-uri="${FRONTEND_URL}/auth/callback" \
   --three-legged-oauth-enable-pkce
 rm -f "${FLAGS_FILE}"; trap - EXIT
 ```

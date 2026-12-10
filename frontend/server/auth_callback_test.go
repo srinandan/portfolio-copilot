@@ -1,0 +1,292 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+)
+
+func newTestAuthCallbackRouter(srv *Server) *gin.Engine {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.POST("/api/plan", func(c *gin.Context) {
+		var req PlanRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		srv.HandlePlanA2A(c, req)
+	})
+	r.GET("/auth/callback", srv.HandleAuthCallbackGet)
+	r.POST("/auth/callback", srv.HandleAuthCallbackPost)
+	return r
+}
+
+var csrfHiddenInputRe = regexp.MustCompile(`name="csrf_token"\s+value="([^"]+)"`)
+
+func TestAuthCallback_EndToEndFromA2AAuthRequired(t *testing.T) {
+	var (
+		gotFinalizeAuthHeader string
+		gotFinalizeReq        authFinalizeRequest
+		finalizeCalled        bool
+	)
+
+	mockAgent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/a2a":
+			w.Header().Set("Content-Type", "text/event-stream")
+			flusher := w.(http.Flusher)
+			frames := []string{
+				`{"jsonrpc":"2.0","id":"1","result":{"task":{"id":"task-auth-1","contextId":"sess-auth-1","status":{"state":"TASK_STATE_WORKING"}}}}`,
+				`{"jsonrpc":"2.0","id":"1","result":{"statusUpdate":{"taskId":"task-auth-1","contextId":"sess-auth-1","status":{"state":"TASK_STATE_AUTH_REQUIRED"},"metadata":{"auth_required":{"server_name":"portfolio-copilot-mcp","consent_url":"https://accounts.google.com/o/oauth2/v2/auth?state=abc","auth_provider_id":"projects/demo/locations/us-central1/authProviders/portfolio-copilot-google-3lo","consent_nonce":"nonce-secret-123","uid":"uid-999"}}}}}`,
+			}
+			for _, f := range frames {
+				_, _ = fmt.Fprintf(w, "data: %s\n\n", f)
+				flusher.Flush()
+			}
+		case "/v1/auth/finalize":
+			finalizeCalled = true
+			gotFinalizeAuthHeader = r.Header.Get("Authorization")
+			if err := json.NewDecoder(r.Body).Decode(&gotFinalizeReq); err != nil {
+				t.Errorf("decode finalize body: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"finalized"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer mockAgent.Close()
+
+	agentClient := &A2AClient{
+		baseURL:     mockAgent.URL,
+		iapAudience: "aud-frontend-sa",
+		authMode:    "iap",
+		httpClient:  mockAgent.Client(),
+		tokenFn: func(_ context.Context, audience string) (string, error) {
+			if audience != "aud-frontend-sa" {
+				return "", fmt.Errorf("unexpected audience %q", audience)
+			}
+			return "fake-iap-oidc-token", nil
+		},
+	}
+	srv := &Server{Store: newMockStore(), Agent: agentClient}
+	r := newTestAuthCallbackRouter(srv)
+
+	// Step 1: A2A turn emits TASK_STATE_AUTH_REQUIRED and BFF records pending consent.
+	planW := httptest.NewRecorder()
+	planReq := httptest.NewRequest(http.MethodPost, "/api/plan", strings.NewReader(`{"user_id":"demo_user","message":"Analyze my portfolio"}`))
+	planReq.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(planW, planReq)
+	if planW.Code != http.StatusOK {
+		t.Fatalf("/api/plan status = %d, want 200", planW.Code)
+	}
+	if !strings.Contains(planW.Body.String(), "https://accounts.google.com/o/oauth2/v2/auth?state=abc") {
+		t.Fatalf("expected consent_url in SSE output, got: %s", planW.Body.String())
+	}
+
+	// Step 2: Auth Manager redirects browser to GET /auth/callback.
+	getW := httptest.NewRecorder()
+	getReq := httptest.NewRequest(
+		http.MethodGet,
+		"/auth/callback?user_id_validation_state=state-xyz&auth_provider_name=portfolio-copilot-google-3lo&uuid=uid-999",
+		nil,
+	)
+	r.ServeHTTP(getW, getReq)
+	if getW.Code != http.StatusOK {
+		t.Fatalf("GET /auth/callback status = %d, want 200; body=%s", getW.Code, getW.Body.String())
+	}
+	if finalizeCalled {
+		t.Fatal("GET /auth/callback must not mutate state or call /v1/auth/finalize")
+	}
+	if strings.Contains(getW.Body.String(), "nonce-secret-123") {
+		t.Fatal("GET /auth/callback HTML must never leak consent_nonce to the browser")
+	}
+	if !strings.Contains(getW.Body.String(), "portfolio-copilot-mcp") {
+		t.Fatalf("expected target server name in confirmation HTML, got: %s", getW.Body.String())
+	}
+
+	m := csrfHiddenInputRe.FindStringSubmatch(getW.Body.String())
+	if len(m) != 2 || m[1] == "" {
+		t.Fatalf("missing csrf_token hidden input in confirmation HTML")
+	}
+	csrfToken := m[1]
+	cookies := getW.Result().Cookies()
+	if len(cookies) == 0 {
+		t.Fatal("expected CSRF cookie on GET /auth/callback")
+	}
+
+	// Step 3: User clicks "Complete Authorization" -> POST /auth/callback -> POST /v1/auth/finalize.
+	form := url.Values{
+		"csrf_token":               {csrfToken},
+		"uuid":                     {"uid-999"},
+		"auth_provider_name":       {"portfolio-copilot-google-3lo"},
+		"user_id_validation_state": {"state-xyz"},
+	}
+	postW := httptest.NewRecorder()
+	postReq := httptest.NewRequest(http.MethodPost, "/auth/callback", strings.NewReader(form.Encode()))
+	postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	for _, c := range cookies {
+		postReq.AddCookie(c)
+	}
+	r.ServeHTTP(postW, postReq)
+	if postW.Code != http.StatusOK {
+		t.Fatalf("POST /auth/callback status = %d, want 200; body=%s", postW.Code, postW.Body.String())
+	}
+	if !finalizeCalled {
+		t.Fatal("expected /v1/auth/finalize to be called on POST /auth/callback")
+	}
+	if gotFinalizeAuthHeader != "Bearer fake-iap-oidc-token" {
+		t.Errorf("Authorization = %q, want Bearer fake-iap-oidc-token", gotFinalizeAuthHeader)
+	}
+	if gotFinalizeReq.SessionID != "sess-auth-1" {
+		t.Errorf("SessionID = %q, want sess-auth-1", gotFinalizeReq.SessionID)
+	}
+	if gotFinalizeReq.ConsentNonce != "nonce-secret-123" {
+		t.Errorf("ConsentNonce = %q, want nonce-secret-123", gotFinalizeReq.ConsentNonce)
+	}
+	if gotFinalizeReq.UserIDValidationState != "state-xyz" {
+		t.Errorf("UserIDValidationState = %q, want state-xyz", gotFinalizeReq.UserIDValidationState)
+	}
+	if gotFinalizeReq.UUID != "uid-999" || gotFinalizeReq.UID != "uid-999" {
+		t.Errorf("UUID/UID = %q/%q, want uid-999", gotFinalizeReq.UUID, gotFinalizeReq.UID)
+	}
+	if !strings.Contains(postW.Body.String(), "Authorization complete") {
+		t.Fatalf("expected success HTML, got: %s", postW.Body.String())
+	}
+
+	// Step 4: Pending consent was consumed; replaying GET returns 400.
+	replayW := httptest.NewRecorder()
+	replayReq := httptest.NewRequest(
+		http.MethodGet,
+		"/auth/callback?user_id_validation_state=state-xyz&auth_provider_name=portfolio-copilot-google-3lo&uuid=uid-999",
+		nil,
+	)
+	r.ServeHTTP(replayW, replayReq)
+	if replayW.Code != http.StatusBadRequest {
+		t.Fatalf("replayed GET /auth/callback status = %d, want 400", replayW.Code)
+	}
+}
+
+func TestAuthCallback_ErrorCases(t *testing.T) {
+	mockAgent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte(`{"error":"upstream_failure"}`))
+	}))
+	defer mockAgent.Close()
+
+	agentClient := &A2AClient{
+		baseURL:    mockAgent.URL,
+		authMode:   "none",
+		httpClient: mockAgent.Client(),
+	}
+	agentClient.recordPendingConsent(pendingConsent{
+		SessionID:      "sess-1",
+		UID:            "uid-active",
+		AuthProviderID: "projects/p/locations/us-central1/authProviders/prov-1",
+		ConsentNonce:   "nonce-1",
+		ServerName:     "bigquery",
+	})
+	agentClient.recordPendingConsent(pendingConsent{
+		SessionID:      "sess-expired",
+		UID:            "uid-expired",
+		AuthProviderID: "projects/p/locations/us-central1/authProviders/prov-expired",
+		ConsentNonce:   "nonce-exp",
+		ExpiresAt:      time.Now().UTC().Add(-1 * time.Minute),
+	})
+
+	srv := &Server{Store: newMockStore(), Agent: agentClient}
+	r := newTestAuthCallbackRouter(srv)
+
+	tests := []struct {
+		name       string
+		method     string
+		url        string
+		form       url.Values
+		csrfCookie string
+		wantStatus int
+	}{
+		{
+			name:       "GET missing validation state",
+			method:     http.MethodGet,
+			url:        "/auth/callback?uuid=uid-active",
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "GET unknown uuid",
+			method:     http.MethodGet,
+			url:        "/auth/callback?user_id_validation_state=s&uuid=does-not-exist",
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "GET expired consent",
+			method:     http.MethodGet,
+			url:        "/auth/callback?user_id_validation_state=s&uuid=uid-expired",
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "POST missing CSRF cookie",
+			method:     http.MethodPost,
+			url:        "/auth/callback",
+			form:       url.Values{"csrf_token": {"abc"}, "uuid": {"uid-active"}, "user_id_validation_state": {"s"}},
+			wantStatus: http.StatusForbidden,
+		},
+		{
+			name:       "POST mismatched CSRF token",
+			method:     http.MethodPost,
+			url:        "/auth/callback",
+			form:       url.Values{"csrf_token": {"wrong"}, "uuid": {"uid-active"}, "user_id_validation_state": {"s"}},
+			csrfCookie: "expected",
+			wantStatus: http.StatusForbidden,
+		},
+		{
+			name:       "POST upstream agent finalize error",
+			method:     http.MethodPost,
+			url:        "/auth/callback",
+			form:       url.Values{"csrf_token": {"tok"}, "uuid": {"uid-active"}, "user_id_validation_state": {"s"}},
+			csrfCookie: "tok",
+			wantStatus: http.StatusBadGateway,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			var req *http.Request
+			if tc.method == http.MethodPost {
+				req = httptest.NewRequest(tc.method, tc.url, strings.NewReader(tc.form.Encode()))
+				req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				if tc.csrfCookie != "" {
+					req.AddCookie(&http.Cookie{Name: authCallbackCSRFCookie, Value: tc.csrfCookie})
+				}
+			} else {
+				req = httptest.NewRequest(tc.method, tc.url, nil)
+			}
+			r.ServeHTTP(w, req)
+			if w.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d; body=%s", w.Code, tc.wantStatus, w.Body.String())
+			}
+		})
+	}
+
+	t.Run("nil agent returns 503", func(t *testing.T) {
+		noAgentRouter := newTestAuthCallbackRouter(&Server{Store: newMockStore()})
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/auth/callback?user_id_validation_state=s&uuid=u", nil)
+		noAgentRouter.ServeHTTP(w, req)
+		if w.Code != http.StatusServiceUnavailable {
+			t.Fatalf("status = %d, want 503", w.Code)
+		}
+	})
+}
