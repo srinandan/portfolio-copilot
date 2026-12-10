@@ -60,7 +60,18 @@ gcloud run services add-iam-policy-binding "${MCP_SERVICE_NAME}" \
   --role="roles/run.invoker" \
   --quiet >/dev/null
 
-echo "==> Granting IAP access (roles/iap.httpsResourceAccessor) on ${SERVICE_NAME}"
+echo "==> Granting roles/run.invoker on ${SERVICE_NAME} to IAP service agent"
+IAP_SERVICE_AGENT="service-${PROJECT_NUMBER}@gcp-sa-iap.iam.gserviceaccount.com"
+gcloud beta services identity create --service=iap.googleapis.com --project="${PROJECT_ID}" >/dev/null 2>&1 || true
+gcloud run services add-iam-policy-binding "${SERVICE_NAME}" \
+  --project="${PROJECT_ID}" \
+  --region="${REGION}" \
+  --member="serviceAccount:${IAP_SERVICE_AGENT}" \
+  --role="roles/run.invoker" \
+  --quiet >/dev/null
+
+echo "==> Granting IAP access (roles/iap.httpsResourceAccessor) and programmaticClients on ${SERVICE_NAME}"
+PROGRAMMATIC_CLIENT_IDS=()
 for member in "serviceAccount:${FRONTEND_SA}" "serviceAccount:${SMOKE_SA}"; do
   sa_email="${member#serviceAccount:}"
   if gcloud iam service-accounts describe "${sa_email}" --project="${PROJECT_ID}" >/dev/null 2>&1; then
@@ -73,8 +84,42 @@ for member in "serviceAccount:${FRONTEND_SA}" "serviceAccount:${SMOKE_SA}"; do
       --role="roles/iap.httpsResourceAccessor" \
       --quiet >/dev/null
     echo "    granted IAP access to ${member}"
+    cid="$(gcloud iam service-accounts describe "${sa_email}" --project="${PROJECT_ID}" --format='value(oauth2ClientId)')"
+    if [[ -n "${cid}" ]]; then
+      PROGRAMMATIC_CLIENT_IDS+=("${cid}")
+    fi
   fi
 done
+
+if [[ "${#PROGRAMMATIC_CLIENT_IDS[@]}" -gt 0 ]]; then
+  IAP_SETTINGS_JSON="$(gcloud beta iap settings get \
+    --project="${PROJECT_ID}" \
+    --resource-type=cloud-run \
+    --region="${REGION}" \
+    --service="${SERVICE_NAME}" \
+    --format=json)"
+  IAP_SETTINGS_FILE="$(mktemp -t copilot-iap-XXXXXX.json)"
+  trap 'rm -f "${IAP_SETTINGS_FILE}"' EXIT
+  IAP_SETTINGS_JSON="${IAP_SETTINGS_JSON}" CLIENT_IDS="$(IFS=,; echo "${PROGRAMMATIC_CLIENT_IDS[*]}")" python3 - <<'PY' > "${IAP_SETTINGS_FILE}"
+import json, os
+doc = json.loads(os.environ["IAP_SETTINGS_JSON"])
+doc.pop("name", None)
+oauth = doc.setdefault("accessSettings", {}).setdefault("oauthSettings", {})
+clients = list(oauth.get("programmaticClients") or [])
+for cid in os.environ["CLIENT_IDS"].split(","):
+    cid = cid.strip()
+    if cid and cid not in clients:
+        clients.append(cid)
+oauth["programmaticClients"] = clients
+print(json.dumps(doc, indent=2))
+PY
+  gcloud beta iap settings set "${IAP_SETTINGS_FILE}" \
+    --project="${PROJECT_ID}" \
+    --resource-type=cloud-run \
+    --region="${REGION}" \
+    --service="${SERVICE_NAME}" >/dev/null
+  echo "    registered programmaticClients: ${PROGRAMMATIC_CLIENT_IDS[*]}"
+fi
 
 ACTIVE_ACCOUNT="${IAP_USER_ACCOUNT:-$(gcloud config get-value account 2>/dev/null || true)}"
 if [[ -n "${ACTIVE_ACCOUNT}" && "${ACTIVE_ACCOUNT}" != *".gserviceaccount.com" ]]; then
@@ -93,7 +138,7 @@ echo "==> Resolving Agent Registry URNs"
 SOURCE_AGENT_URN="$(gcloud agent-registry agents list \
   --project="${PROJECT_ID}" \
   --location="${REGION}" \
-  --filter="displayName=${SERVICE_NAME}" \
+  --filter="agentId:run:services:${SERVICE_NAME}" \
   --format='value(agentId)' \
   --limit=1)"
 if [[ -z "${SOURCE_AGENT_URN}" ]]; then
@@ -114,18 +159,33 @@ if [[ -z "${MCP_URN}" ]]; then
 fi
 echo "    MCP URN: ${MCP_URN}"
 
+MCP_AUTH_PROVIDER="${MCP_AUTH_PROVIDER:-}"
+MCP_AUTH_SCOPES="${MCP_AUTH_SCOPES:-openid,email}"
 MCP_BINDING_ID="${SERVICE_NAME}-mcp"
-if gcloud agent-registry bindings describe "${MCP_BINDING_ID}" --project="${PROJECT_ID}" --location="${REGION}" >/dev/null 2>&1; then
-  echo "==> Binding ${MCP_BINDING_ID} already exists"
-else
-  echo "==> Creating Agent Registry binding ${MCP_BINDING_ID}"
-  gcloud agent-registry bindings create "${MCP_BINDING_ID}" \
+if [[ -n "${MCP_AUTH_PROVIDER}" ]]; then
+  echo "==> Granting roles/agentidentity.user on ${MCP_AUTH_PROVIDER}"
+  gcloud agent-identity auth-providers add-iam-policy-binding "${MCP_AUTH_PROVIDER}" \
     --project="${PROJECT_ID}" \
     --location="${REGION}" \
-    --display-name="Portfolio Copilot Agent to Portfolio Copilot MCP" \
-    --description="Binds ${SERVICE_NAME} to private Cloud Run MCP ${MCP_SERVICE_NAME} (X-Serverless-Authorization Cloud Run IAM)" \
-    --source-identifier="${SOURCE_AGENT_URN}" \
-    --target-identifier="${MCP_URN}"
+    --member="${AGENT_PRINCIPAL}" \
+    --role="roles/agentidentity.user" \
+    --quiet >/dev/null
+  if gcloud agent-registry bindings describe "${MCP_BINDING_ID}" --project="${PROJECT_ID}" --location="${REGION}" >/dev/null 2>&1; then
+    echo "==> Binding ${MCP_BINDING_ID} already exists"
+  else
+    echo "==> Creating Agent Registry binding ${MCP_BINDING_ID}"
+    gcloud agent-registry bindings create "${MCP_BINDING_ID}" \
+      --project="${PROJECT_ID}" \
+      --location="${REGION}" \
+      --display-name="Portfolio Copilot Agent to Portfolio Copilot MCP" \
+      --description="Binds ${SERVICE_NAME} to private Cloud Run MCP ${MCP_SERVICE_NAME} (X-Serverless-Authorization Cloud Run IAM + Auth Manager OBO)" \
+      --source-identifier="${SOURCE_AGENT_URN}" \
+      --target-identifier="${MCP_URN}" \
+      --auth-provider-binding="projects/${PROJECT_ID}/locations/${REGION}/authProviders/${MCP_AUTH_PROVIDER}" \
+      --auth-provider-binding-scopes="${MCP_AUTH_SCOPES}"
+  fi
+else
+  echo "==> Skipping Agent Registry binding ${MCP_BINDING_ID} (Agent Registry CreateBinding requires --auth-provider-binding; set MCP_AUTH_PROVIDER=<provider-id> or configure STATIC_MCP_CONFIG with cloud_run_iam:true)"
 fi
 
 if [[ -n "${BQ_AUTH_PROVIDER}" ]]; then
