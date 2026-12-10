@@ -1,15 +1,15 @@
 package main
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"portfolio-copilot/pkg/finance"
+	"portfolio-copilot/pkg/market"
+	"portfolio-copilot/pkg/store"
 )
 
 // EquityAnalysisRequest is the body the frontend POSTs to /api/analysis/equity.
@@ -18,12 +18,10 @@ type EquityAnalysisRequest struct {
 	UserID string `json:"user_id,omitempty"`
 }
 
-// HandleAnalyzeEquity proxies POST /api/analysis/equity to the orchestrator's
-// /v1/analysis/equity — a synchronous, deterministic advisory analysis (DCF
-// valuation + suitability against the user's IPS/holdings). Advisory only: it
-// never drafts or executes a trade. Mirrors HandleApplyOnboarding: a plain
-// JSON request/response that bypasses the streaming planner.
-func (c *OrchestratorClient) HandleAnalyzeEquity(ctx *gin.Context) {
+// HandleAnalyzeEquity runs synchronous, deterministic single-equity advisory analysis
+// (DCF valuation + IPS suitability) directly in Go via pkg/market and pkg/finance.
+// Advisory only: never drafts or executes a trade.
+func (s *Server) HandleAnalyzeEquity(ctx *gin.Context) {
 	var req EquityAnalysisRequest
 	if err := ctx.ShouldBindJSON(&req); err != nil {
 		ctx.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -43,51 +41,66 @@ func (c *OrchestratorClient) HandleAnalyzeEquity(ctx *gin.Context) {
 		ctx.JSON(http.StatusBadRequest, gin.H{"error": "invalid user_id parameter"})
 		return
 	}
-	userID = validUID
 
-	orchestratorURL := strings.TrimRight(c.directURL, "/")
-	if orchestratorURL == "" {
-		// Agent Engine mode doesn't expose a plain HTTP endpoint for this
-		// deterministic path today; require ORCHESTRATOR_URL (same as onboarding).
-		ctx.JSON(http.StatusServiceUnavailable, gin.H{
-			"error": "equity analysis requires ORCHESTRATOR_URL to be set",
-		})
+	if s.Store == nil {
+		ctx.JSON(http.StatusServiceUnavailable, gin.H{"error": "Firestore store is not configured"})
 		return
 	}
 
-	buf, err := json.Marshal(map[string]interface{}{"ticker": ticker, "user_id": userID})
+	reqCtx := ctx.Request.Context()
+	fundamentalsProv := s.Fundamentals
+	if fundamentalsProv == nil {
+		fundamentalsProv = market.NewMockFundamentalsProvider(nil)
+	}
+	snapshot, err := fundamentalsProv.GetFundamentals(reqCtx, ticker)
 	if err != nil {
-		ctx.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("marshal failed: %v", err)})
+		msg := fmt.Sprintf("Could not retrieve fundamentals for %s: %v", ticker, err)
+		ctx.JSON(http.StatusUnprocessableEntity, gin.H{"detail": msg, "error": msg})
 		return
 	}
+	if snapshot.LatestPriceUSD == nil && s.Quotes != nil {
+		price, qErr := s.Quotes.GetQuote(reqCtx, ticker)
+		if qErr != nil {
+			slog.WarnContext(reqCtx, "no live quote available; DCF verdict will be unknown", "ticker", ticker, "error", qErr)
+		} else {
+			cp := *snapshot
+			cp.LatestPriceUSD = &price
+			snapshot = &cp
+		}
+	}
 
-	upstreamReq, err := http.NewRequestWithContext(
-		ctx.Request.Context(),
-		http.MethodPost,
-		orchestratorURL+"/v1/analysis/equity",
-		bytes.NewReader(buf),
-	)
+	assessment := finance.AssessEquity(snapshot, finance.DefaultAssumptions())
+
+	ips, err := s.Store.GetActiveIPS(reqCtx, validUID)
 	if err != nil {
-		ctx.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("build request failed: %v", err)})
+		if store.IsNotFound(err) {
+			msg := fmt.Sprintf("No active IPS found for user %s; complete goals onboarding first.", validUID)
+			ctx.JSON(http.StatusUnprocessableEntity, gin.H{"detail": msg, "error": msg})
+			return
+		}
+		slog.ErrorContext(reqCtx, "failed to load active IPS for equity analysis", "user_id", validUID, "error", err)
+		ctx.JSON(http.StatusInternalServerError, gin.H{"error": "failed to load active IPS"})
 		return
 	}
-	upstreamReq.Header.Set("Content-Type", "application/json")
 
-	resp, err := c.httpClient.Do(upstreamReq)
+	holdings, err := s.Store.GetHoldings(reqCtx, validUID)
 	if err != nil {
-		slog.ErrorContext(ctx.Request.Context(), "equity analysis call failed", "error", err)
-		ctx.JSON(http.StatusBadGateway, gin.H{"error": fmt.Sprintf("orchestrator unreachable: %v", err)})
+		if store.IsNotFound(err) {
+			msg := fmt.Sprintf("No holdings found for user %s.", validUID)
+			ctx.JSON(http.StatusUnprocessableEntity, gin.H{"detail": msg, "error": msg})
+			return
+		}
+		slog.ErrorContext(reqCtx, "failed to load holdings for equity analysis", "user_id", validUID, "error", err)
+		ctx.JSON(http.StatusInternalServerError, gin.H{"error": "failed to load holdings"})
 		return
 	}
-	defer resp.Body.Close()
 
-	payload, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode >= 400 {
-		slog.ErrorContext(ctx.Request.Context(),
-			"orchestrator rejected equity analysis",
-			"status", resp.StatusCode, "body", string(payload))
-		ctx.Data(resp.StatusCode, resp.Header.Get("Content-Type"), payload)
-		return
-	}
-	ctx.Data(resp.StatusCode, "application/json", payload)
+	drift := finance.CalculateDrift(holdings, ips)
+	recommendation := finance.Recommend(&assessment, ips, holdings, &drift)
+
+	ctx.JSON(http.StatusOK, gin.H{
+		"ticker":         assessment.Ticker,
+		"assessment":     assessment,
+		"recommendation": recommendation,
+	})
 }

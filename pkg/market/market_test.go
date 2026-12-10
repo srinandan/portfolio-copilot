@@ -1,0 +1,235 @@
+package market
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"portfolio-copilot/pkg/contracts"
+)
+
+const sampleCompanyFactsJSON = `{
+  "entityName": "Apple Inc.",
+  "facts": {
+    "us-gaap": {
+      "RevenueFromContractWithCustomerExcludingAssessedTax": {
+        "units": {
+          "USD": [
+            {"fp": "FY", "form": "10-K", "fy": 2024, "val": 391035000000, "end": "2024-09-28"},
+            {"fp": "Q1", "form": "10-Q", "fy": 2025, "val": 124300000000, "end": "2024-12-28"},
+            {"fp": "FY", "form": "10-K", "fy": 2023, "val": 383285000000, "end": "2023-09-30"}
+          ]
+        }
+      },
+      "NetIncomeLoss": {
+        "units": {
+          "USD": [
+            {"fp": "FY", "form": "10-K", "fy": 2024, "val": 93736000000, "end": "2024-09-28"}
+          ]
+        }
+      },
+      "NetCashProvidedByUsedInOperatingActivities": {
+        "units": {
+          "USD": [
+            {"fp": "FY", "form": "10-K", "fy": 2024, "val": 118254000000, "end": "2024-09-28"}
+          ]
+        }
+      },
+      "PaymentsToAcquirePropertyPlantAndEquipment": {
+        "units": {
+          "USD": [
+            {"fp": "FY", "form": "10-K", "fy": 2024, "val": 9447000000, "end": "2024-09-28"}
+          ]
+        }
+      },
+      "LongTermDebtNoncurrent": {
+        "units": {
+          "USD": [
+            {"fp": "FY", "form": "10-K", "fy": 2024, "val": 85000000000, "end": "2024-09-28"}
+          ]
+        }
+      },
+      "LongTermDebtCurrent": {
+        "units": {
+          "USD": [
+            {"fp": "FY", "form": "10-K", "fy": 2024, "val": 10000000000, "end": "2024-09-28"}
+          ]
+        }
+      },
+      "WeightedAverageNumberOfDilutedSharesOutstanding": {
+        "units": {
+          "shares": [
+            {"fp": "FY", "form": "10-K", "fy": 2024, "val": 15408095000, "end": "2024-09-28"}
+          ]
+        }
+      }
+    }
+  }
+}`
+
+func TestNormalizeCompanyFacts(t *testing.T) {
+	snap, err := NormalizeCompanyFacts([]byte(sampleCompanyFactsJSON), "aapl", "0000320193")
+	if err != nil {
+		t.Fatalf("NormalizeCompanyFacts failed: %v", err)
+	}
+	if snap.Ticker != "AAPL" || snap.CompanyName == nil || *snap.CompanyName != "Apple Inc." {
+		t.Fatalf("unexpected header fields: %+v", snap)
+	}
+	if len(snap.Periods) != 2 || snap.Periods[0].FiscalYear != 2024 || snap.Periods[1].FiscalYear != 2023 {
+		t.Fatalf("expected 2 annual periods sorted desc, got %+v", snap.Periods)
+	}
+	p := snap.Periods[0]
+	if p.FreeCashFlowUSD == nil || *p.FreeCashFlowUSD != 108807000000 {
+		t.Errorf("expected FCF=108807000000, got %v", p.FreeCashFlowUSD)
+	}
+	if p.TotalDebtUSD == nil || *p.TotalDebtUSD != 95000000000 {
+		t.Errorf("expected TotalDebt=95000000000, got %v", p.TotalDebtUSD)
+	}
+
+	if _, err := NormalizeCompanyFacts([]byte(`{invalid`), "AAPL", "0000320193"); err == nil {
+		t.Fatal("expected error for invalid JSON")
+	}
+}
+
+func TestSECEdgarClient(t *testing.T) {
+	var tickerHits int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("User-Agent") != "test-agent (test@example.com)" {
+			t.Errorf("unexpected User-Agent: %q", r.Header.Get("User-Agent"))
+		}
+		switch r.URL.Path {
+		case "/files/company_tickers.json":
+			atomic.AddInt32(&tickerHits, 1)
+			_, _ = w.Write([]byte(`{"0":{"cik_str":320193,"ticker":"AAPL","title":"Apple Inc."}}`))
+		case "/api/xbrl/companyfacts/CIK0000320193.json":
+			_, _ = w.Write([]byte(sampleCompanyFactsJSON))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	client := NewSECEdgarClient(SECEdgarConfig{
+		UserAgent:   "test-agent (test@example.com)",
+		DataBaseURL: srv.URL,
+		WWWBaseURL:  srv.URL,
+		HTTPClient:  srv.Client(),
+	})
+	prov := NewEdgarFundamentalsProvider(client)
+
+	snap, err := prov.GetFundamentals(context.Background(), "aapl")
+	if err != nil {
+		t.Fatalf("GetFundamentals failed: %v", err)
+	}
+	if snap.CIK == nil || *snap.CIK != "0000320193" {
+		t.Fatalf("unexpected CIK: %v", snap.CIK)
+	}
+
+	// Second call should reuse cached ticker map.
+	if _, _, err := client.ResolveCIK(context.Background(), "AAPL"); err != nil {
+		t.Fatalf("second ResolveCIK failed: %v", err)
+	}
+	if atomic.LoadInt32(&tickerHits) != 1 {
+		t.Errorf("expected ticker map cached after 1 fetch, got %d", tickerHits)
+	}
+
+	if _, err := prov.GetFundamentals(context.Background(), "UNKNOWN"); err == nil {
+		t.Fatal("expected error for unknown ticker")
+	}
+}
+
+func TestMockAndCachedFundamentalsProvider(t *testing.T) {
+	now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+
+	var calls int
+	inner := &countingProvider{
+		fn: func(ctx context.Context, ticker string) (*contracts.FundamentalsSnapshot, error) {
+			calls++
+			return NewMockFundamentalsProvider(nil).GetFundamentals(ctx, ticker)
+		},
+	}
+
+	cache := NewInMemoryTTLCache(time.Hour, clock)
+	cached := NewCachedFundamentalsProvider(inner, cache)
+
+	s1, err := cached.GetFundamentals(context.Background(), "msft")
+	if err != nil || s1.Ticker != "MSFT" || calls != 1 {
+		t.Fatalf("first fetch failed: snap=%+v err=%v calls=%d", s1, err, calls)
+	}
+	s2, err := cached.GetFundamentals(context.Background(), "MSFT")
+	if err != nil || s2.Ticker != "MSFT" || calls != 1 {
+		t.Fatalf("expected cache hit: err=%v calls=%d", err, calls)
+	}
+
+	// Advance clock past TTL -> cache miss and re-fetch.
+	now = now.Add(2 * time.Hour)
+	if _, err := cached.GetFundamentals(context.Background(), "MSFT"); err != nil || calls != 2 {
+		t.Fatalf("expected re-fetch after TTL expiry: err=%v calls=%d", err, calls)
+	}
+}
+
+type countingProvider struct {
+	fn func(ctx context.Context, ticker string) (*contracts.FundamentalsSnapshot, error)
+}
+
+func (p *countingProvider) GetFundamentals(ctx context.Context, ticker string) (*contracts.FundamentalsSnapshot, error) {
+	return p.fn(ctx, ticker)
+}
+
+func TestAlpacaQuoteClient(t *testing.T) {
+	t.Run("live quote succeeds", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/v2/stocks/AAPL/trades/latest" {
+				t.Errorf("unexpected path %q", r.URL.Path)
+			}
+			if r.Header.Get("APCA-API-KEY-ID") != "k" || r.Header.Get("APCA-API-SECRET-KEY") != "s" {
+				t.Errorf("missing Alpaca headers")
+			}
+			_, _ = w.Write([]byte(`{"symbol":"AAPL","trade":{"p":211.5}}`))
+		}))
+		defer srv.Close()
+
+		c := NewAlpacaQuoteClient(AlpacaQuoteConfig{
+			APIKeyID:   "k",
+			APISecret:  "s",
+			BaseURL:    srv.URL,
+			HTTPClient: srv.Client(),
+		})
+		price, err := c.GetQuote(context.Background(), "aapl")
+		if err != nil || price != 211.5 {
+			t.Fatalf("expected 211.5, got %v (err=%v)", price, err)
+		}
+	})
+
+	t.Run("fallback returns mock price when creds missing", func(t *testing.T) {
+		t.Setenv("ALPACA_API_KEY_ID", "")
+		t.Setenv("ALPACA_API_SECRET", "")
+		c := NewAlpacaQuoteClient(AlpacaQuoteConfig{AllowMockFallback: true})
+		price, err := c.GetQuote(context.Background(), "AAPL")
+		if err != nil || price != 150.0 {
+			t.Fatalf("expected mock price 150.0, got %v (err=%v)", price, err)
+		}
+	})
+
+	t.Run("no fallback returns error when upstream fails", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusUnauthorized)
+		}))
+		defer srv.Close()
+
+		c := NewAlpacaQuoteClient(AlpacaQuoteConfig{
+			APIKeyID:          "k",
+			APISecret:         "s",
+			BaseURL:           srv.URL,
+			AllowMockFallback: false,
+			HTTPClient:        srv.Client(),
+		})
+		if _, err := c.GetQuote(context.Background(), "AAPL"); err == nil {
+			t.Fatal("expected error when fallback disabled")
+		}
+	})
+}

@@ -78,12 +78,11 @@ func main() {
 	r.POST("/api/plan", oc.HandlePlan)
 	r.POST("/api/plan/resume", oc.HandlePlanResume)
 
-	// Structured wizard submission: bypasses the LLM interview and writes the
-	// IPS directly via the same writer the LLM path uses. See onboarding.go.
-	r.POST("/api/onboarding", oc.HandleApplyOnboarding)
+	// Structured wizard submission: persists IPS, liabilities, and audit log directly in Go.
+	r.POST("/api/onboarding", srv.HandleApplyOnboarding)
 
-	// Synchronous advisory equity analysis (deterministic DCF + suitability).
-	r.POST("/api/analysis/equity", oc.HandleAnalyzeEquity)
+	// Synchronous advisory equity analysis (deterministic DCF + suitability in Go).
+	r.POST("/api/analysis/equity", srv.HandleAnalyzeEquity)
 
 	// Browser telemetry sink: the SPA posts its client spans here so they
 	// correlate with server/orchestrator spans of the same trace. See telemetry.go.
