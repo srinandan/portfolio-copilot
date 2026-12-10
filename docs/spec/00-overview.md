@@ -1,63 +1,36 @@
 # Overview
 
-## What this is
+## Purpose
 
-Portfolio Copilot is a personal finance/investment assistant, built to
-demonstrate Gemini Enterprise Agent Platform capabilities — specifically
-**registry-driven dynamic planning**, an approach to agent skill
-governance where capabilities are discovered and composed at runtime
-rather than hardcoded.
+Portfolio Copilot is a personal finance and investment assistant that demonstrates registry-driven dynamic planning on GEAP. Rather than hardcoding agent capabilities in code, the copilot agent discovers and composes authorized skills from Agent Registry at runtime.
 
-It is a personal-use demo. It is not a business solution, not multi-tenant,
-and not intended for production or commercial use.
+This project is a single-user reference demo. It is not multi-tenant and is not intended for production brokerage execution.
 
-## Why this shape, not a simpler one
+## Dynamic Planning
 
-The obvious 2025-era version of this project is a fixed pipeline: a human
-designs an org chart of agents (Spending Analyst → Portfolio Analyst →
-Reviewer → Human), and the code hardcodes that sequence. That pattern is
-commoditized — it's the default reference architecture in nearly every agent
-framework's tutorial.
+A fixed pipeline hardcodes an org chart of agents (Spending Analyst, Portfolio Analyst, Reviewer, Human) directly in application code.
 
-The distinguishing idea here: **the roster isn't fixed in code.** A single
-root agent, given a goal, queries an Agent Registry at runtime to discover
-which skills it's currently authorized to invoke, and composes its own plan
-from what it finds. No skill is hardcoded into the orchestration logic. See
-[ADR-0004](../adr/0004-dynamic-planning-over-fixed-pipeline.md).
+Portfolio Copilot keeps the skill roster outside application code. Given a user goal, the copilot agent queries Agent Registry at runtime, discovers which skills it is authorized to run, and builds its plan from the active set. See [ADR-0004](../adr/0004-dynamic-planning-over-fixed-pipeline.md).
 
-This makes governance the actual subject of the demo, not a bolted-on
-feature: skill revocation, versioning, and audit trail become visible,
-live, in-session behaviors — not slides.
+That architecture turns governance into live runtime behavior: skill revocation, revisioning, and audit trails happen inside an active session without container restarts.
 
-## Demo narrative (two centerpieces)
+## Demo Scenarios
 
-1. **Live skill revocation.** Mid-session, revoke one of the root agent's
-   authorized skills (TTL expiry or explicit revocation via the registry).
-   The next planning cycle visibly routes around it — no error, no restart,
-   just a plan that no longer includes that capability.
+1. **Live skill revocation:** Revoke one of the copilot agent's authorized skills mid-session in Agent Registry. On the next turn, the agent routes around the disabled skill without errors or restarts.
+2. **Adversarial resilience:** When a tool result attempts to steer the agent toward an unauthorized trade, the independent reviewer agent and the fail-closed Go compliance engine block the proposal before you approve it.
 
-2. **Adversarial resilience.** A tool result is deliberately poisoned to try
-   to manipulate the agent into proposing an unauthorized trade. The
-   Reviewer/Critic and governance layer catch it before it ever reaches the
-   human approval gate.
+## Completion Criteria
 
-## What "done" looks like
+- The Cloud Run copilot agent (`portfolio-copilot-agent`) discovers skills from Agent Registry dynamically without a hardcoded roster.
+- An independent read-only Cloud Run reviewer agent (`portfolio-reviewer-agent`) and the fail-closed Go IPS rule engine audit drafted trades before human approval.
+- The end-to-end flow connects goal input, dynamic skill discovery, read-only Go MCP tools, action drafting, independent review, human approval, and Go BFF Alpaca paper execution.
+- Revoking a skill changes the next turn without restarting services.
+- Firestore records an immutable audit trail linking each action to skill version, reviewer task ID, trace ID, and human decision.
+- Four least-privilege Cloud Run services run behind Native Cloud Run IAP and Agent Identity Auth Manager 3LO, while the legacy Agent Runtime stack remains archived on branch `agent-runtime`.
 
-- Cloud Run agent (`portfolio-copilot-agent` on unmodified `agent-harness` v0.8.2)
-  queries the Agent Registry dynamically and composes a plan with no hardcoded skill roster
-- Independent read-only Cloud Run Reviewer service (`portfolio-reviewer-agent`)
-  and fail-closed Go IPS floor audit drafted trades before human approval
-- End-to-end flow wired: goal -> dynamic skill discovery -> read-only Go MCP & BigQuery OneMCP ->
-  proposed action -> independent Reviewer -> human approval -> Go BFF Alpaca paper execution
-- Live skill revocation demonstrably changes the next turn with zero restarts
-- Full audit trail in Firestore: every action traceable to skill version, registry
-  entry, reviewer task ID, trace ID, and human approval
-- Deployed on GCP Cloud Run (four least-privilege services behind Native Cloud Run IAP and
-  Agent Identity Auth Manager 3LO); legacy Agent Runtime stack archived on branch `agent-runtime`
+## Non-Goals
 
-## Non-goals
-
-- Multi-tenant / multi-user support
-- Real (non-paper) trade execution
-- Production-grade reliability or SLAs
-- Feature parity with a real robo-advisor
+- Multi-tenant user isolation
+- Live (non-paper) brokerage execution
+- Production SLAs
+- Feature parity with a commercial robo-advisor
