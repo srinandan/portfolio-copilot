@@ -4,6 +4,8 @@ substitutions:
   _SERVICE: portfolio-copilot-frontend
   _AR_REPO: portfolio-copilot
   _AGENT_DISPLAY_NAME: portfolio-copilot-agent
+  _AGENT_SERVICE: portfolio-copilot-agent
+  _AGENT_IAP_AUDIENCE: ""
   _DOCUMENT_AI_PROCESSOR_ID: ""
   _DOCUMENT_AI_LOCATION: "us"
 
@@ -48,10 +50,24 @@ steps:
             chmod +x /usr/local/bin/jq
         fi
         TOKEN=$(gcloud auth print-access-token)
-        AGENT_ENGINE_ID=$(curl -s -H "Authorization: Bearer $${TOKEN}" \
-          "https://${_REGION}-aiplatform.googleapis.com/v1beta1/projects/${PROJECT_ID}/locations/${_REGION}/reasoningEngines" \
-          | jq -r --arg name "${_AGENT_DISPLAY_NAME}" '.reasoningEngines[]? | select(.displayName == $name) | .name // empty' \
-          | head -n1 || echo "")
+        AGENT_URL=$(gcloud run services describe "${_AGENT_SERVICE}" \
+          --region="${_REGION}" \
+          --format='value(status.url)' 2>/dev/null || echo "")
+
+        AGENT_IAP_AUDIENCE="${_AGENT_IAP_AUDIENCE}"
+        if [ -z "$${AGENT_IAP_AUDIENCE}" ]; then
+          AGENT_IAP_AUDIENCE=$(gcloud iam service-accounts describe \
+            "portfolio-copilot-frontend-sa@${PROJECT_ID}.iam.gserviceaccount.com" \
+            --format='value(oauth2ClientId)' 2>/dev/null || echo "")
+        fi
+
+        AGENT_ENGINE_ID=""
+        if [ -z "$${AGENT_URL}" ]; then
+          AGENT_ENGINE_ID=$(curl -s -H "Authorization: Bearer $${TOKEN}" \
+            "https://${_REGION}-aiplatform.googleapis.com/v1beta1/projects/${PROJECT_ID}/locations/${_REGION}/reasoningEngines" \
+            | jq -r --arg name "${_AGENT_DISPLAY_NAME}" '.reasoningEngines[]? | select(.displayName == $name) | .name // empty' \
+            | head -n1 || echo "")
+        fi
 
         DOCUMENT_AI_PROCESSOR_ID="${_DOCUMENT_AI_PROCESSOR_ID}"
         if [ -z "$${DOCUMENT_AI_PROCESSOR_ID}" ]; then
@@ -72,18 +88,30 @@ steps:
         )
 
         ENV_VARS="PROJECT_ID=${PROJECT_ID},FIRESTORE_PROJECT_ID=${PROJECT_ID},GOOGLE_CLOUD_PROJECT=${PROJECT_ID},OTEL_SERVICE_NAME=portfolio-copilot-frontend"
-        if [ -n "$${AGENT_ENGINE_ID}" ]; then
-          echo "Deploying ${_SERVICE} with AGENT_ENGINE_ID=$${AGENT_ENGINE_ID}"
+        if [ -n "$${AGENT_URL}" ]; then
+          echo "Deploying ${_SERVICE} with A2A AGENT_URL=$${AGENT_URL} (AGENT_AUTH_MODE=iap)"
+          ENV_VARS="$${ENV_VARS},AGENT_URL=$${AGENT_URL},AGENT_AUTH_MODE=iap"
+          if [ -n "$${AGENT_IAP_AUDIENCE}" ]; then
+            ENV_VARS="$${ENV_VARS},AGENT_IAP_AUDIENCE=$${AGENT_IAP_AUDIENCE}"
+          fi
+        elif [ -n "$${AGENT_ENGINE_ID}" ]; then
+          echo "Deploying ${_SERVICE} with legacy AGENT_ENGINE_ID=$${AGENT_ENGINE_ID}"
           ENV_VARS="$${ENV_VARS},AGENT_ENGINE_ID=$${AGENT_ENGINE_ID}"
         else
-          echo "WARN: no Agent Engine found with displayName=${_AGENT_DISPLAY_NAME} in ${_REGION};"
-          echo "      /api/plan will return 503 until an orchestrator is deployed."
+          echo "WARN: no Cloud Run agent (${_AGENT_SERVICE}) or Agent Engine found in ${_REGION};"
+          echo "      /api/plan will return 503 until an agent is deployed."
         fi
         if [ -n "$${DOCUMENT_AI_PROCESSOR_ID}" ]; then
           echo "Deploying ${_SERVICE} with DOCUMENT_AI_PROCESSOR_ID=$${DOCUMENT_AI_PROCESSOR_ID} (location: ${_DOCUMENT_AI_LOCATION})"
           ENV_VARS="$${ENV_VARS},DOCUMENT_AI_PROCESSOR_ID=$${DOCUMENT_AI_PROCESSOR_ID},DOCUMENT_AI_LOCATION=${_DOCUMENT_AI_LOCATION}"
         fi
         DEPLOY_ARGS+=(--set-env-vars="$${ENV_VARS}")
+
+        if gcloud secrets describe ALPACA_API_KEY_ID --project="${PROJECT_ID}" >/dev/null 2>&1 && \
+           gcloud secrets describe ALPACA_API_SECRET --project="${PROJECT_ID}" >/dev/null 2>&1; then
+          echo "Mounting Alpaca paper trading secrets from Secret Manager"
+          DEPLOY_ARGS+=(--set-secrets="ALPACA_API_KEY_ID=ALPACA_API_KEY_ID:latest,ALPACA_API_SECRET=ALPACA_API_SECRET:latest")
+        fi
 
         gcloud "$${DEPLOY_ARGS[@]}"
 

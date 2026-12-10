@@ -266,4 +266,16 @@ else
   echo "==> Skipping BigQuery OneMCP 3LO binding (set BQ_AUTH_PROVIDER=<provider-id> once OAuth 2.0 Web Client is configured)"
 fi
 
+echo "==> Granting Alpaca paper trading Secret Manager access to ${FRONTEND_SA}"
+for secret in ALPACA_API_KEY_ID ALPACA_API_SECRET; do
+  if gcloud secrets describe "${secret}" --project="${PROJECT_ID}" >/dev/null 2>&1; then
+    gcloud secrets add-iam-policy-binding "${secret}" \
+      --project="${PROJECT_ID}" \
+      --member="serviceAccount:${FRONTEND_SA}" \
+      --role="roles/secretmanager.secretAccessor" \
+      --quiet >/dev/null
+    echo "    granted secretAccessor on ${secret} to ${FRONTEND_SA}"
+  fi
+done
+
 echo "==> Bindings and IAM setup complete for ${SERVICE_NAME}"

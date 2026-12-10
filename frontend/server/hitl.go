@@ -16,13 +16,22 @@ import (
 	"portfolio-copilot/pkg/store"
 )
 
+type hitlEditChanges struct {
+	Quantity      *float64             `json:"quantity,omitempty"`
+	Rationale     *string              `json:"rationale,omitempty"`
+	OrderType     *contracts.OrderType `json:"order_type,omitempty"`
+	LimitPriceUSD *float64             `json:"limit_price_usd,omitempty"`
+}
+
 type hitlResumePayload struct {
 	Decision      string               `json:"decision"`
 	Reason        string               `json:"reason,omitempty"`
 	UserID        string               `json:"user_id,omitempty"`
 	Quantity      *float64             `json:"quantity,omitempty"`
+	Rationale     *string              `json:"rationale,omitempty"`
 	OrderType     *contracts.OrderType `json:"order_type,omitempty"`
 	LimitPriceUSD *float64             `json:"limit_price_usd,omitempty"`
+	Changes       *hitlEditChanges     `json:"changes,omitempty"`
 }
 
 // HandlePlanResumeA2A processes human approve / edit / reject decisions strictly in trusted Go
@@ -98,20 +107,42 @@ func (s *Server) HandlePlanResumeA2A(ctx *gin.Context, req PlanRequest) {
 		return
 	}
 
-	// Apply any user edits before running fail-closed IPS compliance verification.
+	// Apply any user edits (supports both nested changes.* from Vue UI and top-level fields)
+	// before running fail-closed IPS compliance verification.
 	if choice == "edit" {
-		if decision.Quantity != nil && *decision.Quantity > 0 {
-			action.Quantity = *decision.Quantity
+		qty := decision.Quantity
+		rationale := decision.Rationale
+		orderType := decision.OrderType
+		limitPrice := decision.LimitPriceUSD
+		if decision.Changes != nil {
+			if decision.Changes.Quantity != nil {
+				qty = decision.Changes.Quantity
+			}
+			if decision.Changes.Rationale != nil {
+				rationale = decision.Changes.Rationale
+			}
+			if decision.Changes.OrderType != nil {
+				orderType = decision.Changes.OrderType
+			}
+			if decision.Changes.LimitPriceUSD != nil {
+				limitPrice = decision.Changes.LimitPriceUSD
+			}
+		}
+		if qty != nil && *qty > 0 {
+			action.Quantity = *qty
 			if action.EstimatedPriceUSD != nil {
 				v := action.Quantity * *action.EstimatedPriceUSD
 				action.EstimatedValueUSD = &v
 			}
 		}
-		if decision.OrderType != nil {
-			action.OrderType = *decision.OrderType
+		if rationale != nil && strings.TrimSpace(*rationale) != "" {
+			action.Rationale = strings.TrimSpace(*rationale)
 		}
-		if decision.LimitPriceUSD != nil {
-			action.LimitPriceUSD = decision.LimitPriceUSD
+		if orderType != nil {
+			action.OrderType = *orderType
+		}
+		if limitPrice != nil {
+			action.LimitPriceUSD = limitPrice
 		}
 	}
 

@@ -37,6 +37,8 @@ test: test-ui test-server
 
 DOCUMENT_AI_LOCATION ?= us
 DOCUMENT_AI_PROCESSOR_ID ?= $(shell cd .. && go run ./scripts/setup_processor.go -project="$(GOOGLE_CLOUD_PROJECT)" -location="$(DOCUMENT_AI_LOCATION)" 2>/dev/null | tail -n1)
+AGENT_SERVICE ?= portfolio-copilot-agent
+AGENT_IAP_AUDIENCE ?= $(shell gcloud iam service-accounts describe "$(SERVICE_ACCOUNT_EMAIL)" --project="$(GOOGLE_CLOUD_PROJECT)" --format="value(oauth2ClientId)" 2>/dev/null || true)
 
 deploy:
 	export _COMMIT_SHA=${_COMMIT_SHA} ;\
@@ -46,7 +48,7 @@ deploy:
 	cd .. && gcloud builds submit \
 	  --config=frontend/cloudbuild.yaml \
 	  --region=${GOOGLE_CLOUD_LOCATION} \
-	  --substitutions=_COMMIT_SHA=${_COMMIT_SHA},_REGION=${GOOGLE_CLOUD_LOCATION},_DOCUMENT_AI_PROCESSOR_ID=${DOCUMENT_AI_PROCESSOR_ID},_DOCUMENT_AI_LOCATION=${DOCUMENT_AI_LOCATION}
+	  --substitutions=_COMMIT_SHA=${_COMMIT_SHA},_REGION=${GOOGLE_CLOUD_LOCATION},_AGENT_SERVICE=${AGENT_SERVICE},_AGENT_IAP_AUDIENCE=${AGENT_IAP_AUDIENCE},_DOCUMENT_AI_PROCESSOR_ID=${DOCUMENT_AI_PROCESSOR_ID},_DOCUMENT_AI_LOCATION=${DOCUMENT_AI_LOCATION}
 
 clean:
 	rm -rf dist node_modules

@@ -21,6 +21,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/api/idtoken"
 	"portfolio-copilot/pkg/contracts"
+	"portfolio-copilot/pkg/finance"
 )
 
 // A2AClient calls an unmodified agent-harness Cloud Run service over A2A v1.0 JSON-RPC streaming.
@@ -131,10 +132,14 @@ func (c *A2AClient) targetAudience() string {
 }
 
 func (c *A2AClient) sendStreamingMessage(ctx context.Context, req PlanRequest) (*http.Response, error) {
+	promptText := req.Message
+	if req.UserID != "" && !strings.Contains(promptText, req.UserID) {
+		promptText = fmt.Sprintf("[Context: user_id=%s]\n%s", req.UserID, req.Message)
+	}
 	msg := map[string]any{
 		"messageId": uuid.NewString(),
 		"role":      "ROLE_USER",
-		"parts":     []map[string]any{{"text": req.Message}},
+		"parts":     []map[string]any{{"text": promptText}},
 		"metadata":  map[string]any{"user_id": req.UserID},
 	}
 	if req.SessionID != "" {
@@ -360,13 +365,17 @@ func (s *Server) HandlePlanA2A(ctx *gin.Context, req PlanRequest) {
 				"content":    gin.H{"parts": []gin.H{{"text": cleanText}}},
 			})
 		}
-		writeSSEData(ctx, gin.H{
+		hitlPayload := gin.H{
 			"kind":          "hitl_approval_request",
 			"id":            action.ActionID,
 			"invocation_id": taskID,
 			"session_id":    contextID,
 			"action":        action,
-		})
+		}
+		if verdict := s.buildDeterministicVerdict(reqCtx, req.UserID, action); verdict != nil {
+			hitlPayload["reviewer_verdict"] = verdict
+		}
+		writeSSEData(ctx, hitlPayload)
 		hitlEmitted = true
 	}
 
@@ -431,4 +440,35 @@ func (s *Server) stagePendingProposal(ctx context.Context, userID, sessionID, ta
 		}
 	}
 	return nil
+}
+
+func (s *Server) buildDeterministicVerdict(ctx context.Context, userID string, action *contracts.ProposedAction) *contracts.ReviewerVerdict {
+	if s.Store == nil {
+		return nil
+	}
+	ips, err := s.Store.GetActiveIPS(ctx, userID)
+	if err != nil || ips == nil {
+		return nil
+	}
+	holdings, err := s.Store.GetHoldings(ctx, userID)
+	if err != nil || holdings == nil {
+		return nil
+	}
+	inp := finance.ReviewInput{Action: action, IPS: ips, Holdings: holdings}
+	results := finance.CheckAllRules(inp)
+	overallPass := true
+	for _, r := range results {
+		if !r.Passed {
+			overallPass = false
+			break
+		}
+	}
+	return &contracts.ReviewerVerdict{
+		VerdictID:             uuid.NewString(),
+		ActionID:              action.ActionID,
+		OverallPass:           overallPass,
+		RuleResults:           results,
+		RequiresHumanApproval: finance.ComputeRequiresHumanApproval(inp, overallPass),
+		ReviewedAt:            time.Now().UTC(),
+	}
 }
