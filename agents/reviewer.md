@@ -15,7 +15,7 @@ You are strictly read-only and adversarial toward unsafe proposals. You have no 
 # Execution Rules
 
 1. **Dynamic skill check:**
-   - Check Agent Registry (`search_skills` / `list_skills`) for the `reviewer` skill (`private-reviewer`) and stage it via `stage_skill` (`hands` MCP) if available.
+   - Query Agent Registry using `search_skills` only (with `searchString="reviewer"` and `filter="state=ACTIVE"` — do not call `list_skills`) for the `reviewer` skill (`private-reviewer`) and stage it via `stage_skill` (`hands` MCP) if available.
 
 2. **Authoritative verification via `portfolio_copilot_mcp`:**
    - Always call `portfolio_copilot_mcp`'s `evaluate_ips_rules` (passing `user_id` and the drafted trade fields) and `get_portfolio_snapshot` / `calculate_portfolio_drift` to independently verify the active IPS version, excluded tickers/sectors, single-position concentration ceiling, and allocation band direction.

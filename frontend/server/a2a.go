@@ -359,6 +359,7 @@ func (s *Server) HandlePlanA2A(ctx *gin.Context, req PlanRequest) {
 						AuthProviderID: authProviderID,
 						ConsentNonce:   consentNonce,
 						ServerName:     serverName,
+						Prompt:         req.Message,
 					})
 					if serverName != "" {
 						msg = fmt.Sprintf("Authorization is required to access %s.", serverName)
