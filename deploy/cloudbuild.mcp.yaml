@@ -49,7 +49,7 @@ steps:
         set -euo pipefail
         ENV_VARS="PROJECT_ID=${PROJECT_ID},FIRESTORE_PROJECT_ID=${PROJECT_ID},GOOGLE_CLOUD_PROJECT=${PROJECT_ID},OTEL_SERVICE_NAME=${_SERVICE}"
         if [[ -n "${_SEC_EDGAR_USER_AGENT}" ]]; then
-          ENV_VARS="${ENV_VARS},SEC_EDGAR_USER_AGENT=${_SEC_EDGAR_USER_AGENT}"
+          ENV_VARS="$${ENV_VARS},SEC_EDGAR_USER_AGENT=${_SEC_EDGAR_USER_AGENT}"
         fi
         gcloud run deploy "${_SERVICE}" \
           --image="${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPO}/${_SERVICE}:${_COMMIT_SHA}" \
@@ -60,7 +60,7 @@ steps:
           --min-instances=0 \
           --max-instances=1 \
           --timeout=60 \
-          --set-env-vars="${ENV_VARS}" \
+          --set-env-vars="$${ENV_VARS}" \
           --quiet
 
 images:

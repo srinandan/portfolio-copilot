@@ -103,7 +103,13 @@ func (c *Client) GetActiveIPS(ctx context.Context, userID string) (*contracts.In
 	}
 	var ips contracts.InvestmentPolicyStatement
 	if err := docs[0].DataTo(&ips); err != nil {
-		return nil, fmt.Errorf("failed to parse active IPS: %w", err)
+		dataBytes, jsonErr := json.Marshal(docs[0].Data())
+		if jsonErr != nil {
+			return nil, fmt.Errorf("failed to parse active IPS: %w", err)
+		}
+		if jsonErr := json.Unmarshal(dataBytes, &ips); jsonErr != nil {
+			return nil, fmt.Errorf("failed to parse active IPS: %w", err)
+		}
 	}
 	return &ips, nil
 }
@@ -192,7 +198,13 @@ func (c *Client) GetProposedAction(ctx context.Context, actionID string) (*contr
 	}
 	var action contracts.ProposedAction
 	if err := doc.DataTo(&action); err != nil {
-		return nil, fmt.Errorf("failed to parse proposed action: %w", err)
+		dataBytes, jsonErr := json.Marshal(doc.Data())
+		if jsonErr != nil {
+			return nil, fmt.Errorf("failed to parse proposed action: %w", err)
+		}
+		if jsonErr := json.Unmarshal(dataBytes, &action); jsonErr != nil {
+			return nil, fmt.Errorf("failed to parse proposed action: %w", err)
+		}
 	}
 	return &action, nil
 }
