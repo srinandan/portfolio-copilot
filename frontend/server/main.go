@@ -48,7 +48,6 @@ func main() {
 
 	srv := NewServer()
 	defer func() { _ = srv.Close() }()
-	oc := NewOrchestratorClient()
 	ti := NewTelemetryIngest(replayTP)
 
 	// Health check endpoint for Cloud Run
@@ -72,35 +71,27 @@ func main() {
 	r.POST("/api/profile/w2/:id/apply", srv.HandleApplyW2ToProfile)
 	r.GET("/api/onboarding", srv.HandleGetOnboarding)
 
-	// Agent bridge: prefers A2A v1.0 (AGENT_URL) with Go-owned HITL & Alpaca execution;
-	// falls back to legacy ORCHESTRATOR_URL / AGENT_ENGINE_ID during Phase 3 transition.
+	// Agent bridge: streams A2A v1.0 turns from portfolio-copilot-agent (Cloud Run IAP)
+	// and enforces HITL trade approval + Alpaca paper execution strictly in trusted Go.
 	r.POST("/api/plan", func(c *gin.Context) {
-		if srv.Agent != nil {
-			var req PlanRequest
-			if err := c.ShouldBindJSON(&req); err != nil {
-				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-				return
-			}
-			srv.HandlePlanA2A(c, req)
+		var req PlanRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
-		oc.HandlePlan(c)
+		srv.HandlePlanA2A(c, req)
 	})
 	r.POST("/api/plan/resume", func(c *gin.Context) {
-		if srv.Agent != nil {
-			var req PlanRequest
-			if err := c.ShouldBindJSON(&req); err != nil {
-				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-				return
-			}
-			if req.InterruptID == "" {
-				c.JSON(http.StatusBadRequest, gin.H{"error": "interrupt_id is required for resume"})
-				return
-			}
-			srv.HandlePlanResumeA2A(c, req)
+		var req PlanRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
-		oc.HandlePlanResume(c)
+		if req.InterruptID == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "interrupt_id is required for resume"})
+			return
+		}
+		srv.HandlePlanResumeA2A(c, req)
 	})
 
 	// Structured wizard submission: persists IPS, liabilities, and audit log directly in Go.

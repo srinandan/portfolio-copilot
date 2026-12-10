@@ -139,7 +139,8 @@ done
 
 echo "--- 6. Create tag-triggered build triggers ---"
 declare -A SERVICES=(
-  ["orchestrator"]="orchestrator/cloudbuild.yaml"
+  ["mcp"]="deploy/cloudbuild.mcp.yaml"
+  ["copilot"]="deploy/cloudbuild.copilot.yaml"
   ["frontend"]="frontend/cloudbuild.yaml"
 )
 
@@ -170,7 +171,8 @@ echo "Cloud Build triggers ready."
 echo "Push a tag (e.g. 'git tag v0.1.0 && git push origin v0.1.0')"
 echo "to build and deploy both services."
 echo ""
-echo "For manual builds without a tag, use the per-service Makefiles:"
-echo "  make -C orchestrator deploy"
-echo "  make -C frontend deploy"
+echo "For manual builds without a tag, use the Makefile:"
+echo "  make deploy-mcp"
+echo "  make deploy-copilot-agent"
+echo "  make deploy-frontend"
 echo "========================================"

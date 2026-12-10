@@ -37,7 +37,7 @@ if [ "$ENABLE_MODEL_ARMOR" = "false" ] || [ "$ENABLE_MODEL_ARMOR" = "0" ] || [ "
 fi
 
 if command -v uv &> /dev/null; then
-  uv run --project "$REPO_ROOT/orchestrator" python "$DIR/model_armor_floor_settings.py" \
+  uv run --with google-auth --with httpx python "$DIR/model_armor_floor_settings.py" \
     --project="$PROJECT_ID" \
     $ENABLE_FLAG \
     --mode="$ENFORCEMENT_MODE"
@@ -67,7 +67,7 @@ fi
 echo "--- 3. Provisioning Model Armor Templates (Layer 2) ---"
 LOCATION=${REGION:-${GOOGLE_CLOUD_LOCATION:-us-central1}}
 if command -v uv &> /dev/null; then
-  uv run --project "$REPO_ROOT/orchestrator" python "$DIR/setup_model_armor_templates.py" \
+  uv run --with google-auth --with httpx python "$DIR/setup_model_armor_templates.py" \
     --project="$PROJECT_ID" \
     --location="$LOCATION"
 elif command -v python3 &> /dev/null; then

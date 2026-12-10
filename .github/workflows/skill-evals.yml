@@ -5,51 +5,72 @@ on:
     branches: [main]
     paths:
       - 'skills/**'
-      - 'evals/**'
+      - 'agents/**'
       - '.github/workflows/skill-evals.yml'
   pull_request:
     branches: [main]
     paths:
       - 'skills/**'
-      - 'evals/**'
+      - 'agents/**'
       - '.github/workflows/skill-evals.yml'
   workflow_dispatch:
 
 jobs:
   evaluate-skills:
-    name: Evaluate Skills & Generate Report
+    name: Validate Skills & Agent Profiles
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@v5
-        with:
-          enable-cache: true
-
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
-      - name: Install dependencies
-        run: uv sync --project orchestrator
-
-      - name: Run skill eval unit tests
+      - name: Validate runtime skills, manifests, evalsets, and agent profiles
         run: |
-          uv run --project orchestrator pytest orchestrator/tests/test_skill_evalsets.py
+          python3 - <<'PY'
+          import json
+          import pathlib
+          import sys
 
-      - name: Evaluate skills and publish report
-        env:
-          PYTHONPATH: .
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-        run: |
-          if [ -n "$GEMINI_API_KEY" ]; then
-            uv run --project orchestrator python -m evals.report --llm-judge
-          else
-            echo "::warning title=LLM Judge Skipped::GEMINI_API_KEY secret not set; running heuristic scoring only (non-blocking)."
-            uv run --project orchestrator python -m evals.report
-          fi
+          errors = []
+          skills_dir = pathlib.Path("skills")
+          for skill_dir in sorted(p for p in skills_dir.iterdir() if p.is_dir() and not p.name.startswith(".")):
+              skill_md = skill_dir / "SKILL.md"
+              if not skill_md.exists():
+                  errors.append(f"{skill_dir}: missing SKILL.md")
+                  continue
+              text = skill_md.read_text(encoding="utf-8")
+              if not text.startswith("---\n"):
+                  errors.append(f"{skill_md}: missing YAML frontmatter")
+              if "TODO" in text:
+                  errors.append(f"{skill_md}: contains TODO marker")
+              manifest = skill_dir / "manifest.json"
+              if manifest.exists():
+                  try:
+                      data = json.loads(manifest.read_text(encoding="utf-8"))
+                      if not data.get("name"):
+                          errors.append(f"{manifest}: missing name")
+                  except Exception as exc:
+                      errors.append(f"{manifest}: invalid JSON ({exc})")
+              for evalset in skill_dir.glob("*.evalset.json"):
+                  try:
+                      json.loads(evalset.read_text(encoding="utf-8"))
+                  except Exception as exc:
+                      errors.append(f"{evalset}: invalid JSON ({exc})")
 
+          agents_dir = pathlib.Path("agents")
+          for agent_md in sorted(agents_dir.glob("*.md")):
+              text = agent_md.read_text(encoding="utf-8")
+              if not text.startswith("---\n"):
+                  errors.append(f"{agent_md}: missing YAML frontmatter")
+
+          if errors:
+              for e in errors:
+                  print(f"ERROR: {e}", file=sys.stderr)
+              sys.exit(1)
+          print("All runtime skills, manifests, evalsets, and agent profiles validated cleanly.")
+          PY
