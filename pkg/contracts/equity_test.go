@@ -1,0 +1,123 @@
+package contracts
+
+import (
+	"testing"
+)
+
+func TestFundamentalsSnapshot_LatestAnnual(t *testing.T) {
+	s := FundamentalsSnapshot{
+		Ticker: "AAPL",
+		Periods: []FinancialPeriod{
+			{FiscalYear: 2025, PeriodType: FiscalPeriodQuarterly},
+			{FiscalYear: 2024, PeriodType: FiscalPeriodAnnual},
+			{FiscalYear: 2023, PeriodType: FiscalPeriodAnnual},
+		},
+	}
+	latest := s.LatestAnnual()
+	if latest == nil || latest.FiscalYear != 2024 {
+		t.Fatalf("expected 2024 annual period, got %+v", latest)
+	}
+
+	empty := FundamentalsSnapshot{Ticker: "AAPL"}
+	if empty.LatestAnnual() != nil {
+		t.Fatal("expected nil for empty periods")
+	}
+}
+
+func TestGoalsOnboardingResult_Validate(t *testing.T) {
+	validBands := []AllocationBand{
+		{AssetClass: "equity", TargetPercent: 60, MinPercent: 50, MaxPercent: 70},
+		{AssetClass: "bonds", TargetPercent: 30, MinPercent: 20, MaxPercent: 40},
+		{AssetClass: "cash", TargetPercent: 10, MinPercent: 5, MaxPercent: 15},
+	}
+
+	tests := []struct {
+		name    string
+		res     GoalsOnboardingResult
+		wantErr bool
+	}{
+		{
+			name: "valid moderate onboarding",
+			res: GoalsOnboardingResult{
+				UserID:           "demo_user",
+				RiskTolerance:    RiskToleranceModerate,
+				TimeHorizonYears: 10,
+				TargetAllocation: validBands,
+			},
+			wantErr: false,
+		},
+		{
+			name: "invalid user_id",
+			res: GoalsOnboardingResult{
+				UserID:           "bad/user",
+				RiskTolerance:    RiskToleranceModerate,
+				TimeHorizonYears: 10,
+				TargetAllocation: validBands,
+			},
+			wantErr: true,
+		},
+		{
+			name: "invalid risk_tolerance",
+			res: GoalsOnboardingResult{
+				UserID:           "demo_user",
+				RiskTolerance:    RiskTolerance("yolo"),
+				TimeHorizonYears: 10,
+				TargetAllocation: validBands,
+			},
+			wantErr: true,
+		},
+		{
+			name: "time horizon out of range",
+			res: GoalsOnboardingResult{
+				UserID:           "demo_user",
+				RiskTolerance:    RiskToleranceModerate,
+				TimeHorizonYears: 150,
+				TargetAllocation: validBands,
+			},
+			wantErr: true,
+		},
+		{
+			name: "empty target allocation",
+			res: GoalsOnboardingResult{
+				UserID:           "demo_user",
+				RiskTolerance:    RiskToleranceModerate,
+				TimeHorizonYears: 10,
+			},
+			wantErr: true,
+		},
+		{
+			name: "wide allocation band violates SEC-04",
+			res: GoalsOnboardingResult{
+				UserID:           "demo_user",
+				RiskTolerance:    RiskToleranceModerate,
+				TimeHorizonYears: 10,
+				TargetAllocation: []AllocationBand{
+					{AssetClass: "equity", TargetPercent: 60, MinPercent: 10, MaxPercent: 90},
+					{AssetClass: "bonds", TargetPercent: 40, MinPercent: 20, MaxPercent: 60},
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "allocation targets do not sum to 100",
+			res: GoalsOnboardingResult{
+				UserID:           "demo_user",
+				RiskTolerance:    RiskToleranceModerate,
+				TimeHorizonYears: 10,
+				TargetAllocation: []AllocationBand{
+					{AssetClass: "equity", TargetPercent: 60, MinPercent: 50, MaxPercent: 70},
+				},
+			},
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.res.Validate()
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("Validate() err=%v, wantErr=%v", err, tc.wantErr)
+			}
+		})
+	}
+}

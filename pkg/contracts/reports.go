@@ -42,6 +42,7 @@ type DriftBandItem struct {
 
 // DriftReport represents a comprehensive drift analysis report across all target asset classes.
 type DriftReport struct {
+	UserID               string          `json:"user_id,omitempty" firestore:"user_id,omitempty"`
 	AsOf                 string          `json:"as_of" firestore:"as_of"`
 	Bands                []DriftBandItem `json:"bands" firestore:"bands"`
 	UnclassifiedValueUSD float64         `json:"unclassified_value_usd" firestore:"unclassified_value_usd"`

@@ -1,20 +1,19 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
-	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
+	"portfolio-copilot/pkg/contracts"
+	"portfolio-copilot/pkg/finance"
+	"portfolio-copilot/pkg/store"
 )
 
 // OnboardingRequest is the wizard's collected state as posted by the frontend.
-// It maps directly to the orchestrator's GoalsOnboardingResult plus the two
-// approval-threshold fields that live on the IPS itself.
 type OnboardingRequest struct {
 	UserID                       string          `json:"user_id"`
 	Result                       json.RawMessage `json:"result"`
@@ -23,82 +22,88 @@ type OnboardingRequest struct {
 	ApprovalRequiredAbovePercent *float64        `json:"approval_required_above_percent,omitempty"`
 }
 
-// HandleApplyOnboarding proxies POST /api/onboarding to the orchestrator's
-// /v1/onboarding/apply, which persists the wizard result via
-// write_ips_from_interview_result — same writer the LLM interview path uses.
-//
-// This skips the LLM entirely for the wizard case: the wizard already has
-// structured data, so having a Managed Agent re-parse a prose serialization
-// of it would just be a fragile round trip.
-func (c *OrchestratorClient) HandleApplyOnboarding(ctx *gin.Context) {
+// HandleApplyOnboarding validates and persists a wizard-collected GoalsOnboardingResult
+// directly to Firestore (active IPS version, liabilities snapshot, and audit log) in Go.
+func (s *Server) HandleApplyOnboarding(ctx *gin.Context) {
 	var req OnboardingRequest
 	if err := ctx.ShouldBindJSON(&req); err != nil {
 		ctx.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
-	}
-	if req.UserID != "" {
-		if _, err := validateUserID(req.UserID); err != nil {
-			ctx.JSON(http.StatusBadRequest, gin.H{"error": "invalid user_id parameter"})
-			return
-		}
 	}
 	if len(req.Result) == 0 {
 		ctx.JSON(http.StatusBadRequest, gin.H{"error": "result is required"})
 		return
 	}
 
-	orchestratorURL := strings.TrimRight(c.directURL, "/")
-	if orchestratorURL == "" {
-		// Agent Engine mode doesn't expose a plain HTTP endpoint for direct
-		// writes today; require ORCHESTRATOR_URL for the wizard path.
-		ctx.JSON(http.StatusServiceUnavailable, gin.H{
-			"error": "onboarding apply requires ORCHESTRATOR_URL to be set",
-		})
+	var result contracts.GoalsOnboardingResult
+	if err := json.Unmarshal(req.Result, &result); err != nil {
+		ctx.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("invalid result payload: %v", err)})
 		return
 	}
 
-	body := map[string]interface{}{
-		"result":                          req.Result,
-		"trigger":                         req.Trigger,
-		"approval_required_above_usd":     req.ApprovalRequiredAboveUSD,
-		"approval_required_above_percent": req.ApprovalRequiredAbovePercent,
+	userID := req.UserID
+	if userID == "" {
+		userID = result.UserID
 	}
-	if req.Trigger == "" {
-		body["trigger"] = "initial"
-	}
-	buf, err := json.Marshal(body)
+	validUID, err := validateUserID(userID)
 	if err != nil {
-		ctx.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("marshal failed: %v", err)})
+		ctx.JSON(http.StatusBadRequest, gin.H{"error": "invalid user_id parameter"})
+		return
+	}
+	if result.UserID != "" && result.UserID != validUID {
+		ctx.JSON(http.StatusBadRequest, gin.H{"error": "user_id mismatch between request and result"})
+		return
+	}
+	result.UserID = validUID
+
+	if s.Store == nil {
+		ctx.JSON(http.StatusServiceUnavailable, gin.H{"error": "Firestore store is not configured"})
 		return
 	}
 
-	upstreamReq, err := http.NewRequestWithContext(
-		ctx.Request.Context(),
-		http.MethodPost,
-		orchestratorURL+"/v1/onboarding/apply",
-		bytes.NewReader(buf),
+	reqCtx := ctx.Request.Context()
+	existingIPS, err := s.Store.GetActiveIPS(reqCtx, validUID)
+	if err != nil && !store.IsNotFound(err) {
+		slog.ErrorContext(reqCtx, "failed to load active IPS for onboarding", "user_id", validUID, "error", err)
+		ctx.JSON(http.StatusInternalServerError, gin.H{"error": "failed to check existing IPS"})
+		return
+	}
+	if store.IsNotFound(err) {
+		existingIPS = nil
+	}
+
+	artifacts, err := finance.BuildOnboardingArtifacts(
+		&result,
+		existingIPS,
+		req.ApprovalRequiredAboveUSD,
+		req.ApprovalRequiredAbovePercent,
+		time.Now().UTC(),
 	)
 	if err != nil {
-		ctx.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("build request failed: %v", err)})
+		ctx.JSON(http.StatusUnprocessableEntity, gin.H{"error": err.Error(), "detail": err.Error()})
 		return
 	}
-	upstreamReq.Header.Set("Content-Type", "application/json")
 
-	resp, err := c.httpClient.Do(upstreamReq)
-	if err != nil {
-		slog.ErrorContext(ctx.Request.Context(), "onboarding apply call failed", "error", err)
-		ctx.JSON(http.StatusBadGateway, gin.H{"error": fmt.Sprintf("orchestrator unreachable: %v", err)})
+	if err := s.Store.UpdateIPS(reqCtx, artifacts.IPS); err != nil {
+		slog.ErrorContext(reqCtx, "failed to persist IPS", "user_id", validUID, "error", err)
+		ctx.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("apply_failed: %v", err)})
 		return
 	}
-	defer resp.Body.Close()
+	if err := s.Store.SetLiabilities(reqCtx, validUID, artifacts.Liabilities); err != nil {
+		slog.ErrorContext(reqCtx, "failed to persist liabilities", "user_id", validUID, "error", err)
+		ctx.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("apply_failed: %v", err)})
+		return
+	}
+	if err := s.Store.AppendAuditLog(reqCtx, artifacts.AuditEntry); err != nil {
+		slog.ErrorContext(reqCtx, "failed to append onboarding audit log", "user_id", validUID, "error", err)
+		ctx.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("apply_failed: %v", err)})
+		return
+	}
 
-	payload, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode >= 400 {
-		slog.ErrorContext(ctx.Request.Context(),
-			"orchestrator rejected onboarding apply",
-			"status", resp.StatusCode, "body", string(payload))
-		ctx.Data(resp.StatusCode, resp.Header.Get("Content-Type"), payload)
-		return
-	}
-	ctx.Data(resp.StatusCode, "application/json", payload)
+	ctx.JSON(http.StatusOK, gin.H{
+		"status":            "applied",
+		"ips_id":            artifacts.IPS.IPSID,
+		"version":           artifacts.IPS.Version,
+		"liabilities_count": len(artifacts.Liabilities.Liabilities),
+	})
 }

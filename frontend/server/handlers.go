@@ -20,6 +20,7 @@ import (
 	"portfolio-copilot/pkg/bigquery"
 	"portfolio-copilot/pkg/contracts"
 	"portfolio-copilot/pkg/documentai"
+	"portfolio-copilot/pkg/market"
 	"portfolio-copilot/pkg/store"
 )
 
@@ -35,9 +36,11 @@ func validateUserID(userID string) (string, error) {
 
 // Server holds dependencies for HTTP handlers, using interfaces for testability.
 type Server struct {
-	Store       store.Store
-	BQRunner    bigquery.Runner
-	DocAIParser documentai.Parser
+	Store        store.Store
+	BQRunner     bigquery.Runner
+	DocAIParser  documentai.Parser
+	Fundamentals market.FundamentalsProvider
+	Quotes       market.QuoteProvider
 }
 
 // NewServer initializes a Server, attempting to connect to Firestore, BigQuery, and Document AI if configured.
@@ -103,10 +106,23 @@ func NewServer() *Server {
 		docAIParser = documentai.NewMockW2Parser()
 	}
 
+	var fundamentalsProvider market.FundamentalsProvider
+	if strings.TrimSpace(os.Getenv("SEC_EDGAR_USER_AGENT")) != "" {
+		edgar := market.NewEdgarFundamentalsProvider(market.NewSECEdgarClient(market.SECEdgarConfig{}))
+		fundamentalsProvider = market.NewCachedFundamentalsProvider(edgar, market.NewInMemoryTTLCache(market.DefaultCacheTTL, nil))
+		slog.Info("Configured cached SEC EDGAR fundamentals provider")
+	} else {
+		fundamentalsProvider = market.NewMockFundamentalsProvider(nil)
+		slog.Info("No SEC_EDGAR_USER_AGENT configured; using MockFundamentalsProvider for dev/test")
+	}
+	quoteProvider := market.NewAlpacaQuoteClient(market.AlpacaQuoteConfig{AllowMockFallback: true})
+
 	return &Server{
-		Store:       storeClient,
-		BQRunner:    bqRunner,
-		DocAIParser: docAIParser,
+		Store:        storeClient,
+		BQRunner:     bqRunner,
+		DocAIParser:  docAIParser,
+		Fundamentals: fundamentalsProvider,
+		Quotes:       quoteProvider,
 	}
 }
 
@@ -1006,26 +1022,26 @@ func defaultDocuments() []contracts.DocumentItem {
 
 func defaultUserProfile() *contracts.UserProfile {
 	return &contracts.UserProfile{
-		UserID:                  "demo_user",
-		FullName:                "Alex Mercer",
-		Email:                   "alex.mercer@example.com",
-		DateOfBirth:             "1980-06-15",
-		Age:                     46,
-		MaritalStatus:           "married",
-		DependentsCount:         2,
+		UserID:          "demo_user",
+		FullName:        "Alex Mercer",
+		Email:           "alex.mercer@example.com",
+		DateOfBirth:     "1980-06-15",
+		Age:             46,
+		MaritalStatus:   "married",
+		DependentsCount: 2,
 		FamilyMembers: []contracts.FamilyMember{
 			{Name: "Sarah Mercer", Relationship: "spouse", Age: 44},
 			{Name: "Leo Mercer", Relationship: "child", Age: 12},
 			{Name: "Maya Mercer", Relationship: "child", Age: 9},
 		},
-		EmploymentStatus:        "employed",
-		Occupation:              "Staff Systems Engineer",
-		AnnualIncomeUSD:         220000.0,
-		TargetRetirementAge:     61,
+		EmploymentStatus:         "employed",
+		Occupation:               "Staff Systems Engineer",
+		AnnualIncomeUSD:          220000.0,
+		TargetRetirementAge:      61,
 		MonthlyHousingPaymentUSD: 4200.0,
-		RiskToleranceNotes:      "Comfortable with moderate volatility in pursuit of long-term capital appreciation; prefers broad-market index funds.",
-		FinancialGoalsNotes:     "Build a $1.5M nest egg for retirement by 2041 and maintain 6 months of liquid emergency reserves.",
-		UpdatedAt:               "2026-08-01T00:00:00Z",
+		RiskToleranceNotes:       "Comfortable with moderate volatility in pursuit of long-term capital appreciation; prefers broad-market index funds.",
+		FinancialGoalsNotes:      "Build a $1.5M nest egg for retirement by 2041 and maintain 6 months of liquid emergency reserves.",
+		UpdatedAt:                "2026-08-01T00:00:00Z",
 	}
 }
 
