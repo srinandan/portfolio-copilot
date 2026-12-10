@@ -40,7 +40,7 @@ gcloud builds submit \
   --project="${PROJECT_ID}" \
   --region="${REGION}" \
   --config=deploy/cloudbuild.copilot.yaml \
-  --substitutions="_COMMIT_SHA=${COMMIT_SHA},_REGION=${REGION},_SERVICE=${SERVICE_NAME},_AR_REPO=${AR_REPO},_BRAIN_BASE_IMAGE=${BRAIN_BASE_IMAGE}" \
+  --substitutions="_COMMIT_SHA=${COMMIT_SHA},_REGION=${REGION},_SERVICE=${SERVICE_NAME},_AR_REPO=${AR_REPO},_HARNESS_AR_REPO=${HARNESS_AR_REPO},_HARNESS_TAG=${HARNESS_TAG}" \
   .
 
 PROJECT_NUMBER="$(gcloud projects describe "${PROJECT_ID}" --format='value(projectNumber)')"

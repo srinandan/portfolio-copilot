@@ -1,6 +1,7 @@
 # Thin domain image layered on unmodified agent-harness-brain-base (zero Go code forked).
 # See srinandan/agent-harness#105 (v0.8.1), #110 (v0.8.2), and agent-harness/docs/forking.md Option A.
-ARG BRAIN_BASE_IMAGE=us-central1-docker.pkg.dev/srinandans-next25-demo/agent-harness/agent-harness-brain-base:v0.8.2
+# Pass BRAIN_BASE_IMAGE via --build-arg (e.g. us-central1-docker.pkg.dev/$PROJECT_ID/agent-harness/agent-harness-brain-base:v0.8.2).
+ARG BRAIN_BASE_IMAGE
 
 FROM ${BRAIN_BASE_IMAGE}
 
