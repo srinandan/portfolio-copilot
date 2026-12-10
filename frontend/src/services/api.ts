@@ -245,6 +245,20 @@ export class ApiService {
     return res;
   }
 
+  async consumeAuthResume(): Promise<{ prompt: string; session_id?: string; server_name?: string } | null> {
+    const res = await this.tracedFetch('GET /api/auth/resume', `${this.baseUrl}/api/auth/resume`, {
+      cache: 'no-store'
+    });
+    if (res.status === 204 || !res.ok) {
+      return null;
+    }
+    const payload = await res.json().catch(() => null);
+    if (!payload?.prompt) {
+      return null;
+    }
+    return payload;
+  }
+
   async streamPlan(
     req: { user_id: string; message: string; session_id?: string },
     onEvent: (event: Record<string, any>) => void,

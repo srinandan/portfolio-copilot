@@ -18,7 +18,7 @@ When you submit a goal, the copilot agent discovers authorized skills from Agent
 
 ## Capabilities
 
-- **Declarative agent packaging:** Both Cloud Run agent services layer Markdown agent profiles directly on the unmodified base runtime without forking harness Go code.
+- **Declarative agent packaging:** Both Cloud Run agent services layer Markdown agent profiles directly on the base runtime from [`srinandan/agent-harness`](https://github.com/srinandan/agent-harness).
 - **Dynamic skill discovery:** All 8 runtime skills live in Agent Registry. Adding, updating, or revoking a skill takes effect on the next turn without redeploying containers.
 - **Read-only MCP server:** The dedicated Cloud Run MCP service exposes 7 deterministic portfolio math and inspection tools under a viewer-only service account with no write access or brokerage secrets.
 - **Delegated OAuth 3LO bindings:** The copilot agent discovers bound MCP servers through Agent Registry Bindings backed by a PKCE S256 Auth Manager provider, pairing Cloud Run IAM with per-user OBO credentials.

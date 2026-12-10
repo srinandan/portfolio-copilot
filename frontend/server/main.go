@@ -109,6 +109,7 @@ func main() {
 	// portfolio-copilot-agent using the BFF's IAP service account identity.
 	r.GET("/auth/callback", srv.HandleAuthCallbackGet)
 	r.POST("/auth/callback", srv.HandleAuthCallbackPost)
+	r.GET("/api/auth/resume", srv.HandleAuthResume)
 
 	// Mount SPA static file serving and Vue client route fallback
 	setupSPARoutes(r, "")

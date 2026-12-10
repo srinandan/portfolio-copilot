@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -22,6 +23,8 @@ import (
 
 const (
 	authCallbackCSRFCookie = "pc_auth_csrf"
+	authResumeCookie       = "pc_auth_resume"
+	maxAuthResumeCookieLen = 3500
 	pendingConsentTTL      = 15 * time.Minute
 )
 
@@ -31,7 +34,14 @@ type pendingConsent struct {
 	AuthProviderID string
 	ConsentNonce   string
 	ServerName     string
+	Prompt         string
 	ExpiresAt      time.Time
+}
+
+type authResumePayload struct {
+	Prompt     string `json:"prompt"`
+	SessionID  string `json:"session_id,omitempty"`
+	ServerName string `json:"server_name,omitempty"`
 }
 
 type authFinalizeRequest struct {
@@ -368,10 +378,72 @@ func (s *Server) HandleAuthCallbackPost(ctx *gin.Context) {
 	}
 
 	s.Agent.deletePendingConsent(key)
+	setAuthResumeCookie(ctx, pending)
 	redirectTarget := "/?auth_finalized=1"
 	if pending.ServerName != "" {
 		redirectTarget += "&server=" + url.QueryEscape(pending.ServerName)
 	}
 	ctx.Header("Cache-Control", "no-store")
 	ctx.Redirect(http.StatusSeeOther, redirectTarget)
+}
+
+func setAuthResumeCookie(ctx *gin.Context, pending pendingConsent) {
+	prompt := strings.TrimSpace(pending.Prompt)
+	if prompt == "" {
+		return
+	}
+	raw, err := json.Marshal(authResumePayload{
+		Prompt:     prompt,
+		SessionID:  pending.SessionID,
+		ServerName: pending.ServerName,
+	})
+	if err != nil {
+		return
+	}
+	encoded := base64.RawURLEncoding.EncodeToString(raw)
+	if len(encoded) > maxAuthResumeCookieLen {
+		return
+	}
+	http.SetCookie(ctx.Writer, &http.Cookie{
+		Name:     authResumeCookie,
+		Value:    encoded,
+		Path:     "/api/auth/resume",
+		MaxAge:   120,
+		HttpOnly: true,
+		Secure:   isHTTPS(ctx.Request),
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+// HandleAuthResume returns and clears the short-lived HttpOnly cookie carrying
+// the pending prompt and session ID from a completed 3LO OAuth callback. This
+// preserves user context even when the OAuth continue URI lands on a different
+// Cloud Run hostname alias than the one where the turn started.
+func (s *Server) HandleAuthResume(ctx *gin.Context) {
+	ctx.Header("Cache-Control", "no-store")
+	c, err := ctx.Request.Cookie(authResumeCookie)
+	if err != nil || strings.TrimSpace(c.Value) == "" {
+		ctx.Status(http.StatusNoContent)
+		return
+	}
+	http.SetCookie(ctx.Writer, &http.Cookie{
+		Name:     authResumeCookie,
+		Value:    "",
+		Path:     "/api/auth/resume",
+		MaxAge:   -1,
+		HttpOnly: true,
+		Secure:   isHTTPS(ctx.Request),
+		SameSite: http.SameSiteLaxMode,
+	})
+	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(c.Value))
+	if err != nil {
+		ctx.Status(http.StatusNoContent)
+		return
+	}
+	var payload authResumePayload
+	if err := json.Unmarshal(raw, &payload); err != nil || strings.TrimSpace(payload.Prompt) == "" {
+		ctx.Status(http.StatusNoContent)
+		return
+	}
+	ctx.JSON(http.StatusOK, payload)
 }

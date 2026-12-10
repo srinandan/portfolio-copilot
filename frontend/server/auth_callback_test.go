@@ -28,6 +28,7 @@ func newTestAuthCallbackRouter(srv *Server) *gin.Engine {
 	})
 	r.GET("/auth/callback", srv.HandleAuthCallbackGet)
 	r.POST("/auth/callback", srv.HandleAuthCallbackPost)
+	r.GET("/api/auth/resume", srv.HandleAuthResume)
 	return r
 }
 
@@ -167,6 +168,53 @@ func TestAuthCallback_EndToEndFromA2AAuthRequired(t *testing.T) {
 	}
 	if loc := postW.Header().Get("Location"); loc != "/?auth_finalized=1&server=portfolio-copilot-mcp" {
 		t.Fatalf("Location = %q, want /?auth_finalized=1&server=portfolio-copilot-mcp", loc)
+	}
+
+	// Step 3b: Browser fetches GET /api/auth/resume with the short-lived HttpOnly cookie
+	// (works even when OAuth callback landed on a different Cloud Run URL alias).
+	var resumeCookie *http.Cookie
+	for _, c := range postW.Result().Cookies() {
+		if c.Name == authResumeCookie && c.MaxAge > 0 {
+			resumeCookie = c
+			break
+		}
+	}
+	if resumeCookie == nil {
+		t.Fatal("expected pc_auth_resume HttpOnly cookie on POST /auth/callback")
+	}
+	if !resumeCookie.HttpOnly || resumeCookie.Path != "/api/auth/resume" {
+		t.Errorf("resume cookie attributes = HttpOnly:%v Path:%q, want HttpOnly:true Path:/api/auth/resume",
+			resumeCookie.HttpOnly, resumeCookie.Path)
+	}
+
+	resumeW := httptest.NewRecorder()
+	resumeReq := httptest.NewRequest(http.MethodGet, "/api/auth/resume", nil)
+	resumeReq.AddCookie(resumeCookie)
+	r.ServeHTTP(resumeW, resumeReq)
+	if resumeW.Code != http.StatusOK {
+		t.Fatalf("GET /api/auth/resume status = %d, want 200; body=%s", resumeW.Code, resumeW.Body.String())
+	}
+	var gotResume authResumePayload
+	if err := json.Unmarshal(resumeW.Body.Bytes(), &gotResume); err != nil {
+		t.Fatalf("decode /api/auth/resume response: %v", err)
+	}
+	if gotResume.Prompt != "Analyze my portfolio" || gotResume.SessionID != "sess-auth-1" || gotResume.ServerName != "portfolio-copilot-mcp" {
+		t.Fatalf("unexpected resume payload: %+v", gotResume)
+	}
+	var clearedResume bool
+	for _, c := range resumeW.Result().Cookies() {
+		if c.Name == authResumeCookie && c.MaxAge < 0 {
+			clearedResume = true
+		}
+	}
+	if !clearedResume {
+		t.Error("expected GET /api/auth/resume to clear pc_auth_resume cookie")
+	}
+
+	emptyResumeW := httptest.NewRecorder()
+	r.ServeHTTP(emptyResumeW, httptest.NewRequest(http.MethodGet, "/api/auth/resume", nil))
+	if emptyResumeW.Code != http.StatusNoContent {
+		t.Fatalf("GET /api/auth/resume without cookie status = %d, want 204", emptyResumeW.Code)
 	}
 
 	// Step 4: Pending consent was consumed; replaying GET returns 400.

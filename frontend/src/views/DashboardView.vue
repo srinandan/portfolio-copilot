@@ -274,7 +274,9 @@ onMounted(async () => {
   const params = new URLSearchParams(window.location.search);
   if (params.get('auth_finalized') === '1') {
     window.history.replaceState({}, '', window.location.pathname);
-    const pending = consumePendingAuthResume();
+    const localPending = consumePendingAuthResume();
+    const serverPending = await apiService.consumeAuthResume().catch(() => null);
+    const pending = serverPending?.prompt ? serverPending : localPending;
     if (pending) {
       if (pending.session_id) {
         currentSessionId.value = pending.session_id;

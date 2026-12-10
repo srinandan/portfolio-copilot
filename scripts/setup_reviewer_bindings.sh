@@ -51,6 +51,20 @@ for role in \
   echo "    granted ${role}"
 done
 
+echo "==> Granting per-skill IAM (roles/agentregistry.viewer) for reviewer skill only"
+REVIEWER_SKILL="private-reviewer"
+if gcloud agent-registry skills describe "${REVIEWER_SKILL}" --project="${PROJECT_ID}" --location=global >/dev/null 2>&1; then
+  gcloud agent-registry skills add-iam-policy-binding "${REVIEWER_SKILL}" \
+    --project="${PROJECT_ID}" \
+    --location=global \
+    --member="${AGENT_PRINCIPAL}" \
+    --role="roles/agentregistry.viewer" \
+    --quiet >/dev/null
+  echo "    granted roles/agentregistry.viewer on skill ${REVIEWER_SKILL}"
+else
+  echo "    WARNING: skill ${REVIEWER_SKILL} not found in global; run 'make register-skills' first" >&2
+fi
+
 echo "==> Granting roles/aiplatform.agentContextEditor on passive GEAP ReasoningEngine"
 TOKEN="$(gcloud auth application-default print-access-token 2>/dev/null || gcloud auth print-access-token)"
 AIPLATFORM_BASE="https://${REGION}-aiplatform.googleapis.com/v1beta1/projects/${PROJECT_ID}/locations/${REGION}"

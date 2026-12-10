@@ -34,6 +34,7 @@ describe('Frontend Views', () => {
         }
       ]
     });
+    vi.spyOn(apiService, 'consumeAuthResume').mockResolvedValue(null);
     vi.spyOn(apiService, 'getDriftReport').mockResolvedValue({
       as_of: '2023-10-24',
       has_active_ips: true,
@@ -112,6 +113,38 @@ describe('Frontend Views', () => {
     });
     expect(window.location.search).toBe('');
     expect(window.localStorage.getItem('pc_pending_auth_resume')).toBeNull();
+  });
+
+  it('DashboardView resumes via server auth cookie when returning on a different Cloud Run origin alias', async () => {
+    vi.spyOn(apiService, 'consumeAuthResume').mockResolvedValue({
+      prompt: 'Should I buy more AAPL?',
+      session_id: 'sess-oauth-cross-origin',
+      server_name: 'portfolio_copilot_mcp'
+    });
+    window.history.replaceState({}, '', '/?auth_finalized=1&server=portfolio_copilot_mcp');
+
+    const streamPlanSpy = vi.spyOn(apiService, 'streamPlan').mockImplementation(async (_req, onEvent) => {
+      onEvent({
+        session_id: 'sess-oauth-cross-origin',
+        content: { parts: [{ text: 'AAPL is currently overweight.' }] }
+      });
+    });
+
+    render(DashboardView);
+
+    await waitFor(() => {
+      expect(streamPlanSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          user_id: 'demo_user',
+          message: 'Should I buy more AAPL?',
+          session_id: 'sess-oauth-cross-origin'
+        }),
+        expect.any(Function),
+        expect.any(Function)
+      );
+      expect(screen.getByText(/AAPL is currently overweight\./)).toBeDefined();
+    });
+    expect(window.location.search).toBe('');
   });
 
   it('DashboardView renders prompt trigger, empty state, and financial canvas', async () => {
