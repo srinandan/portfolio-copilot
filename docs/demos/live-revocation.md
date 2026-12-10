@@ -1,61 +1,32 @@
-# Demo: Live Skill Revocation
+# Live Skill Revocation Demo
 
-One of the two demo centerpieces from the [functional spec](../spec/00-overview.md).
-
-Shows: revoking a skill's authorization mid-session causes the very next
-planning cycle to exclude it, with no error, no restart, and a
-`SKILL_REVOKED` audit entry that traces exactly what was revoked and when.
-
-Reference: [ADR-0006 (targetState mechanism)](../adr/0006-agent-registry-api-alignment.md).
+Revoking a skill in Agent Registry removes it from `portfolio-copilot-agent`'s next planning turn without restarting or redeploying Cloud Run containers. See [ADR-0006](../adr/0006-agent-registry-api-alignment.md) for the `targetState` mechanism.
 
 ## Prerequisites
 
-- All 5 skills registered in your project's Agent Registry (see
-  [`scripts/register_all_skills.sh`](../../scripts/register_all_skills.sh))
-- Managed Agent provisioned (see [`scripts/setup_managed_agent.sh`](../../scripts/setup_managed_agent.sh))
-- `PROJECT_ID` and `GOOGLE_CLOUD_LOCATION` set
+- All 8 skills registered in Agent Registry (`make register-skills`).
+- `portfolio-copilot-agent` and `portfolio-copilot-frontend` deployed (`make deploy`).
+- `PROJECT_ID` configured via `gcloud config get-value project`.
 
-## Run it
+## Steps
 
-```bash
-export PROJECT_ID=my-gcp-project
-export GOOGLE_CLOUD_LOCATION=global
-export SKILL_TO_REVOKE=research     # or any registered skill
-
-uv run --project orchestrator python scripts/demo_live_revocation.py
-```
-
-Expected output ends with:
-
-```
-✅ Live revocation demo PASSED — skill filtered on next cycle, audit entry present.
-```
-
-## What the demo does
-
-1. Runs one planning cycle end-to-end, logs which skills were authorized.
-2. PATCHes the chosen skill's `targetState` to `TARGET_STATE_DISABLED`.
-3. Runs a second planning cycle in the same session.
-4. Verifies:
-   - The revoked skill is absent from cycle 2's authorized list.
-   - A `SKILL_REVOKED` audit entry landed in Firestore, carrying the
-     skill's prior `registry_entry_id` for full traceability.
-5. Restores the skill's `targetState` to `TARGET_STATE_ACTIVE` so the demo
-   is re-runnable.
+1. Ask Portfolio Copilot a prompt that uses the `research` skill (for example, `"Research AAPL earnings and current portfolio exposure"`). Confirm the agent discovers and stages `private-research`.
+2. Disable the skill in Agent Registry:
+   ```bash
+   ./scripts/revoke_skill.sh research
+   ```
+3. Verify its state is disabled:
+   ```bash
+   gcloud alpha agent-registry skills describe private-research \
+     --project="${PROJECT_ID}" --location=global --format='value(targetState)'
+   ```
+4. Submit the same prompt again. On the next turn, `portfolio-copilot-agent` queries Agent Registry, sees that `private-research` is no longer active, and routes around it without crashing or restarting.
+5. Restore the skill when finished:
+   ```bash
+   ./scripts/restore_skill.sh research
+   ```
 
 ## Troubleshooting
 
-- **"Skill was not authorized on cycle 1"** — the skill isn't registered in
-  the project. Register with `./scripts/register_skill.sh <name>`.
-- **No `SKILL_REVOKED` audit entry** — check Firestore permissions for the
-  orchestrator's Agent Identity; audit writes require `datastore.user`.
-- **Skill still appears on cycle 2** — the revoke PATCH may have failed
-  silently. Re-run with `./scripts/revoke_skill.sh <name>` manually and
-  check `gcloud alpha agent-registry skills describe private-<name>`.
-
-## Also see
-
-- Sibling demo: [adversarial resilience](adversarial-resilience.md) — the
-  Reviewer/Critic catches a poisoned tool result before HITL.
-- ADR-0014 (Managed Agents as sub-agent execution layer).
-- Issue #25 (this demo's tracking issue).
+- **Skill missing before revocation:** Register skills with `make register-skills` and verify `gcloud alpha agent-registry skills list --location=global`.
+- **Skill still appears after revocation:** Wait a few seconds for Agent Registry propagation and confirm `targetState` is `TARGET_STATE_DISABLED`.
