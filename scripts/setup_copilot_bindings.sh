@@ -1,0 +1,163 @@
+#!/usr/bin/env bash
+# Configures Agent Identity IAM, Cloud Run MCP invoker IAM, IAP access, and
+# Agent Registry Bindings for portfolio-copilot-agent (Phase 3).
+#
+# Usage: ./scripts/setup_copilot_bindings.sh [PROJECT_ID] [REGION]
+set -euo pipefail
+
+PROJECT_ID="${1:-${GOOGLE_CLOUD_PROJECT:-$(gcloud config get-value project 2>/dev/null)}}"
+REGION="${2:-${GOOGLE_CLOUD_LOCATION:-us-central1}}"
+SERVICE_NAME="${COPILOT_SERVICE_NAME:-portfolio-copilot-agent}"
+MCP_SERVICE_NAME="${MCP_SERVICE_NAME:-portfolio-copilot-mcp}"
+FRONTEND_SA="${FRONTEND_SA:-portfolio-copilot-frontend-sa@${PROJECT_ID}.iam.gserviceaccount.com}"
+SMOKE_SA="${SMOKE_SA:-agent-harness-smoke@${PROJECT_ID}.iam.gserviceaccount.com}"
+BQ_AUTH_PROVIDER="${BQ_AUTH_PROVIDER:-}"
+
+if [[ -z "${PROJECT_ID}" ]]; then
+  echo "Usage: $0 <PROJECT_ID> [REGION]" >&2
+  exit 1
+fi
+
+PROJECT_NUMBER="$(gcloud projects describe "${PROJECT_ID}" --format='value(projectNumber)')"
+ORG_ID="$(gcloud projects get-ancestors "${PROJECT_ID}" --format='json' | python3 -c '
+import json, sys
+for item in json.load(sys.stdin):
+    if item.get("type") == "organization":
+        print(item.get("id", ""))
+        break
+')"
+
+if [[ -z "${ORG_ID}" ]]; then
+  echo "ERROR: Could not resolve organization ID for ${PROJECT_ID}" >&2
+  exit 1
+fi
+
+AGENT_PRINCIPAL="principal://agents.global.org-${ORG_ID}.system.id.goog/resources/run/projects/${PROJECT_NUMBER}/locations/${REGION}/services/${SERVICE_NAME}"
+echo "==> Agent Identity principal: ${AGENT_PRINCIPAL}"
+
+echo "==> Granting project-level IAM roles to ${SERVICE_NAME} agent identity"
+for role in \
+  roles/agentregistry.viewer \
+  roles/aiplatform.user \
+  roles/logging.logWriter \
+  roles/mcp.toolUser \
+  roles/modelarmor.user \
+  roles/serviceusage.serviceUsageConsumer \
+  roles/telemetry.writer; do
+  gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
+    --member="${AGENT_PRINCIPAL}" \
+    --role="${role}" \
+    --condition=None \
+    --quiet >/dev/null
+  echo "    granted ${role}"
+done
+
+echo "==> Granting roles/run.invoker on ${MCP_SERVICE_NAME} to ${SERVICE_NAME}"
+gcloud run services add-iam-policy-binding "${MCP_SERVICE_NAME}" \
+  --project="${PROJECT_ID}" \
+  --region="${REGION}" \
+  --member="${AGENT_PRINCIPAL}" \
+  --role="roles/run.invoker" \
+  --quiet >/dev/null
+
+echo "==> Granting IAP access (roles/iap.httpsResourceAccessor) on ${SERVICE_NAME}"
+for member in "serviceAccount:${FRONTEND_SA}" "serviceAccount:${SMOKE_SA}"; do
+  sa_email="${member#serviceAccount:}"
+  if gcloud iam service-accounts describe "${sa_email}" --project="${PROJECT_ID}" >/dev/null 2>&1; then
+    gcloud beta iap web add-iam-policy-binding \
+      --project="${PROJECT_ID}" \
+      --resource-type=cloud-run \
+      --region="${REGION}" \
+      --service="${SERVICE_NAME}" \
+      --member="${member}" \
+      --role="roles/iap.httpsResourceAccessor" \
+      --quiet >/dev/null
+    echo "    granted IAP access to ${member}"
+  fi
+done
+
+ACTIVE_ACCOUNT="${IAP_USER_ACCOUNT:-$(gcloud config get-value account 2>/dev/null || true)}"
+if [[ -n "${ACTIVE_ACCOUNT}" && "${ACTIVE_ACCOUNT}" != *".gserviceaccount.com" ]]; then
+  gcloud beta iap web add-iam-policy-binding \
+    --project="${PROJECT_ID}" \
+    --resource-type=cloud-run \
+    --region="${REGION}" \
+    --service="${SERVICE_NAME}" \
+    --member="user:${ACTIVE_ACCOUNT}" \
+    --role="roles/iap.httpsResourceAccessor" \
+    --quiet >/dev/null
+  echo "    granted IAP access to user:${ACTIVE_ACCOUNT}"
+fi
+
+echo "==> Resolving Agent Registry URNs"
+SOURCE_AGENT_URN="$(gcloud agent-registry agents list \
+  --project="${PROJECT_ID}" \
+  --location="${REGION}" \
+  --filter="displayName=${SERVICE_NAME}" \
+  --format='value(agentId)' \
+  --limit=1)"
+if [[ -z "${SOURCE_AGENT_URN}" ]]; then
+  SOURCE_AGENT_URN="urn:agent:projects-${PROJECT_NUMBER}:projects:${PROJECT_NUMBER}:locations:${REGION}:run:services:${SERVICE_NAME}"
+  echo "    auto-registration pending; using canonical URN ${SOURCE_AGENT_URN}"
+else
+  echo "    source agent URN: ${SOURCE_AGENT_URN}"
+fi
+
+MCP_URN="$(gcloud agent-registry mcp-servers list \
+  --project="${PROJECT_ID}" \
+  --location="${REGION}" \
+  --filter="displayName=${MCP_SERVICE_NAME}" \
+  --format='value(mcpServerId)' \
+  --limit=1)"
+if [[ -z "${MCP_URN}" ]]; then
+  MCP_URN="urn:mcp:projects-${PROJECT_NUMBER}:projects:${PROJECT_NUMBER}:locations:${REGION}:agentregistry:services:${MCP_SERVICE_NAME}"
+fi
+echo "    MCP URN: ${MCP_URN}"
+
+MCP_BINDING_ID="${SERVICE_NAME}-mcp"
+if gcloud agent-registry bindings describe "${MCP_BINDING_ID}" --project="${PROJECT_ID}" --location="${REGION}" >/dev/null 2>&1; then
+  echo "==> Binding ${MCP_BINDING_ID} already exists"
+else
+  echo "==> Creating Agent Registry binding ${MCP_BINDING_ID}"
+  gcloud agent-registry bindings create "${MCP_BINDING_ID}" \
+    --project="${PROJECT_ID}" \
+    --location="${REGION}" \
+    --display-name="Portfolio Copilot Agent to Portfolio Copilot MCP" \
+    --description="Binds ${SERVICE_NAME} to private Cloud Run MCP ${MCP_SERVICE_NAME} (X-Serverless-Authorization Cloud Run IAM)" \
+    --source-identifier="${SOURCE_AGENT_URN}" \
+    --target-identifier="${MCP_URN}"
+fi
+
+if [[ -n "${BQ_AUTH_PROVIDER}" ]]; then
+  echo "==> Granting roles/agentidentity.user on ${BQ_AUTH_PROVIDER} and binding BigQuery OneMCP"
+  gcloud agent-identity auth-providers add-iam-policy-binding "${BQ_AUTH_PROVIDER}" \
+    --project="${PROJECT_ID}" \
+    --location="${REGION}" \
+    --member="${AGENT_PRINCIPAL}" \
+    --role="roles/agentidentity.user" \
+    --quiet >/dev/null
+
+  BQ_URN="$(gcloud agent-registry mcp-servers list \
+    --project="${PROJECT_ID}" \
+    --location=global \
+    --filter='displayName="bigquery.googleapis.com"' \
+    --format='value(mcpServerId)' \
+    --limit=1)"
+  BQ_BINDING_ID="${SERVICE_NAME}-bigquery"
+  if gcloud agent-registry bindings describe "${BQ_BINDING_ID}" --project="${PROJECT_ID}" --location="${REGION}" >/dev/null 2>&1; then
+    echo "==> Binding ${BQ_BINDING_ID} already exists"
+  else
+    gcloud agent-registry bindings create "${BQ_BINDING_ID}" \
+      --project="${PROJECT_ID}" \
+      --location="${REGION}" \
+      --display-name="Portfolio Copilot Agent to BigQuery OneMCP (3LO)" \
+      --source-identifier="${SOURCE_AGENT_URN}" \
+      --target-identifier="${BQ_URN}" \
+      --auth-provider-binding="projects/${PROJECT_ID}/locations/${REGION}/authProviders/${BQ_AUTH_PROVIDER}" \
+      --auth-provider-binding-scopes="https://www.googleapis.com/auth/bigquery"
+  fi
+else
+  echo "==> Skipping BigQuery OneMCP 3LO binding (set BQ_AUTH_PROVIDER=<provider-id> once OAuth 2.0 Web Client is configured)"
+fi
+
+echo "==> Bindings and IAM setup complete for ${SERVICE_NAME}"

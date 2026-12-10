@@ -10,7 +10,7 @@ REGION="${2:-${GOOGLE_CLOUD_LOCATION:-us-central1}}"
 SERVICE_NAME="${COPILOT_SERVICE_NAME:-portfolio-copilot-agent}"
 AR_REPO="${AR_REPO:-portfolio-copilot}"
 HARNESS_AR_REPO="${HARNESS_AR_REPO:-agent-harness}"
-HARNESS_TAG="${HARNESS_TAG:-v0.8.1}"
+HARNESS_TAG="${HARNESS_TAG:-v0.8.2}"
 COMMIT_SHA="${_COMMIT_SHA:-$(git rev-parse --short HEAD 2>/dev/null || echo local)}"
 
 HARNESS_MODEL="${HARNESS_MODEL:-gemini-4-hydrogen-medium}"
@@ -20,7 +20,7 @@ OBO_PROVIDER="${OBO_PROVIDER:-auth_manager}"
 SANDBOX_ALLOW_EGRESS="${SANDBOX_ALLOW_EGRESS:-false}"
 MIN_SCALE="${MIN_SCALE:-0}"
 MODEL_ARMOR_ENABLED="${MODEL_ARMOR_ENABLED:-true}"
-MODEL_ARMOR_TEMPLATE_ID="${MODEL_ARMOR_TEMPLATE_ID:-agent-harness-guardrail}"
+MODEL_ARMOR_TEMPLATE_ID="${MODEL_ARMOR_TEMPLATE_ID:-agent-harness}"
 GEAP_AGENT_ENGINE_ID="${GEAP_AGENT_ENGINE_ID:-}"
 PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-}"
 OBO_TRUSTED_ASSERTION_SUBJECTS="${OBO_TRUSTED_ASSERTION_SUBJECTS:-}"
@@ -51,7 +51,7 @@ fi
 
 if [[ -z "${GEAP_AGENT_ENGINE_ID}" ]]; then
   echo "==> Discovering passive GEAP ReasoningEngine in ${PROJECT_ID}/${REGION}"
-  TOKEN="$(gcloud auth print-access-token)"
+  TOKEN="$(gcloud auth application-default print-access-token 2>/dev/null || gcloud auth print-access-token)"
   GEAP_AGENT_ENGINE_ID="$(curl -fsS -H "Authorization: Bearer ${TOKEN}" \
     "https://${REGION}-aiplatform.googleapis.com/v1beta1/projects/${PROJECT_ID}/locations/${REGION}/reasoningEngines" \
     | jq -r '.reasoningEngines[]? | select(.displayName == "portfolio-copilot-state" or .displayName == "agent-harness-state") | .name' \

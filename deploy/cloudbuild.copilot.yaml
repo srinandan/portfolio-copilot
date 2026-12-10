@@ -3,7 +3,7 @@ substitutions:
   _REGION: us-central1
   _SERVICE: portfolio-copilot-agent
   _AR_REPO: portfolio-copilot
-  _BRAIN_BASE_IMAGE: us-central1-docker.pkg.dev/srinandans-next25-demo/agent-harness/agent-harness-brain-base:v0.8.1
+  _BRAIN_BASE_IMAGE: us-central1-docker.pkg.dev/srinandans-next25-demo/agent-harness/agent-harness-brain-base:v0.8.2
 
 steps:
   - name: 'gcr.io/cloud-builders/docker'
