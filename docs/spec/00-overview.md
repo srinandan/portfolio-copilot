@@ -43,14 +43,17 @@ live, in-session behaviors — not slides.
 
 ## What "done" looks like
 
-- Root planner (Python, ADK 2.0 dynamic workflows) queries the Agent Registry
-  and composes a plan with no hardcoded skill roster
-- At least one skill wired end-to-end: goal → plan → research → proposed
-  action → Reviewer → human approval → execution
-- Live skill revocation demonstrably changes the next planning cycle
-- Full audit trail: every action traceable to skill version, registry
-  entry, and approval scope
-- Deployed on GCP (Agent Engine, Cloud Run), not run locally
+- Cloud Run agent (`portfolio-copilot-agent` on unmodified `agent-harness` v0.8.2)
+  queries the Agent Registry dynamically and composes a plan with no hardcoded skill roster
+- Independent read-only Cloud Run Reviewer service (`portfolio-reviewer-agent`)
+  and fail-closed Go IPS floor audit drafted trades before human approval
+- End-to-end flow wired: goal -> dynamic skill discovery -> read-only Go MCP & BigQuery OneMCP ->
+  proposed action -> independent Reviewer -> human approval -> Go BFF Alpaca paper execution
+- Live skill revocation demonstrably changes the next turn with zero restarts
+- Full audit trail in Firestore: every action traceable to skill version, registry
+  entry, reviewer task ID, trace ID, and human approval
+- Deployed on GCP Cloud Run (four least-privilege services behind Native Cloud Run IAP and
+  Agent Identity Auth Manager 3LO); legacy Agent Runtime stack archived on branch `agent-runtime`
 
 ## Non-goals
 

@@ -1,7 +1,7 @@
 # ADR-0008: Python for the orchestrator and skill logic — supersedes ADR-0001
 
 ## Status
-Accepted. Supersedes [ADR-0001](0001-go-over-python-for-agents.md).
+**Superseded by [ADR-0034](0034-agent-harness-cloud-run-and-go-core.md).** Originally accepted (superseded [ADR-0001](0001-go-over-python-for-agents.md)); preserved on branch `agent-runtime` (`v0.5-agent-runtime-archive`).
 
 ## Context
 ADR-0001 chose Go for the agent implementation after verifying feature
