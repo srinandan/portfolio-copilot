@@ -346,11 +346,13 @@ func (s *Server) HandlePlanA2A(ctx *gin.Context, req PlanRequest) {
 				}
 			case "TASK_STATE_AUTH_REQUIRED":
 				msg := "Additional authorization is required to access a bound data source."
+				var serverName, urlStr string
 				if ar, ok := su.Metadata["auth_required"].(map[string]any); ok {
-					serverName, _ := ar["server_name"].(string)
+					serverName, _ = ar["server_name"].(string)
 					authProviderID, _ := ar["auth_provider_id"].(string)
 					consentNonce, _ := ar["consent_nonce"].(string)
 					uid, _ := ar["uid"].(string)
+					urlStr, _ = ar["consent_url"].(string)
 					s.Agent.recordPendingConsent(pendingConsent{
 						SessionID:      contextID,
 						UID:            uid,
@@ -358,13 +360,16 @@ func (s *Server) HandlePlanA2A(ctx *gin.Context, req PlanRequest) {
 						ConsentNonce:   consentNonce,
 						ServerName:     serverName,
 					})
-					if urlStr, ok := ar["consent_url"].(string); ok && urlStr != "" {
-						msg = fmt.Sprintf("Authorization required. Please complete consent at: %s", urlStr)
+					if serverName != "" {
+						msg = fmt.Sprintf("Authorization is required to access %s.", serverName)
 					}
 				}
 				writeSSEData(ctx, gin.H{
-					"session_id": contextID,
-					"content":    gin.H{"parts": []gin.H{{"text": msg}}},
+					"kind":        "auth_required",
+					"session_id":  contextID,
+					"server_name": serverName,
+					"consent_url": urlStr,
+					"message":     msg,
 				})
 			case "TASK_STATE_FAILED", "TASK_STATE_CANCELED", "TASK_STATE_REJECTED":
 				errMsg := "agent turn ended with state " + su.Status.State

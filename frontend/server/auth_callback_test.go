@@ -92,6 +92,9 @@ func TestAuthCallback_EndToEndFromA2AAuthRequired(t *testing.T) {
 	if planW.Code != http.StatusOK {
 		t.Fatalf("/api/plan status = %d, want 200", planW.Code)
 	}
+	if !strings.Contains(planW.Body.String(), `"kind":"auth_required"`) {
+		t.Fatalf("expected structured auth_required SSE event, got: %s", planW.Body.String())
+	}
 	if !strings.Contains(planW.Body.String(), "https://accounts.google.com/o/oauth2/v2/auth?state=abc") {
 		t.Fatalf("expected consent_url in SSE output, got: %s", planW.Body.String())
 	}
@@ -141,8 +144,8 @@ func TestAuthCallback_EndToEndFromA2AAuthRequired(t *testing.T) {
 		postReq.AddCookie(c)
 	}
 	r.ServeHTTP(postW, postReq)
-	if postW.Code != http.StatusOK {
-		t.Fatalf("POST /auth/callback status = %d, want 200; body=%s", postW.Code, postW.Body.String())
+	if postW.Code != http.StatusSeeOther {
+		t.Fatalf("POST /auth/callback status = %d, want 303; body=%s", postW.Code, postW.Body.String())
 	}
 	if !finalizeCalled {
 		t.Fatal("expected /v1/auth/finalize to be called on POST /auth/callback")
@@ -162,8 +165,8 @@ func TestAuthCallback_EndToEndFromA2AAuthRequired(t *testing.T) {
 	if gotFinalizeReq.UUID != "uid-999" || gotFinalizeReq.UID != "uid-999" {
 		t.Errorf("UUID/UID = %q/%q, want uid-999", gotFinalizeReq.UUID, gotFinalizeReq.UID)
 	}
-	if !strings.Contains(postW.Body.String(), "Authorization complete") {
-		t.Fatalf("expected success HTML, got: %s", postW.Body.String())
+	if loc := postW.Header().Get("Location"); loc != "/?auth_finalized=1&server=portfolio-copilot-mcp" {
+		t.Fatalf("Location = %q, want /?auth_finalized=1&server=portfolio-copilot-mcp", loc)
 	}
 
 	// Step 4: Pending consent was consumed; replaying GET returns 400.

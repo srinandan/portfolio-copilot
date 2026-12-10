@@ -110,6 +110,41 @@
               {{ msg.text }}
             </p>
 
+            <div
+              v-if="msg.authRequired"
+              class="rounded-lg border border-outline-variant bg-surface-container-low/60 p-3 flex flex-col gap-3"
+              data-testid="auth-required-card"
+            >
+              <div class="flex items-start gap-2.5">
+                <span class="material-symbols-outlined text-primary text-[20px] shrink-0 mt-0.5" aria-hidden="true">
+                  verified_user
+                </span>
+                <p class="font-sans text-meta text-on-surface-variant leading-relaxed">
+                  Sign in with Google to authorize <strong class="text-on-surface">{{ msg.authRequired.serverName }}</strong>.
+                  You will be returned here and your request will resume automatically.
+                </p>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <a
+                  v-if="isSafeConsentUrl(msg.authRequired.consentUrl)"
+                  :href="msg.authRequired.consentUrl"
+                  class="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-md bg-primary text-on-primary font-sans text-meta font-semibold hover:opacity-90 transition-opacity"
+                  data-testid="btn-authorize-mcp"
+                >
+                  <span>Authorize {{ msg.authRequired.serverName }}</span>
+                  <span class="material-symbols-outlined text-[16px]" aria-hidden="true">arrow_forward</span>
+                </a>
+                <Button
+                  variant="secondary"
+                  :disabled="isStreaming"
+                  data-testid="btn-retry-after-auth"
+                  @click="triggerPlan(lastPrompt)"
+                >
+                  Retry now
+                </Button>
+              </div>
+            </div>
+
             <ApprovalCard
               v-if="msg.action"
               :action="msg.action"
@@ -162,9 +197,55 @@ const holdings = ref<HoldingsSnapshot>({
 });
 
 const inputPrompt = ref('');
+const lastPrompt = ref('');
 const isStreaming = ref(false);
 const currentSessionId = ref<string | undefined>(undefined);
 const currentUserId = ref('demo_user');
+
+const PENDING_AUTH_STORAGE_KEY = 'pc_pending_auth_resume';
+const PENDING_AUTH_TTL_MS = 15 * 60 * 1000;
+
+interface PendingAuthResume {
+  prompt: string;
+  session_id?: string;
+  server_name?: string;
+  expires_at: number;
+}
+
+function isSafeConsentUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    return (
+      parsed.protocol === 'https:' ||
+      (parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1'))
+    );
+  } catch {
+    return false;
+  }
+}
+
+function savePendingAuthResume(entry: PendingAuthResume) {
+  try {
+    window.localStorage.setItem(PENDING_AUTH_STORAGE_KEY, JSON.stringify(entry));
+  } catch {
+    // Ignore storage quota / private-browsing errors
+  }
+}
+
+function consumePendingAuthResume(): PendingAuthResume | null {
+  try {
+    const raw = window.localStorage.getItem(PENDING_AUTH_STORAGE_KEY);
+    if (!raw) return null;
+    window.localStorage.removeItem(PENDING_AUTH_STORAGE_KEY);
+    const parsed = JSON.parse(raw) as PendingAuthResume;
+    if (!parsed?.prompt || (parsed.expires_at && Date.now() > parsed.expires_at)) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
 
 const messages = ref<ChatMessage[]>([]);
 
@@ -183,6 +264,18 @@ onMounted(async () => {
     holdings.value = data;
   } catch {
     // Fallback initialized above
+  }
+
+  const params = new URLSearchParams(window.location.search);
+  if (params.get('auth_finalized') === '1') {
+    window.history.replaceState({}, '', window.location.pathname);
+    const pending = consumePendingAuthResume();
+    if (pending) {
+      if (pending.session_id) {
+        currentSessionId.value = pending.session_id;
+      }
+      await triggerPlan(pending.prompt, 'Authorization complete — resuming your request...');
+    }
   }
 });
 
@@ -274,8 +367,30 @@ function upsertProgress(msg: ChatMessage, event: Record<string, any>) {
 }
 
 function handleStreamEvent(event: Record<string, any>, currentMsg: ChatMessage) {
+  if (event.session_id) {
+    currentMsg.session_id = event.session_id;
+    currentSessionId.value = event.session_id;
+  }
+
   if (event.kind === 'progress' && event.stage) {
     upsertProgress(currentMsg, event);
+    return;
+  }
+
+  if (event.kind === 'auth_required') {
+    const serverName = String(event.server_name || 'the connected service');
+    const consentUrl = String(event.consent_url || '');
+    currentMsg.progressActive = false;
+    currentMsg.text = String(event.message || `Authorization is required to access ${serverName}.`);
+    currentMsg.authRequired = { serverName, consentUrl };
+    if (lastPrompt.value) {
+      savePendingAuthResume({
+        prompt: lastPrompt.value,
+        session_id: event.session_id || currentSessionId.value,
+        server_name: serverName,
+        expires_at: Date.now() + PENDING_AUTH_TTL_MS
+      });
+    }
     return;
   }
 
@@ -322,10 +437,11 @@ function handleStreamEvent(event: Record<string, any>, currentMsg: ChatMessage) 
   }
 }
 
-async function triggerPlan(promptText?: string) {
+async function triggerPlan(promptText?: string, initialStatusText?: string) {
   const text = (promptText || 'Analyze my portfolio drift and suggest rebalancing').trim();
   if (!text) return;
   inputPrompt.value = '';
+  lastPrompt.value = text;
 
   messages.value = [];
 
@@ -340,7 +456,7 @@ async function triggerPlan(promptText?: string) {
   const newAgentMsg: ChatMessage = {
     id: `msg-${Date.now()}-agent`,
     sender: 'agent',
-    text: 'Analyzing portfolio and discovering authorized skills...',
+    text: initialStatusText || 'Analyzing portfolio and discovering authorized skills...',
     timestamp: formatTime(),
     session_id: currentSessionId.value
   };

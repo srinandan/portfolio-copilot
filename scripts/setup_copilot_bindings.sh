@@ -206,7 +206,9 @@ fi
 echo "    MCP URN: ${MCP_URN}"
 
 MCP_AUTH_PROVIDER="${MCP_AUTH_PROVIDER:-}"
-MCP_AUTH_SCOPES="${MCP_AUTH_SCOPES:-openid,email}"
+# Use Google's canonical userinfo.email scope URL (not the shorthand "email")
+# so Auth Manager's granted-scope check matches Google OAuth's token response.
+MCP_AUTH_SCOPES="${MCP_AUTH_SCOPES:-openid,https://www.googleapis.com/auth/userinfo.email}"
 MCP_BINDING_ID="${SERVICE_NAME}-mcp"
 if [[ -n "${MCP_AUTH_PROVIDER}" ]]; then
   echo "==> Granting roles/agentidentity.user on ${MCP_AUTH_PROVIDER}"

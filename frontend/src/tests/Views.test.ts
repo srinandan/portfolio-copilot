@@ -45,6 +45,73 @@ describe('Frontend Views', () => {
 
   afterEach(() => {
     cleanup();
+    window.localStorage.clear();
+    window.history.replaceState({}, '', '/');
+  });
+
+  it('DashboardView renders an authorization card on auth_required and saves pending resume state', async () => {
+    vi.spyOn(apiService, 'streamPlan').mockImplementation(async (_req, onEvent) => {
+      onEvent({
+        kind: 'auth_required',
+        session_id: 'sess-oauth-1',
+        server_name: 'portfolio_copilot_mcp',
+        consent_url: 'https://accounts.google.com/o/oauth2/v2/auth?state=xyz',
+        message: 'Authorization is required to access portfolio_copilot_mcp.'
+      });
+    });
+
+    render(DashboardView);
+    const input = screen.getByPlaceholderText(/Ask Copilot/i);
+    await fireEvent.update(input, 'Analyze my portfolio drift');
+    await fireEvent.click(screen.getByTestId('btn-trigger-plan'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('auth-required-card')).toBeDefined();
+    });
+    const authLink = screen.getByTestId('btn-authorize-mcp') as HTMLAnchorElement;
+    expect(authLink.getAttribute('href')).toBe('https://accounts.google.com/o/oauth2/v2/auth?state=xyz');
+
+    const stored = JSON.parse(window.localStorage.getItem('pc_pending_auth_resume') || '{}');
+    expect(stored.prompt).toBe('Analyze my portfolio drift');
+    expect(stored.session_id).toBe('sess-oauth-1');
+    expect(stored.server_name).toBe('portfolio_copilot_mcp');
+  });
+
+  it('DashboardView automatically resumes the saved prompt when returning with ?auth_finalized=1', async () => {
+    window.localStorage.setItem(
+      'pc_pending_auth_resume',
+      JSON.stringify({
+        prompt: 'Analyze my portfolio drift',
+        session_id: 'sess-oauth-1',
+        server_name: 'portfolio_copilot_mcp',
+        expires_at: Date.now() + 60_000
+      })
+    );
+    window.history.replaceState({}, '', '/?auth_finalized=1&server=portfolio_copilot_mcp');
+
+    const streamPlanSpy = vi.spyOn(apiService, 'streamPlan').mockImplementation(async (_req, onEvent) => {
+      onEvent({
+        session_id: 'sess-oauth-1',
+        content: { parts: [{ text: 'Your portfolio drift is 3.2%.' }] }
+      });
+    });
+
+    render(DashboardView);
+
+    await waitFor(() => {
+      expect(streamPlanSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          user_id: 'demo_user',
+          message: 'Analyze my portfolio drift',
+          session_id: 'sess-oauth-1'
+        }),
+        expect.any(Function),
+        expect.any(Function)
+      );
+      expect(screen.getByText(/Your portfolio drift is 3\.2%\./)).toBeDefined();
+    });
+    expect(window.location.search).toBe('');
+    expect(window.localStorage.getItem('pc_pending_auth_resume')).toBeNull();
   });
 
   it('DashboardView renders prompt trigger, empty state, and financial canvas', async () => {

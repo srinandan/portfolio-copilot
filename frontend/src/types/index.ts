@@ -98,6 +98,11 @@ export interface ProgressStage {
   detail?: string;
 }
 
+export interface AuthRequiredPrompt {
+  serverName: string;
+  consentUrl: string;
+}
+
 export interface ChatMessage {
   id: string;
   sender: 'user' | 'agent' | 'system';
@@ -105,6 +110,7 @@ export interface ChatMessage {
   timestamp: string;
   action?: ProposedAction;
   verdict?: ReviewerVerdict;
+  authRequired?: AuthRequiredPrompt;
   session_id?: string;
   invocation_id?: string;
   interrupt_id?: string;
