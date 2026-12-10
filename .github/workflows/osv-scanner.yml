@@ -12,22 +12,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# This workflow uses actions that are not certified by GitHub.
-# They are provided by a third-party and are governed by
-# separate terms of service, privacy policy, and support
-# documentation.
-
-# A sample workflow which sets up periodic OSV-Scanner scanning for vulnerabilities,
-# in addition to a PR check which fails if new vulnerabilities are introduced.
-#
-# For more examples and options, including how to ignore specific vulnerabilities,
-# see https://google.github.io/osv-scanner/github-action/
-
 name: OSV-Scanner
 
 on:
   pull_request:
     branches: ["main"]
+    paths:
+      - "go.mod"
+      - "go.sum"
+      - "frontend/package.json"
+      - "frontend/package-lock.json"
+      - "**/Dockerfile*"
+      - ".github/workflows/osv-scanner.yml"
   merge_group:
     types: [checks_requested]
   schedule:
@@ -49,7 +45,6 @@ jobs:
     uses: "google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@ccb575fd49a679661853f52831627d4578f6816d" # v2.3.1
     with:
       upload-sarif: false
-      # Example of specifying custom arguments
       scan-args: |-
         --include-git-root
         -r
@@ -59,7 +54,6 @@ jobs:
     uses: "google/osv-scanner-action/.github/workflows/osv-scanner-reusable-pr.yml@ccb575fd49a679661853f52831627d4578f6816d" # v2.3.1
     with:
       upload-sarif: false
-      # Example of specifying custom arguments
       scan-args: |-
         --include-git-root
         -r

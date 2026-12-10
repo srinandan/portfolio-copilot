@@ -10,8 +10,88 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-latest
+    outputs:
+      go: ${{ steps.filter.outputs.go }}
+      store: ${{ steps.filter.outputs.store }}
+      frontend: ${{ steps.filter.outputs.frontend }}
+      docker: ${{ steps.filter.outputs.docker }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - id: filter
+        name: Classify changed paths
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [[ "${EVENT_NAME}" != "pull_request" ]]; then
+            {
+              echo "go=true"
+              echo "store=true"
+              echo "frontend=true"
+              echo "docker=true"
+            } >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          FILES="$(git diff --name-only "${BASE_SHA}...HEAD")"
+          go=false
+          store=false
+          frontend=false
+          docker=false
+
+          while IFS= read -r f; do
+            [[ -z "${f}" ]] && continue
+            case "${f}" in
+              pkg/store/*|schemas/*|scripts/sync-schemas.sh)
+                go=true
+                store=true
+                ;;
+              go.mod|go.sum)
+                go=true
+                store=true
+                docker=true
+                ;;
+              pkg/*|cmd/*|frontend/server/*)
+                go=true
+                ;;
+              frontend/Dockerfile)
+                frontend=true
+                docker=true
+                ;;
+              frontend/package.json|frontend/package-lock.json)
+                frontend=true
+                docker=true
+                ;;
+              frontend/*)
+                frontend=true
+                ;;
+              .github/workflows/ci.yml)
+                go=true
+                store=true
+                frontend=true
+                docker=true
+                ;;
+            esac
+          done <<< "${FILES}"
+
+          {
+            echo "go=${go}"
+            echo "store=${store}"
+            echo "frontend=${frontend}"
+            echo "docker=${docker}"
+          } >> "${GITHUB_OUTPUT}"
+
   go:
     name: Go
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -24,13 +104,14 @@ jobs:
         run: ./scripts/sync-schemas.sh --check
 
       - name: Start Firestore emulator
+        if: needs.changes.outputs.store == 'true'
         run: |
           docker run -d --name firestore-emulator -p 8080:8080 gcr.io/google.com/cloudsdktool/cloud-sdk gcloud emulators firestore start --host-port=0.0.0.0:8080
           sleep 5
 
       - name: Build, vet, test with coverage
         env:
-          FIRESTORE_EMULATOR_HOST: localhost:8080
+          FIRESTORE_EMULATOR_HOST: ${{ needs.changes.outputs.store == 'true' && 'localhost:8080' || '' }}
         run: |
           go build ./...
           go vet ./...
@@ -39,6 +120,8 @@ jobs:
 
   frontend:
     name: Frontend
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -53,11 +136,7 @@ jobs:
         working-directory: frontend
         run: npm ci
 
-      - name: Run typecheck
-        working-directory: frontend
-        run: npm run typecheck
-
-      - name: Build
+      - name: Typecheck & build
         working-directory: frontend
         run: npm run build
 
@@ -66,4 +145,5 @@ jobs:
         run: npm run test -- --coverage
 
       - name: Verify Docker build
+        if: needs.changes.outputs.docker == 'true'
         run: docker build -t frontend-ci-test -f frontend/Dockerfile .
