@@ -1,7 +1,7 @@
 # ADR-0014: Managed Agents as the sub-agent execution layer
 
 ## Status
-**Accepted.** Supersedes [ADR-0005](0005-managed-agents-hybrid-evaluation.md) by expanding Managed Agents execution to all sub-agents, and extends [ADR-0007](0007-skill-content-via-input-not-mounting.md) and [ADR-0009](0009-managed-agent-native-class.md). Preserves the core principle that trade execution and HITL state management remain strictly inside orchestrator code.
+**Superseded by [ADR-0034](0034-agent-harness-cloud-run-and-go-core.md) and [ADR-0036](0036-two-agent-a2a-streaming-and-go-hitl-gate.md).** Originally accepted; preserved on branch `agent-runtime`. The core principle that trade execution and HITL state management remain strictly outside the LLM agent is carried forward in Go `frontend/server/`.
 
 ## Context
 ADR-0005 originally evaluated Google Cloud Managed Agents (Antigravity harness) strictly for Research on safety grounds. In this architecture, all sub-agents (`goals-onboarding`, `portfolio-analysis`, `research`, `action-drafting`, `spending-analysis`, and `reviewer`) benefit from autonomous reasoning, natural language interview execution, and rationale generation.

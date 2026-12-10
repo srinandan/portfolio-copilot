@@ -1,7 +1,7 @@
 # ADR-0023: Firestore Remote MCP Server in Python Agent Orchestrator
 
 ## Status
-**Accepted.** Extends [ADR-0006](0006-agent-registry-api-alignment.md), [ADR-0008](0008-python-for-orchestrator.md), [ADR-0014](0014-managed-agents-subagent-execution-layer.md), and [ADR-0016](0016-deterministic-primitives-in-orchestrator.md).
+**Superseded by [ADR-0035](0035-readonly-mcp-and-oauth-3lo-bindings.md).** Agents now read Firestore state and deterministic financial math through the dedicated read-only Go Cloud Run MCP server (`portfolio-copilot-mcp`), while transactional writes and audit logging remain in Go `pkg/store` via `frontend/server/`.
 
 ## Context
 Google Cloud provides an official managed **Firestore Remote Model Context Protocol (MCP) Server** at `https://firestore.googleapis.com/mcp` (see [Issue #281](https://github.com/srinandan/portfolio-copilot/issues/281)). The Remote MCP Server exposes standardized LLM tool capabilities for listing collections, querying documents, inspecting schemas, and fetching document records over Streamable HTTP / JSON-RPC.

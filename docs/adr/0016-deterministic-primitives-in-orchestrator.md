@@ -1,7 +1,7 @@
 # ADR-0016: Deterministic primitives stay in the orchestrator (defer FastMCP)
 
 ## Status
-**Accepted.** Complements [ADR-0014](0014-managed-agents-subagent-execution-layer.md).
+**Superseded by [ADR-0034](0034-agent-harness-cloud-run-and-go-core.md) and [ADR-0035](0035-readonly-mcp-and-oauth-3lo-bindings.md).** Deterministic primitives now live in Go `pkg/finance` / `pkg/market` and are exposed read-only via `portfolio-copilot-mcp`.
 
 ## Context
 Sub-agent execution involves both creative LLM reasoning (interviews, natural language summaries, rationale generation) and exact deterministic math (`calculate_drift`, `calculate_draft_action`, `calculate_savings_rate`, `calculate_reserve_months`, `calculate_risk_tolerance`, `is_anomalous`).

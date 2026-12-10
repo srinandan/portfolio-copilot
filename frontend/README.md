@@ -10,7 +10,7 @@ See [ADR-0003](../docs/adr/0003-standalone-ui-not-agentspace.md) and [ADR-0017](
 
 ## What It Does
 
-- **Unified Web & API Architecture**: Hosts the compiled Vue 3 SPA and handles `/api/*` data requests (Firestore, BigQuery, Orchestrator SSE streaming) in-process without cross-service network hops (ADR-0017).
+- **Unified Web & API Architecture**: Hosts the compiled Vue 3 SPA and handles `/api/*` data requests (Firestore, BigQuery, Document AI, synchronous `pkg/finance` onboarding & equity analysis, A2A v1.0 streaming to `portfolio-copilot-agent` & `portfolio-reviewer-agent`, and fail-closed HITL + Alpaca paper execution) in-process without cross-service network hops ([ADR-0017](../docs/adr/0017-unified-gateway-and-frontend.md), [ADR-0036](../docs/adr/0036-two-agent-a2a-streaming-and-go-hitl-gate.md)).
 - **Human-in-the-Loop (HITL) Governance**: Renders interactive cards (`<ApprovalCard />`) for proposed trades and rebalancing actions, with itemized Policy Safety Checklists (`verdict.rule_results`) showing `PASS` / `FAIL` (`VIOLATION`) status pills and inline quantity/rationale editing before sign-off.
 - **Fiduciary Editorial Desk Design System** (see [`DESIGN.md`](DESIGN.md)):
   - **Typography**: Strict 2-font pairing: **Newsreader** for the brand wordmark, page titles, and hero balance figures; **Geist** (`tabular-nums`) for all UI, prose, tables, and numerical figures across a locked 3-size body scale (`13px` / `15px` / `18px`) with sentence-case labels.
@@ -35,11 +35,16 @@ frontend/
 ├── cloudbuild.yaml         # Cloud Build CI/CD pipeline configuration
 ├── Makefile                # Local dev and deployment automation
 ├── server/                 # Go backend server (serves /dist and handles /api/* in-process)
-│   ├── handlers.go         # Data endpoint handlers (holdings, spending, drift, documents)
+│   ├── a2a.go              # A2A v1.0 streaming client (Native Cloud Run IAP) & SSE adapter
+│   ├── analysis.go         # Synchronous /api/analysis/equity (pkg/finance + pkg/market)
+│   ├── handlers.go         # Data endpoint handlers (holdings, spending, drift, documents, W-2)
+│   ├── hitl.go             # Trusted Go HITL approve/edit/reject gate & Alpaca paper execution
 │   ├── main.go             # Entrypoint and router
-│   ├── middleware.go       # CORS, recovery, structured logging
-│   ├── plan.go             # Orchestrator SSE streaming bridge
-│   └── spa.go              # SPA static asset serving & Vue Router history fallback
+│   ├── middleware.go       # Security headers, recovery, structured logging
+│   ├── onboarding.go       # Synchronous /api/onboarding (IPS versioning + audit log)
+│   ├── reviewer.go         # Independent A2A v1.0 Reviewer client & fail-closed verdict merge
+│   ├── spa.go              # SPA static asset serving & Vue Router history fallback
+│   └── telemetry.go        # OpenTelemetry tracing & browser span ingestion
 ├── DESIGN.md               # Fiduciary Editorial Desk design system specification (tokens, typography, components)
 ├── package.json            # Scripts, Vue 3, Pinia, Vue Router, Tailwind, and Vitest dependencies
 ├── tailwind.config.js      # Design system color palette, 2-font typography scale, and spacing tokens

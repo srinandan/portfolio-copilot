@@ -1,10 +1,7 @@
 # ADR-0009: Use ADK's native `ManagedAgent` class for Research, not hand-rolled Interactions API calls
 
 ## Status
-Accepted. Refines the *mechanism* in
-[ADR-0005](0005-managed-agents-hybrid-evaluation.md) and
-[ADR-0007](0007-skill-content-via-input-not-mounting.md); doesn't change
-either ADR's actual decisions.
+**Superseded by [ADR-0034](0034-agent-harness-cloud-run-and-go-core.md).** Originally accepted (refined [ADR-0005](0005-managed-agents-hybrid-evaluation.md) and [ADR-0007](0007-skill-content-via-input-not-mounting.md)); preserved on branch `agent-runtime`.
 
 ## Context
 ADR-0005 evaluated Managed Agents API as an execution layer for

@@ -1,149 +1,120 @@
 # AGENTS.md
 
-Instructions for any AI coding agent (Claude Code, Antigravity, or similar)
+Instructions for any AI coding agent (Claude Code, Antigravity, Jetski, or similar)
 working in this repository. Human contributors should read this too.
 
 ## What this repo is
 
-Portfolio Copilot — a personal finance/investment assistant demonstrating
-registry-driven dynamic planning on the Gemini Enterprise Agent Platform.
-Start with [`docs/spec/00-overview.md`](docs/spec/00-overview.md) for the
-full picture before making non-trivial changes.
+Portfolio Copilot is a personal finance and investment governance reference
+implementation built on unmodified [`srinandan/agent-harness`](https://github.com/srinandan/agent-harness)
+on Cloud Run, Agent Registry, Agent Identity Auth Manager, and an all-Go
+deterministic backend with a Vue 3 TypeScript SPA.
 
-## Two different "skills" folders — don't confuse them
+> **Archive branch:** The legacy Python ADK / Vertex AI Agent Runtime / Managed
+> Agents implementation is permanently archived on branch `agent-runtime`
+> (tag `v0.5-agent-runtime-archive`). Do not re-introduce Python orchestrator
+> or Agent Runtime code on `main`.
 
-- **`/skills`** — runtime skills for the *deployed Portfolio Copilot agent
-  itself*. These get registered with the Agent Registry and discovered by
-  the root planner at runtime. Changing these changes what the product
-  does. Any change here should trace back to `docs/spec/01-functional.md`.
-- **`/.agent/skills`** — engineering-practice skills for *you*, the coding
-  agent working on this repo. Read these before writing code. They cover
-  code conciseness, unit testing, and coverage expectations.
+Start with [`docs/spec/00-overview.md`](docs/spec/00-overview.md) and
+[ADR-0034](docs/adr/0034-agent-harness-cloud-run-and-go-core.md),
+[ADR-0035](docs/adr/0035-readonly-mcp-and-oauth-3lo-bindings.md), and
+[ADR-0036](docs/adr/0036-two-agent-a2a-streaming-and-go-hitl-gate.md)
+before making architectural changes.
+
+## Two different "skills" folders
+
+- **`/skills`** holds runtime skills for the deployed Portfolio Copilot agents.
+  They are registered in Agent Registry (`global`) and discovered dynamically at
+  runtime. Any change here should trace back to `docs/spec/01-functional.md`.
+- **`/.agent/skills`** holds engineering-practice skills for you, the coding
+  agent working on this repo (`concise-code`, `unit-testing`, `code-coverage`,
+  `codebase-design`). Read them before writing code.
 
 ## Repo map
 
 ```
-docs/{spec,adr}/   Spec-driven design — read before changing architecture
-skills/            Runtime skills (Agent Registry-facing, see above)
-orchestrator/      Python — ADK root planner (DynamicNode), deployed to Agent Runtime
-pkg/               Go — contracts, BigQuery, Firestore store
-                    (library code for frontend/server; not consumed by orchestrator's Python)
-frontend/          Vue 3 TypeScript SPA + Go backend server (Cloud Run)
-scripts/           bash/gcloud/python and Makefiles for infra provisioning
-.agent/skills/     Engineering-practice skills (this repo's coding agent, see above)
+agents/            Declarative Markdown profiles (copilot.md, reviewer.md) for unmodified agent-harness
+cmd/mcp-server/    Read-only Go Cloud Run MCP server binary (portfolio-copilot-mcp)
+deploy/            Thin Dockerfiles, Cloud Build configs, and Cloud Run Knative service templates
+docs/{spec,adr}/   Spec-driven design and ADRs (read 0034-0036 for current architecture)
+skills/            8 runtime skills registered in Agent Registry (global)
+pkg/               Go core libraries: contracts, finance, market, alpaca, mcpserver, store, bigquery, documentai
+frontend/          Vue 3 TypeScript SPA + Go BFF server (A2A v1.0 client, fail-closed Reviewer & HITL gate)
+scripts/           Bash/gcloud/Go/Python scripts for infra provisioning, deployment, and test data
+install/           End-to-end installation and setup guide
+.agent/skills/     Engineering-practice skills for coding agents
 ```
 
-**Language note:** orchestrator is Python (Agent Runtime's deployment
-contract is Python-only — see
-[ADR-0008](docs/adr/0008-python-for-orchestrator.md)); frontend web host
-and shared libraries are Go, since they are not agents.
+## Platform Boundary Rule
+
+Do **not** copy or fork `agent-harness` Go code into this repository. Follow the
+three-tier ladder:
+1. Configure behavior through declarative `agents/*.md`, `skills/*/SKILL.md`,
+   `pkg/mcpserver/`, and Cloud Run env vars.
+2. Upstream generic runtime gaps or `docs/forking.md` improvements to
+   `srinandan/agent-harness` and bump `HARNESS_TAG`.
+3. Only add fork-local code as a last resort.
 
 ## Build & test
 
 ```bash
-# Full verification (lint + all test suites across Python, Go, and Vue)
-make check
+# Full verification (schema sync + go vet + all Go tests + all Vue tests)
+DOCUMENT_AI_PROCESSOR_ID=none make check
 
-# Linting only (Python ruff + Go vet) — MUST pass before pushing any code
-make lint       # or: uv run --project orchestrator ruff check . && go vet ./...
+# Linting only (schema sync + go vet) — MUST pass before pushing any code
+DOCUMENT_AI_PROCESSOR_ID=none make lint
 
-# orchestrator/ (Python)
-cd orchestrator && uv run pytest --cov
-
-# Go shared libraries & frontend server (Go)
+# Go packages and binaries
 go build ./...
-go test ./... -cover
+go test ./pkg/... ./cmd/... ./frontend/server/... -cover
 
-# frontend UI (Vue + TS)
+# Frontend UI (Vue + TS)
 cd frontend && npm run build && npm run test -- --coverage
 ```
 
 ## Branching & PR Workflow (Mandatory)
 
 - **Never commit or push directly to `main`.** All changes must go through a feature/fix branch and a Pull Request.
-- **For large changes / architectural features:** Always create a GitHub issue first outlining the scope, rationale, and design decisions, then create a linked Pull Request.
-- **For smaller changes / bug fixes:** Directly create a feature branch and open a Pull Request.
+- **For large changes / architectural features:** Create a GitHub issue first outlining scope, rationale, and design decisions, then link Pull Requests to it.
+- **For smaller changes / bug fixes:** Create a feature branch and open a Pull Request.
 
 ## Pre-Push Checklist (Mandatory)
 
-**Never push a branch or create/update a PR until all linters and tests pass locally.**
-CI strictly runs `ruff check .` across the workspace and will reject any PR with lint errors.
-
-Before running `git push`, always execute:
+Never push a branch or open/update a PR until local checks pass:
 ```bash
-make check      # runs: make lint && make test
-```
-If only touching Python files, at a minimum verify:
-```bash
-uv run --project orchestrator ruff check .
-cd orchestrator && uv run pytest
+DOCUMENT_AI_PROCESSOR_ID=none make check
+cd frontend && npm run build
 ```
 
 ## Deployment — Always Use Makefile
 
-**Always use the Makefile to deploy services.** Do not run ad-hoc `gcloud builds submit` or manual deployment commands directly.
+Always use the root `Makefile` targets rather than ad-hoc `gcloud` commands:
 
 ```bash
-# Deploy Full Stack (Both Orchestrator and Frontend)
+# Deploy full stack (MCP server + copilot agent + reviewer agent + frontend)
 make deploy
 
-# Deploy Orchestrator to Vertex AI Agent Runtime
-make deploy-orchestrator   # or: cd orchestrator && make deploy
+# Individual services
+make deploy-mcp
+make deploy-copilot-agent
+make deploy-reviewer-agent
+make deploy-frontend
 
-# Deploy Frontend to Cloud Run
-make deploy-frontend       # or: cd frontend && make deploy
-
-# Provision Worker Managed Agent
-make deploy-managed-agent
-
-# Register Skills with Agent Registry
+# Agent Registry & IAM / IAP / Auth Manager bindings
+make register-mcp
 make register-skills
+make bind-copilot-agent
+make bind-reviewer-agent
 
-# Setup Agent Runtime IAM & Permissions
-make setup-agent-engine
-
-# End-to-End Environment Provisioning & Test Data
+# Environment provisioning & test fixtures
 make setup-all
 make load-testdata
 ```
 
-## Before writing code
+## Security & Hygiene Conventions
 
-1. Read `.agent/skills/concise-code/SKILL.md`,
-   `.agent/skills/unit-testing/SKILL.md`, and
-   `.agent/skills/code-coverage/SKILL.md`. If you're touching anything
-   Agent Runtime-related also read
-   `.agent/skills/agent-runtime/SKILL.md`.
-2. If the change affects what the system does, check it against
-   `docs/spec/01-functional.md` first — update the spec, don't let code
-   drift from it silently.
-3. If the change is an architectural decision (new dependency, new data
-   store, a tradeoff with real alternatives) — not just an implementation
-   detail — add an ADR under `docs/adr/` rather than only leaving reasoning
-   in a commit message or PR description.
-
-## Conventions
-
-- Conventional commits (`feat:`, `fix:`, `docs:`, `refactor:`, `test:`)
-- No secrets, tokens, or credentials committed anywhere, including
-  `scripts/` — use Secret Manager / environment injection
-- Every skill in `/skills` must have a complete `SKILL.md` (no TODOs)
-  before it's registered with the Agent Registry
-
-## Talking to Agent Runtime (fka Agent Engine)
-
-The only supported control-plane surface is the **Python `vertexai` SDK**
-(`vertexai.Client(...).agent_engines`). The following `gcloud` command
-groups **do not exist** — don't try them, and don't invent variants:
-
-- `gcloud ai reasoning-engines …`
-- `gcloud ai-platform …` (the entire group is dead)
-- `gcloud agent-registry …` / `gcloud alpha agent-registry …`
-- `gcloud alpha agents …`
-
-For list / describe / query / delete / logs use
-[`scripts/agent_engine_admin.py`](scripts/agent_engine_admin.py) — it
-wraps the SDK behind a click CLI. Deploy/update is
-[`scripts/deploy_agent_engine.py`](scripts/deploy_agent_engine.py). See
-[`.agent/skills/agent-runtime/SKILL.md`](.agent/skills/agent-runtime/SKILL.md)
-for the full playbook before troubleshooting.
+- Conventional commits (`feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `chore:`)
+- **Never hardcode personal GCP project IDs, project numbers, or environment-specific Cloud Run URLs** in Dockerfiles, Cloud Build configs, scripts, docs, or PR descriptions. Always parameterize via `${PROJECT_ID}`, build args, or env vars.
+- **No secrets, tokens, or credentials committed anywhere**; use Secret Manager or `0600` temp `--flags-file` inputs.
+- Every skill in `/skills` must have valid YAML frontmatter, no `TODO`s, and a valid `manifest.json` (`id` field) before registering in Agent Registry.
+- Keep all writes (Firestore mutations, audit logs) and brokerage calls (Alpaca paper trading) strictly inside the trusted Go BFF (`frontend/server/`). Both agent services and `portfolio-copilot-mcp` must remain strictly read-only.
