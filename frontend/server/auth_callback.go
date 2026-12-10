@@ -12,6 +12,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"path"
 	"strings"
 	"time"
@@ -214,30 +215,6 @@ var authCallbackConfirmTmpl = template.Must(template.New("auth_confirm").Parse(`
 </body>
 </html>`))
 
-const authCallbackSuccessHTML = `<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Authorization Complete — Portfolio Copilot</title>
-  <style>
-    body { font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #f8fafc; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 1rem; }
-    .card { background: #1e293b; border: 1px solid #334155; border-radius: 12px; max-width: 440px; width: 100%; padding: 2rem; box-shadow: 0 20px 40px rgba(0,0,0,0.4); }
-    h1 { font-size: 1.25rem; margin: 0 0 0.75rem; color: #4ade80; }
-    p { color: #cbd5e1; line-height: 1.5; margin: 0 0 1.5rem; }
-    a { display: inline-block; background: #2563eb; color: #ffffff; text-decoration: none; border-radius: 8px; padding: 0.75rem 1.25rem; font-size: 0.95rem; font-weight: 600; text-align: center; width: 100%; box-sizing: border-box; }
-    a:hover { background: #1d4ed8; }
-  </style>
-</head>
-<body>
-  <div class="card">
-    <h1>Authorization complete</h1>
-    <p>Your credentials have been saved. You can close this tab or return to Portfolio Copilot and resend your message.</p>
-    <a href="/">Return to Portfolio Copilot</a>
-  </div>
-</body>
-</html>`
-
 var authCallbackErrorTmpl = template.Must(template.New("auth_error").Parse(`<!doctype html>
 <html lang="en">
 <head>
@@ -391,5 +368,10 @@ func (s *Server) HandleAuthCallbackPost(ctx *gin.Context) {
 	}
 
 	s.Agent.deletePendingConsent(key)
-	writeAuthCallbackHTML(ctx, http.StatusOK, authCallbackSuccessHTML)
+	redirectTarget := "/?auth_finalized=1"
+	if pending.ServerName != "" {
+		redirectTarget += "&server=" + url.QueryEscape(pending.ServerName)
+	}
+	ctx.Header("Cache-Control", "no-store")
+	ctx.Redirect(http.StatusSeeOther, redirectTarget)
 }
