@@ -63,10 +63,22 @@ DOCUMENT_AI_PROCESSOR_ID=none make deploy-reviewer-agent
 
 ## 4. Frontend and Go BFF
 
-Deploy `portfolio-copilot-frontend` first so its Cloud Run URL is available for the Auth Manager 3LO continue URI in step 5. `frontend/cloudbuild.yaml` discovers `AGENT_URL`, `REVIEWER_AGENT_URL`, `AGENT_IAP_AUDIENCE`, and `DOCUMENT_AI_PROCESSOR_ID`, and mounts Alpaca paper secrets from Secret Manager:
+Deploy `portfolio-copilot-frontend` first so its Cloud Run URL is available for the Auth Manager 3LO continue URI in step 5. `frontend/cloudbuild.yaml` enables Native Cloud Run IAP (`--iap --no-allow-unauthenticated`), discovers `AGENT_URL`, `REVIEWER_AGENT_URL`, `AGENT_IAP_AUDIENCE`, and `DOCUMENT_AI_PROCESSOR_ID`, and mounts Alpaca paper secrets from Secret Manager:
 
 ```bash
 make deploy-frontend
+```
+
+Grant your user browser access through IAP (if your Google account belongs to a different organization than the GCP project, also configure your OAuth 2.0 Web Client under IAP custom OAuth settings and add `https://iap.googleapis.com/v1/oauth/clientIds/<CLIENT_ID>:handleRedirect` to its Authorized redirect URIs):
+
+```bash
+gcloud beta iap web add-iam-policy-binding \
+  --project="${PROJECT_ID}" \
+  --resource-type=cloud-run \
+  --region="${REGION}" \
+  --service=portfolio-copilot-frontend \
+  --member="user:$(gcloud config get-value account)" \
+  --role="roles/iap.httpsResourceAccessor"
 ```
 
 To redeploy all four services in sequence after initial setup:
