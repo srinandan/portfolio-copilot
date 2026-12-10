@@ -52,8 +52,8 @@ jobs:
               if manifest.exists():
                   try:
                       data = json.loads(manifest.read_text(encoding="utf-8"))
-                      if not data.get("name"):
-                          errors.append(f"{manifest}: missing name")
+                      if not data.get("id"):
+                          errors.append(f"{manifest}: missing id")
                   except Exception as exc:
                       errors.append(f"{manifest}: invalid JSON ({exc})")
               for evalset in skill_dir.glob("*.evalset.json"):
