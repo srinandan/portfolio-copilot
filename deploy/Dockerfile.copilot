@@ -1,10 +1,22 @@
 # Thin domain image layered on unmodified agent-harness-brain-base (zero Go code forked).
-# See srinandan/agent-harness#105 (v0.8.1) and agent-harness/docs/forking.md Option A.
-ARG BRAIN_BASE_IMAGE=us-central1-docker.pkg.dev/srinandans-next25-demo/agent-harness/agent-harness-brain-base:v0.8.1
+# See srinandan/agent-harness#105 (v0.8.1), #110 (v0.8.2), and agent-harness/docs/forking.md Option A.
+# Pass BRAIN_BASE_IMAGE via --build-arg (e.g. us-central1-docker.pkg.dev/$PROJECT_ID/agent-harness/agent-harness-brain-base:v0.8.2).
+ARG BRAIN_BASE_IMAGE
+
+FROM alpine:3.21 AS mcp-config
+ARG MCP_URL=""
+RUN mkdir -p /out && \
+    if [ -n "${MCP_URL}" ]; then \
+      printf '[{"name":"portfolio_copilot_mcp","url":"%s/mcp","cloud_run_iam":true}]\n' "${MCP_URL%/}" > /out/mcp.json; \
+    else \
+      printf '[]\n' > /out/mcp.json; \
+    fi
 
 FROM ${BRAIN_BASE_IMAGE}
 
 COPY --chmod=0644 agents/copilot.md /app/agents/copilot.md
+COPY --from=mcp-config --chmod=0644 /out/mcp.json /app/deploy/mcp.json
 
 ENV HARNESS_AGENT_FILE=/app/agents/copilot.md \
-    STATIC_SKILLS_DIR=/app/skills
+    STATIC_SKILLS_DIR=/app/skills \
+    STATIC_MCP_CONFIG=/app/deploy/mcp.json

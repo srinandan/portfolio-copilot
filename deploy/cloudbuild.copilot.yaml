@@ -3,7 +3,9 @@ substitutions:
   _REGION: us-central1
   _SERVICE: portfolio-copilot-agent
   _AR_REPO: portfolio-copilot
-  _BRAIN_BASE_IMAGE: us-central1-docker.pkg.dev/srinandans-next25-demo/agent-harness/agent-harness-brain-base:v0.8.1
+  _HARNESS_AR_REPO: agent-harness
+  _HARNESS_TAG: v0.8.2
+  _MCP_URL: ''
 
 steps:
   - name: 'gcr.io/cloud-builders/docker'
@@ -12,7 +14,9 @@ steps:
     args:
       - 'build'
       - '--build-arg'
-      - 'BRAIN_BASE_IMAGE=${_BRAIN_BASE_IMAGE}'
+      - 'BRAIN_BASE_IMAGE=${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_HARNESS_AR_REPO}/agent-harness-brain-base:${_HARNESS_TAG}'
+      - '--build-arg'
+      - 'MCP_URL=${_MCP_URL}'
       - '-t'
       - '${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPO}/${_SERVICE}:${_COMMIT_SHA}'
       - '-t'
