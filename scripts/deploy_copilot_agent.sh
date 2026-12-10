@@ -26,6 +26,7 @@ USE_STATIC_MCP="${USE_STATIC_MCP:-false}"
 MCP_URL="${MCP_URL:-}"
 STATIC_MCP_CONFIG="${STATIC_MCP_CONFIG:-/app/deploy/mcp.json}"
 GEAP_AGENT_ENGINE_ID="${GEAP_AGENT_ENGINE_ID:-}"
+GEAP_ENGINE_DISPLAY_NAME="${GEAP_ENGINE_DISPLAY_NAME:-portfolio-copilot-agent}"
 PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-}"
 OBO_TRUSTED_ASSERTION_SUBJECTS="${OBO_TRUSTED_ASSERTION_SUBJECTS:-}"
 OBO_USER_ASSERTION_JWT_AUDIENCE="${OBO_USER_ASSERTION_JWT_AUDIENCE:-}"
@@ -71,10 +72,14 @@ fi
 if [[ -z "${GEAP_AGENT_ENGINE_ID}" ]]; then
   echo "==> Discovering passive GEAP ReasoningEngine in ${PROJECT_ID}/${REGION}"
   TOKEN="$(gcloud auth application-default print-access-token 2>/dev/null || gcloud auth print-access-token)"
-  GEAP_AGENT_ENGINE_ID="$(curl -fsS -H "Authorization: Bearer ${TOKEN}" \
+  GEAP_AGENT_ENGINE_ID="$(curl -fsS -H "Authorization: Bearer ${TOKEN}" -H "x-goog-user-project: ${PROJECT_ID}" \
     "https://${REGION}-aiplatform.googleapis.com/v1beta1/projects/${PROJECT_ID}/locations/${REGION}/reasoningEngines" \
-    | jq -r '.reasoningEngines[]? | select(.displayName == "portfolio-copilot-state" or .displayName == "agent-harness-state") | .name' \
-    | head -n1 | awk -F'/' '{print $NF}' || true)"
+    | jq -r --arg pref "${GEAP_ENGINE_DISPLAY_NAME}" '
+      ([.reasoningEngines[]? | select(.displayName == $pref) | .name] +
+       [.reasoningEngines[]? | select(.displayName == "portfolio-copilot-state") | .name] +
+       [.reasoningEngines[]? | select(.displayName == "agent-harness-state") | .name])
+      | first // empty' \
+    | awk -F'/' '{print $NF}' || true)"
   if [[ -z "${GEAP_AGENT_ENGINE_ID}" ]]; then
     echo "ERROR: GEAP_AGENT_ENGINE_ID is unset and no passive GEAP state engine was found." >&2
     exit 1
