@@ -72,11 +72,36 @@ func main() {
 	r.POST("/api/profile/w2/:id/apply", srv.HandleApplyW2ToProfile)
 	r.GET("/api/onboarding", srv.HandleGetOnboarding)
 
-	// Orchestrator bridge: streams ADK planner events back to the frontend as SSE.
-	// Backend is either an HTTP orchestrator (ORCHESTRATOR_URL) or Agent Engine
-	// (AGENT_ENGINE_ID); see plan.go for the selection logic.
-	r.POST("/api/plan", oc.HandlePlan)
-	r.POST("/api/plan/resume", oc.HandlePlanResume)
+	// Agent bridge: prefers A2A v1.0 (AGENT_URL) with Go-owned HITL & Alpaca execution;
+	// falls back to legacy ORCHESTRATOR_URL / AGENT_ENGINE_ID during Phase 3 transition.
+	r.POST("/api/plan", func(c *gin.Context) {
+		if srv.Agent != nil {
+			var req PlanRequest
+			if err := c.ShouldBindJSON(&req); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			srv.HandlePlanA2A(c, req)
+			return
+		}
+		oc.HandlePlan(c)
+	})
+	r.POST("/api/plan/resume", func(c *gin.Context) {
+		if srv.Agent != nil {
+			var req PlanRequest
+			if err := c.ShouldBindJSON(&req); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			if req.InterruptID == "" {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "interrupt_id is required for resume"})
+				return
+			}
+			srv.HandlePlanResumeA2A(c, req)
+			return
+		}
+		oc.HandlePlanResume(c)
+	})
 
 	// Structured wizard submission: persists IPS, liabilities, and audit log directly in Go.
 	r.POST("/api/onboarding", srv.HandleApplyOnboarding)

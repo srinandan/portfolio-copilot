@@ -52,6 +52,9 @@ type Store interface {
 	GetW2Documents(ctx context.Context, userID string) ([]contracts.W2Document, error)
 	GetW2Document(ctx context.Context, userID string, docID string) (*contracts.W2Document, error)
 	DeleteW2Document(ctx context.Context, userID string, docID string) error
+	SetProposedAction(ctx context.Context, action *contracts.ProposedAction) error
+	GetProposedAction(ctx context.Context, actionID string) (*contracts.ProposedAction, error)
+	UpdateProposedActionStatus(ctx context.Context, actionID string, newStatus contracts.ActionStatus) error
 }
 
 // Client wraps a real Firestore client.

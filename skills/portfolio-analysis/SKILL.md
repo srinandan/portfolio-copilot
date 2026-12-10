@@ -63,14 +63,11 @@ doesn't fabricate a comparison.
 
 ## Tools / permissions required
 
-- Managed Agent sandbox: reasons over the orchestrator's pre-computed
-  drift report + IPS + holdings context. Formats a `DriftReport` typed
-  output with a narrative rationale.
-- Orchestrator (outside sandbox): pre-fetches active IPS + holdings from
-  Firestore and pre-computes drift via `primitives/portfolio_analysis.py::calculate_drift`
-  before invoking the Managed Agent. See [ADR-0016](../../docs/adr/0016-deterministic-primitives-in-orchestrator.md).
-- **No** Firestore write access from the Managed Agent. This skill only
-  reads and reports; it never drafts or executes anything itself.
+- **Agent Harness MCP execution (`portfolio_copilot_mcp`):**
+  - Call `calculate_portfolio_drift` (with `user_id`) to obtain the authoritative `DriftReport` directly from Go (`pkg/finance/portfolio.go`).
+  - Optionally call `get_portfolio_snapshot` if additional position or IPS context is needed to explain the drift narrative.
+  - Never compute allocation percentages mentally and never write to Firestore.
+- **No** write access, drafting, or brokerage execution tools. This skill only reads and reports.
 
 ## Registry metadata
 

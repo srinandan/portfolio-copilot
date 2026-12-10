@@ -92,11 +92,11 @@ persists the resulting SpendingReport.
 
 ## Tools / permissions required
 
-- Managed Agent sandbox: conversational reasoning over preloaded context
-- Orchestrator (outside sandbox):
-  - BigQuery: read `checking_transactions` (aggregate/`SELECT` only, user-scoped via Native SDK and BigQuery Remote MCP Server `https://bigquery.googleapis.com/mcp`)
-  - Firestore: read `holdings` (cash balance only, for reserve estimate via Firestore Remote MCP Server)
-- **No** direct database execution tools inside the Managed Agent sandbox.
+- **Agent Harness MCP execution (`bigquery` OneMCP + `portfolio_copilot_mcp`):**
+  - Discover schema (`list_dataset_ids`, `list_table_ids`, `get_table_info`) and run user-scoped `execute_sql_readonly` aggregate queries against `checking_transactions` (always filter by `user_id` and apply a `LIMIT <= 500`; never run DDL/DML).
+  - Call `get_portfolio_snapshot` on `portfolio_copilot_mcp` to obtain current `cash_usd`, then call `calculate_spending_metrics` to compute authoritative `savings_rate`, `reserve_months`, and `is_anomalous` values.
+  - Optionally use the credential-less `hands` sandbox (`sandbox_exec` / `sandbox_write_file`) if the user requests a CSV export or multi-month table.
+- **No** write access to BigQuery or Firestore.
 
 ## Registry metadata
 

@@ -1,0 +1,10 @@
+# Thin domain image layered on unmodified agent-harness-brain-base (zero Go code forked).
+# See srinandan/agent-harness#105 (v0.8.1) and agent-harness/docs/forking.md Option A.
+ARG BRAIN_BASE_IMAGE=us-central1-docker.pkg.dev/srinandans-next25-demo/agent-harness/agent-harness-brain-base:v0.8.1
+
+FROM ${BRAIN_BASE_IMAGE}
+
+COPY --chmod=0644 agents/copilot.md /app/agents/copilot.md
+
+ENV HARNESS_AGENT_FILE=/app/agents/copilot.md \
+    STATIC_SKILLS_DIR=/app/skills

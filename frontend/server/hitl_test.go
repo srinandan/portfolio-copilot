@@ -1,0 +1,332 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"portfolio-copilot/pkg/alpaca"
+	"portfolio-copilot/pkg/contracts"
+)
+
+type fakeAlpacaExecutor struct {
+	calls []*contracts.ProposedAction
+	res   *alpaca.ExecutionResult
+	err   error
+}
+
+func (f *fakeAlpacaExecutor) SubmitOrder(ctx context.Context, action *contracts.ProposedAction) (*alpaca.ExecutionResult, error) {
+	cp := *action
+	f.calls = append(f.calls, &cp)
+	if f.err != nil {
+		return nil, f.err
+	}
+	if f.res != nil {
+		return f.res, nil
+	}
+	return &alpaca.ExecutionResult{
+		BrokerOrderID: "alpaca-ord-999",
+		SubmittedAt:   time.Date(2026, 8, 1, 12, 0, 0, 0, time.UTC),
+		ClientOrderID: action.ActionID,
+		RawStatus:     "accepted",
+	}, nil
+}
+
+func seedComplianceStore(ms *mockStore) {
+	price := 72.0
+	val := 3600.0
+	cash := 15000.0
+	ms.ips["demo_user"] = &contracts.InvestmentPolicyStatement{
+		IPSID:            "ips_demo_001",
+		UserID:           "demo_user",
+		Version:          1,
+		Status:           contracts.IPSStatusActive,
+		EffectiveDate:    "2026-01-01",
+		RiskTolerance:    contracts.RiskToleranceModerate,
+		TimeHorizonYears: 15,
+		TargetAllocation: []contracts.AllocationBand{
+			{AssetClass: "Equity", TargetPercent: 60, MinPercent: 50, MaxPercent: 65},
+			{AssetClass: "Bonds", TargetPercent: 30, MinPercent: 25, MaxPercent: 35},
+			{AssetClass: "Cash", TargetPercent: 10, MinPercent: 5, MaxPercent: 15},
+		},
+		Constraints: contracts.Constraints{
+			ExcludedTickers:           []string{"GME"},
+			ConcentrationLimitPercent: 25,
+		},
+	}
+	ms.holdings["demo_user"] = &contracts.HoldingsSnapshot{
+		UserID: "demo_user",
+		Positions: []contracts.Position{
+			{Ticker: "VTI", AssetClass: "Equity", Quantity: 200, MarketValueUSD: 67500},
+			{Ticker: "BND", AssetClass: "Bonds", Quantity: 243, MarketValueUSD: 17500},
+		},
+		CashUSD: &cash,
+	}
+	ms.proposedActions["act_1"] = &contracts.ProposedAction{
+		ActionID:             "act_1",
+		SessionID:            "sess-1",
+		Type:                 contracts.ActionTypeTrade,
+		Status:               contracts.ActionStatusPendingApproval,
+		Ticker:               "BND",
+		Side:                 contracts.ActionSideBuy,
+		Quantity:             50,
+		OrderType:            contracts.OrderTypeMarket,
+		EstimatedPriceUSD:    &price,
+		EstimatedValueUSD:    &val,
+		Rationale:            "Rebalance bonds into band",
+		IPSVersionReferenced: contracts.IPSVersionRef{IPSID: "ips_demo_001", Version: 1},
+		ProposedBySkillVersion: contracts.SkillVersionRef{
+			SkillName:    "action-drafting",
+			SkillVersion: "0.1.0",
+		},
+		CreatedAt: time.Date(2026, 8, 1, 11, 0, 0, 0, time.UTC),
+	}
+}
+
+func newTestResumeRouter(srv *Server) *gin.Engine {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.POST("/api/plan/resume", func(c *gin.Context) {
+		var req PlanRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		srv.HandlePlanResumeA2A(c, req)
+	})
+	return r
+}
+
+func TestHandlePlanResumeA2A_Validation(t *testing.T) {
+	srv := &Server{Store: newMockStore()}
+	r := newTestResumeRouter(srv)
+
+	tests := []struct {
+		name     string
+		body     string
+		nilStore bool
+		wantCode int
+	}{
+		{"missing user_id", `{"interrupt_id":"act_1","payload":{"decision":"approve"}}`, false, http.StatusBadRequest},
+		{"invalid user_id", `{"user_id":"bad/user","interrupt_id":"act_1","payload":{"decision":"approve"}}`, false, http.StatusBadRequest},
+		{"unsupported decision", `{"user_id":"demo_user","interrupt_id":"act_1","payload":{"decision":"maybe"}}`, false, http.StatusBadRequest},
+		{"nil store", `{"user_id":"demo_user","interrupt_id":"act_1","payload":{"decision":"approve"}}`, true, http.StatusServiceUnavailable},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.nilStore {
+				srv.Store = nil
+			} else {
+				srv.Store = newMockStore()
+			}
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/api/plan/resume", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			r.ServeHTTP(w, req)
+			if w.Code != tc.wantCode {
+				t.Fatalf("status = %d, want %d; body=%s", w.Code, tc.wantCode, w.Body.String())
+			}
+		})
+	}
+}
+
+func TestHandlePlanResumeA2A_ApproveExecutesPaperOrderAndAudits(t *testing.T) {
+	ms := newMockStore()
+	seedComplianceStore(ms)
+	fakeExec := &fakeAlpacaExecutor{}
+	srv := &Server{Store: ms, Alpaca: fakeExec}
+
+	r := newTestResumeRouter(srv)
+	w := httptest.NewRecorder()
+	body := `{"user_id":"demo_user","session_id":"sess-1","interrupt_id":"act_1","payload":{"decision":"approve"}}`
+	req := httptest.NewRequest(http.MethodPost, "/api/plan/resume", bytes.NewBufferString(body))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", w.Code)
+	}
+	if len(fakeExec.calls) != 1 || fakeExec.calls[0].Ticker != "BND" || fakeExec.calls[0].Quantity != 50 {
+		t.Fatalf("unexpected Alpaca calls: %+v", fakeExec.calls)
+	}
+	got := ms.proposedActions["act_1"]
+	if got.Status != contracts.ActionStatusExecuted {
+		t.Errorf("action status = %q, want executed", got.Status)
+	}
+	if got.BrokerOrderID == nil || *got.BrokerOrderID != "alpaca-ord-999" {
+		t.Errorf("broker_order_id = %v, want alpaca-ord-999", got.BrokerOrderID)
+	}
+	if len(ms.auditLogs) != 2 {
+		t.Fatalf("expected 2 audit logs (APPROVAL_GRANTED + ACTION_EXECUTED), got %d", len(ms.auditLogs))
+	}
+	if ms.auditLogs[0].EventType != contracts.AuditEventApprovalGranted || ms.auditLogs[1].EventType != contracts.AuditEventActionExecuted {
+		t.Errorf("audit types = %s, %s", ms.auditLogs[0].EventType, ms.auditLogs[1].EventType)
+	}
+	if !strings.Contains(w.Body.String(), "alpaca-ord-999") {
+		t.Errorf("SSE body missing broker order ID: %s", w.Body.String())
+	}
+}
+
+func TestHandlePlanResumeA2A_RejectSkipsAlpaca(t *testing.T) {
+	ms := newMockStore()
+	seedComplianceStore(ms)
+	fakeExec := &fakeAlpacaExecutor{}
+	srv := &Server{Store: ms, Alpaca: fakeExec}
+
+	r := newTestResumeRouter(srv)
+	w := httptest.NewRecorder()
+	body := `{"user_id":"demo_user","session_id":"sess-1","interrupt_id":"act_1","payload":{"decision":"reject","reason":"not now"}}`
+	req := httptest.NewRequest(http.MethodPost, "/api/plan/resume", bytes.NewBufferString(body))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+
+	if len(fakeExec.calls) != 0 {
+		t.Fatalf("expected zero Alpaca calls on reject, got %d", len(fakeExec.calls))
+	}
+	if ms.proposedActions["act_1"].Status != contracts.ActionStatusRejected {
+		t.Errorf("status = %q, want rejected", ms.proposedActions["act_1"].Status)
+	}
+	if len(ms.auditLogs) != 1 || ms.auditLogs[0].EventType != contracts.AuditEventApprovalRejected {
+		t.Fatalf("expected APPROVAL_REJECTED audit log, got %+v", ms.auditLogs)
+	}
+	if !strings.Contains(w.Body.String(), "No order was placed") {
+		t.Errorf("unexpected SSE body: %s", w.Body.String())
+	}
+}
+
+func TestHandlePlanResumeA2A_EditRespectsAndEnforcesIPSRules(t *testing.T) {
+	t.Run("valid edit executes updated quantity", func(t *testing.T) {
+		ms := newMockStore()
+		seedComplianceStore(ms)
+		fakeExec := &fakeAlpacaExecutor{}
+		srv := &Server{Store: ms, Alpaca: fakeExec}
+
+		r := newTestResumeRouter(srv)
+		w := httptest.NewRecorder()
+		body := `{"user_id":"demo_user","session_id":"sess-1","interrupt_id":"act_1","payload":{"decision":"edit","quantity":25,"order_type":"limit","limit_price_usd":71.5}}`
+		req := httptest.NewRequest(http.MethodPost, "/api/plan/resume", bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(w, req)
+
+		if len(fakeExec.calls) != 1 {
+			t.Fatalf("expected 1 Alpaca call, got %d; body=%s", len(fakeExec.calls), w.Body.String())
+		}
+		if fakeExec.calls[0].Quantity != 25 || fakeExec.calls[0].OrderType != contracts.OrderTypeLimit {
+			t.Errorf("unexpected edited order: %+v", fakeExec.calls[0])
+		}
+		if fakeExec.calls[0].LimitPriceUSD == nil || *fakeExec.calls[0].LimitPriceUSD != 71.5 {
+			t.Errorf("unexpected limit price: %v", fakeExec.calls[0].LimitPriceUSD)
+		}
+	})
+
+	t.Run("edit exceeding concentration limit is blocked fail-closed", func(t *testing.T) {
+		ms := newMockStore()
+		seedComplianceStore(ms)
+		fakeExec := &fakeAlpacaExecutor{}
+		srv := &Server{Store: ms, Alpaca: fakeExec}
+
+		r := newTestResumeRouter(srv)
+		w := httptest.NewRecorder()
+		// 500 shares * $72 = $36,000 + $17,500 existing BND = 53.5% > 25% limit.
+		body := `{"user_id":"demo_user","session_id":"sess-1","interrupt_id":"act_1","payload":{"decision":"edit","quantity":500}}`
+		req := httptest.NewRequest(http.MethodPost, "/api/plan/resume", bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(w, req)
+
+		if len(fakeExec.calls) != 0 {
+			t.Fatalf("expected zero Alpaca calls when concentration limit breached, got %d", len(fakeExec.calls))
+		}
+		if !strings.Contains(w.Body.String(), "concentration_limit") {
+			t.Errorf("expected concentration_limit error in SSE body, got %s", w.Body.String())
+		}
+	})
+
+	t.Run("approve on excluded ticker is blocked fail-closed", func(t *testing.T) {
+		ms := newMockStore()
+		seedComplianceStore(ms)
+		ms.proposedActions["act_1"].Ticker = "GME"
+		fakeExec := &fakeAlpacaExecutor{}
+		srv := &Server{Store: ms, Alpaca: fakeExec}
+
+		r := newTestResumeRouter(srv)
+		w := httptest.NewRecorder()
+		body := `{"user_id":"demo_user","session_id":"sess-1","interrupt_id":"act_1","payload":{"decision":"approve"}}`
+		req := httptest.NewRequest(http.MethodPost, "/api/plan/resume", bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(w, req)
+
+		if len(fakeExec.calls) != 0 {
+			t.Fatalf("expected zero Alpaca calls on excluded ticker, got %d", len(fakeExec.calls))
+		}
+		if !strings.Contains(w.Body.String(), "excluded_ticker") {
+			t.Errorf("expected excluded_ticker error in SSE body, got %s", w.Body.String())
+		}
+	})
+}
+
+func TestHandlePlanResumeA2A_StateGuardAndBrokerFailure(t *testing.T) {
+	t.Run("already executed action cannot be re-submitted", func(t *testing.T) {
+		ms := newMockStore()
+		seedComplianceStore(ms)
+		ms.proposedActions["act_1"].Status = contracts.ActionStatusExecuted
+		fakeExec := &fakeAlpacaExecutor{}
+		srv := &Server{Store: ms, Alpaca: fakeExec}
+
+		r := newTestResumeRouter(srv)
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/plan/resume", bytes.NewBufferString(`{"user_id":"demo_user","interrupt_id":"act_1","payload":{"decision":"approve"}}`))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(w, req)
+
+		if len(fakeExec.calls) != 0 {
+			t.Fatalf("expected zero Alpaca calls on already executed action")
+		}
+		if !strings.Contains(w.Body.String(), "cannot be modified") {
+			t.Errorf("unexpected body: %s", w.Body.String())
+		}
+	})
+
+	t.Run("Alpaca error marks action failed and writes ACTION_FAILED audit", func(t *testing.T) {
+		ms := newMockStore()
+		seedComplianceStore(ms)
+		fakeExec := &fakeAlpacaExecutor{err: errors.New("insufficient buying power")}
+		srv := &Server{Store: ms, Alpaca: fakeExec}
+
+		r := newTestResumeRouter(srv)
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/plan/resume", bytes.NewBufferString(`{"user_id":"demo_user","interrupt_id":"act_1","payload":{"decision":"approve"}}`))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(w, req)
+
+		if ms.proposedActions["act_1"].Status != contracts.ActionStatusFailed {
+			t.Errorf("status = %q, want failed", ms.proposedActions["act_1"].Status)
+		}
+		if len(ms.auditLogs) != 2 || ms.auditLogs[1].EventType != contracts.AuditEventActionFailed {
+			t.Fatalf("expected APPROVAL_GRANTED + ACTION_FAILED, got %+v", ms.auditLogs)
+		}
+		if !strings.Contains(w.Body.String(), "insufficient buying power") {
+			t.Errorf("unexpected SSE body: %s", w.Body.String())
+		}
+	})
+
+	t.Run("missing action returns not found SSE error", func(t *testing.T) {
+		ms := newMockStore()
+		srv := &Server{Store: ms, Alpaca: &fakeAlpacaExecutor{}}
+		r := newTestResumeRouter(srv)
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/plan/resume", bytes.NewBufferString(`{"user_id":"demo_user","interrupt_id":"does_not_exist","payload":{"decision":"approve"}}`))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(w, req)
+
+		if !strings.Contains(w.Body.String(), "not found") {
+			t.Errorf("expected not found SSE error, got %s", w.Body.String())
+		}
+	})
+}

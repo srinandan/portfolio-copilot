@@ -1,0 +1,223 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"go.opentelemetry.io/otel/trace"
+	"portfolio-copilot/pkg/contracts"
+	"portfolio-copilot/pkg/finance"
+	"portfolio-copilot/pkg/store"
+)
+
+type hitlResumePayload struct {
+	Decision      string               `json:"decision"`
+	Reason        string               `json:"reason,omitempty"`
+	UserID        string               `json:"user_id,omitempty"`
+	Quantity      *float64             `json:"quantity,omitempty"`
+	OrderType     *contracts.OrderType `json:"order_type,omitempty"`
+	LimitPriceUSD *float64             `json:"limit_price_usd,omitempty"`
+}
+
+// HandlePlanResumeA2A processes human approve / edit / reject decisions strictly in trusted Go
+// code, executing approved paper trades via pkg/alpaca and recording immutable audit entries.
+func (s *Server) HandlePlanResumeA2A(ctx *gin.Context, req PlanRequest) {
+	if req.UserID == "" {
+		ctx.JSON(http.StatusBadRequest, gin.H{"error": "user_id required"})
+		return
+	}
+	validUID, err := validateUserID(req.UserID)
+	if err != nil {
+		ctx.JSON(http.StatusBadRequest, gin.H{"error": "invalid user_id parameter"})
+		return
+	}
+	if s.Store == nil {
+		ctx.JSON(http.StatusServiceUnavailable, gin.H{"error": "Firestore store is not configured"})
+		return
+	}
+
+	var decision hitlResumePayload
+	if len(req.Payload) > 0 {
+		if err := json.Unmarshal(req.Payload, &decision); err != nil {
+			ctx.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("invalid resume payload: %v", err)})
+			return
+		}
+	}
+	choice := strings.ToLower(strings.TrimSpace(decision.Decision))
+	if choice != "approve" && choice != "reject" && choice != "edit" {
+		ctx.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("unsupported decision %q", decision.Decision)})
+		return
+	}
+
+	ctx.Writer.Header().Set("Content-Type", "text/event-stream")
+	ctx.Writer.Header().Set("Cache-Control", "no-cache")
+	ctx.Writer.Header().Set("Connection", "keep-alive")
+	ctx.Writer.Header().Set("X-Accel-Buffering", "no")
+	ctx.Writer.Flush()
+
+	reqCtx := ctx.Request.Context()
+	action, err := s.Store.GetProposedAction(reqCtx, req.InterruptID)
+	if err != nil {
+		if store.IsNotFound(err) {
+			logAndWriteSSEError(ctx, fmt.Sprintf("proposed action %q not found", req.InterruptID), "action_id", req.InterruptID)
+			return
+		}
+		logAndWriteSSEError(ctx, fmt.Sprintf("failed to load proposed action: %v", err), "action_id", req.InterruptID, "error", err)
+		return
+	}
+
+	if action.Status != contracts.ActionStatusPendingApproval {
+		logAndWriteSSEError(ctx, fmt.Sprintf("proposed action %q is in status %q and cannot be modified", action.ActionID, action.Status),
+			"action_id", action.ActionID, "status", action.Status)
+		return
+	}
+
+	traceID := trace.SpanContextFromContext(reqCtx).TraceID().String()
+	now := time.Now().UTC()
+
+	if choice == "reject" {
+		if err := s.Store.UpdateProposedActionStatus(reqCtx, action.ActionID, contracts.ActionStatusRejected); err != nil {
+			logAndWriteSSEError(ctx, fmt.Sprintf("failed to mark action rejected: %v", err), "action_id", action.ActionID, "error", err)
+			return
+		}
+		detail := fmt.Sprintf("Human rejected %s %g %s (%s; trace_id=%s)", action.Side, action.Quantity, action.Ticker, decision.Reason, traceID)
+		if err := s.appendHumanAudit(reqCtx, validUID, contracts.AuditEventApprovalRejected, action, detail, now); err != nil {
+			logAndWriteSSEError(ctx, fmt.Sprintf("failed to record rejection audit: %v", err), "action_id", action.ActionID, "error", err)
+			return
+		}
+		writeSSEData(ctx, gin.H{
+			"session_id": req.SessionID,
+			"content":    gin.H{"parts": []gin.H{{"text": fmt.Sprintf("Proposed action %s (%s %g %s) was rejected. No order was placed.", action.ActionID, action.Side, action.Quantity, action.Ticker)}}},
+		})
+		return
+	}
+
+	// Apply any user edits before running fail-closed IPS compliance verification.
+	if choice == "edit" {
+		if decision.Quantity != nil && *decision.Quantity > 0 {
+			action.Quantity = *decision.Quantity
+			if action.EstimatedPriceUSD != nil {
+				v := action.Quantity * *action.EstimatedPriceUSD
+				action.EstimatedValueUSD = &v
+			}
+		}
+		if decision.OrderType != nil {
+			action.OrderType = *decision.OrderType
+		}
+		if decision.LimitPriceUSD != nil {
+			action.LimitPriceUSD = decision.LimitPriceUSD
+		}
+	}
+
+	if err := s.verifyIPSCompliance(reqCtx, validUID, action); err != nil {
+		logAndWriteSSEError(ctx, fmt.Sprintf("trade blocked by IPS compliance rules: %v", err),
+			"action_id", action.ActionID, "user_id", validUID)
+		return
+	}
+
+	if err := s.appendHumanAudit(reqCtx, validUID, contracts.AuditEventApprovalGranted, action,
+		fmt.Sprintf("Human approved %s %g %s (trace_id=%s)", action.Side, action.Quantity, action.Ticker, traceID), now); err != nil {
+		logAndWriteSSEError(ctx, fmt.Sprintf("failed to record approval audit: %v", err), "action_id", action.ActionID, "error", err)
+		return
+	}
+
+	if s.Alpaca == nil {
+		logAndWriteSSEError(ctx, "Alpaca paper trading executor is not configured", "action_id", action.ActionID)
+		return
+	}
+
+	execRes, err := s.Alpaca.SubmitOrder(reqCtx, action)
+	if err != nil {
+		action.Status = contracts.ActionStatusFailed
+		_ = s.Store.SetProposedAction(reqCtx, action)
+		_ = s.appendAgentExecutionAudit(reqCtx, validUID, contracts.AuditEventActionFailed, action,
+			fmt.Sprintf("Alpaca paper execution failed: %v (trace_id=%s)", err, traceID), time.Now().UTC())
+		logAndWriteSSEError(ctx, fmt.Sprintf("paper order execution failed: %v", err), "action_id", action.ActionID, "error", err)
+		return
+	}
+
+	action.Status = contracts.ActionStatusExecuted
+	action.BrokerOrderID = &execRes.BrokerOrderID
+	if err := s.Store.SetProposedAction(reqCtx, action); err != nil {
+		logAndWriteSSEError(ctx, fmt.Sprintf("order submitted (%s) but failed to persist status: %v", execRes.BrokerOrderID, err),
+			"action_id", action.ActionID, "broker_order_id", execRes.BrokerOrderID, "error", err)
+		return
+	}
+	if err := s.appendAgentExecutionAudit(reqCtx, validUID, contracts.AuditEventActionExecuted, action,
+		fmt.Sprintf("Executed paper order %s (%s %g %s, status=%s, trace_id=%s)",
+			execRes.BrokerOrderID, action.Side, action.Quantity, action.Ticker, execRes.RawStatus, traceID), execRes.SubmittedAt); err != nil {
+		logAndWriteSSEError(ctx, fmt.Sprintf("order submitted (%s) but failed to write audit log: %v", execRes.BrokerOrderID, err),
+			"action_id", action.ActionID, "error", err)
+		return
+	}
+
+	writeSSEData(ctx, gin.H{
+		"session_id": req.SessionID,
+		"content": gin.H{
+			"parts": []gin.H{{
+				"text": fmt.Sprintf("Approved and submitted paper order for %s %g %s (broker order ID: `%s`, status: `%s`).",
+					action.Side, action.Quantity, action.Ticker, execRes.BrokerOrderID, execRes.RawStatus),
+			}},
+		},
+	})
+}
+
+func (s *Server) verifyIPSCompliance(ctx context.Context, userID string, action *contracts.ProposedAction) error {
+	ips, err := s.Store.GetActiveIPS(ctx, userID)
+	if err != nil {
+		return fmt.Errorf("load active IPS: %w", err)
+	}
+	holdings, err := s.Store.GetHoldings(ctx, userID)
+	if err != nil {
+		return fmt.Errorf("load holdings: %w", err)
+	}
+	results := finance.CheckAllRules(finance.ReviewInput{Action: action, IPS: ips, Holdings: holdings})
+	var failed []string
+	for _, r := range results {
+		if !r.Passed {
+			msg := r.RuleID
+			if r.Detail != nil {
+				msg += ": " + *r.Detail
+			}
+			failed = append(failed, msg)
+		}
+	}
+	if len(failed) > 0 {
+		return fmt.Errorf("%s", strings.Join(failed, "; "))
+	}
+	return nil
+}
+
+func (s *Server) appendHumanAudit(ctx context.Context, userID string, ev contracts.AuditEventType, action *contracts.ProposedAction, detail string, ts time.Time) error {
+	actionID := action.ActionID
+	return s.Store.AppendAuditLog(ctx, &contracts.AuditLogEntry{
+		LogID:             uuid.NewString(),
+		EventType:         ev,
+		Timestamp:         ts,
+		Actor:             contracts.ActorRef{Type: contracts.ActorTypeHuman, UserID: &userID},
+		RelatedActionID:   &actionID,
+		RelatedIPSVersion: &action.IPSVersionReferenced,
+		Detail:            &detail,
+	})
+}
+
+func (s *Server) appendAgentExecutionAudit(ctx context.Context, userID string, ev contracts.AuditEventType, action *contracts.ProposedAction, detail string, ts time.Time) error {
+	actionID := action.ActionID
+	skillName := "bff-execution-gate"
+	skillVer := "0.1.0"
+	return s.Store.AppendAuditLog(ctx, &contracts.AuditLogEntry{
+		LogID:             uuid.NewString(),
+		EventType:         ev,
+		Timestamp:         ts,
+		Actor:             contracts.ActorRef{Type: contracts.ActorTypeAgent, UserID: &userID, SkillName: &skillName, SkillVersion: &skillVer},
+		RelatedActionID:   &actionID,
+		RelatedIPSVersion: &action.IPSVersionReferenced,
+		Detail:            &detail,
+	})
+}

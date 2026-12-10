@@ -1,0 +1,434 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"os"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"go.opentelemetry.io/otel/trace"
+	"google.golang.org/api/idtoken"
+	"portfolio-copilot/pkg/contracts"
+)
+
+// A2AClient calls an unmodified agent-harness Cloud Run service over A2A v1.0 JSON-RPC streaming.
+type A2AClient struct {
+	baseURL     string
+	iapAudience string
+	authMode    string // "iap", "iam", or "none" (dev/test)
+	httpClient  *http.Client
+	tokenFn     func(ctx context.Context, audience string) (string, error)
+}
+
+// NewA2AClientFromEnv initializes an A2AClient when AGENT_URL is configured; returns nil otherwise.
+func NewA2AClientFromEnv() *A2AClient {
+	agentURL := strings.TrimRight(strings.TrimSpace(os.Getenv("AGENT_URL")), "/")
+	if agentURL == "" {
+		return nil
+	}
+	authMode := strings.ToLower(strings.TrimSpace(os.Getenv("AGENT_AUTH_MODE")))
+	if authMode == "" {
+		authMode = "iap"
+	}
+	return &A2AClient{
+		baseURL:     agentURL,
+		iapAudience: strings.TrimSpace(os.Getenv("AGENT_IAP_AUDIENCE")),
+		authMode:    authMode,
+		httpClient:  &http.Client{Transport: otelhttp.NewTransport(http.DefaultTransport)},
+		tokenFn:     defaultIDToken,
+	}
+}
+
+func defaultIDToken(ctx context.Context, audience string) (string, error) {
+	ts, err := idtoken.NewTokenSource(ctx, audience)
+	if err != nil {
+		return "", fmt.Errorf("init OIDC ID token source for %q: %w", audience, err)
+	}
+	tok, err := ts.Token()
+	if err != nil {
+		return "", fmt.Errorf("fetch OIDC ID token for %q: %w", audience, err)
+	}
+	return tok.AccessToken, nil
+}
+
+type a2aStreamFrame struct {
+	JSONRPC string `json:"jsonrpc"`
+	ID      any    `json:"id"`
+	Result  *struct {
+		Task *struct {
+			ID        string `json:"id"`
+			ContextID string `json:"contextId"`
+			Status    struct {
+				State string `json:"state"`
+			} `json:"status"`
+		} `json:"task,omitempty"`
+		StatusUpdate *struct {
+			TaskID    string `json:"taskId"`
+			ContextID string `json:"contextId"`
+			Status    struct {
+				State   string `json:"state"`
+				Message *struct {
+					Parts []a2aWirePart `json:"parts"`
+				} `json:"message,omitempty"`
+			} `json:"status"`
+			Metadata map[string]any `json:"metadata,omitempty"`
+		} `json:"statusUpdate,omitempty"`
+		ArtifactUpdate *struct {
+			TaskID    string `json:"taskId"`
+			ContextID string `json:"contextId"`
+			Artifact  struct {
+				Name  string        `json:"name,omitempty"`
+				Parts []a2aWirePart `json:"parts"`
+			} `json:"artifact"`
+			Append    bool `json:"append,omitempty"`
+			LastChunk bool `json:"lastChunk,omitempty"`
+		} `json:"artifactUpdate,omitempty"`
+	} `json:"result,omitempty"`
+	Error *struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	} `json:"error,omitempty"`
+}
+
+type a2aWirePart struct {
+	Text string `json:"text,omitempty"`
+	Data any    `json:"data,omitempty"`
+}
+
+var hitlProposalFenceRe = regexp.MustCompile("(?s)```hitl_proposal\\s*(\\{.*?\\})\\s*```")
+
+func extractHITLProposal(text string) (*contracts.ProposedAction, string, bool) {
+	loc := hitlProposalFenceRe.FindStringSubmatchIndex(text)
+	if loc == nil {
+		return nil, text, false
+	}
+	jsonPayload := text[loc[2]:loc[3]]
+	var action contracts.ProposedAction
+	if err := json.Unmarshal([]byte(jsonPayload), &action); err != nil {
+		return nil, text, false
+	}
+	clean := strings.TrimSpace(text[:loc[0]] + text[loc[1]:])
+	return &action, clean, true
+}
+
+func (c *A2AClient) targetAudience() string {
+	if c.iapAudience != "" {
+		return c.iapAudience
+	}
+	return c.baseURL
+}
+
+func (c *A2AClient) sendStreamingMessage(ctx context.Context, req PlanRequest) (*http.Response, error) {
+	msg := map[string]any{
+		"messageId": uuid.NewString(),
+		"role":      "ROLE_USER",
+		"parts":     []map[string]any{{"text": req.Message}},
+		"metadata":  map[string]any{"user_id": req.UserID},
+	}
+	if req.SessionID != "" {
+		msg["contextId"] = req.SessionID
+	}
+
+	rpcBody := map[string]any{
+		"jsonrpc": "2.0",
+		"id":      uuid.NewString(),
+		"method":  "SendStreamingMessage",
+		"params": map[string]any{
+			"message": msg,
+			"metadata": map[string]any{
+				"user_id": req.UserID,
+			},
+		},
+	}
+	buf, err := json.Marshal(rpcBody)
+	if err != nil {
+		return nil, fmt.Errorf("marshal A2A request: %w", err)
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/a2a", bytes.NewReader(buf))
+	if err != nil {
+		return nil, fmt.Errorf("build A2A HTTP request: %w", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Accept", "text/event-stream")
+	httpReq.Header.Set("A2A-Version", "1.0")
+
+	if c.authMode != "none" && c.tokenFn != nil {
+		tok, err := c.tokenFn(ctx, c.targetAudience())
+		if err != nil {
+			return nil, fmt.Errorf("mint A2A caller token: %w", err)
+		}
+		httpReq.Header.Set("Authorization", "Bearer "+tok)
+	}
+	return c.httpClient.Do(httpReq)
+}
+
+func writeSSEData(ctx *gin.Context, payload any) {
+	b, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	_, _ = fmt.Fprintf(ctx.Writer, "data: %s\n\n", b)
+	ctx.Writer.Flush()
+}
+
+// HandlePlanA2A streams an A2A v1.0 SendStreamingMessage turn from portfolio-copilot-agent
+// and translates events into the Vue SPA's SSE contract (progress, narrative, and HITL card).
+func (s *Server) HandlePlanA2A(ctx *gin.Context, req PlanRequest) {
+	if req.UserID == "" {
+		ctx.JSON(http.StatusBadRequest, gin.H{"error": "user_id required"})
+		return
+	}
+	validUID, err := validateUserID(req.UserID)
+	if err != nil {
+		ctx.JSON(http.StatusBadRequest, gin.H{"error": "invalid user_id parameter"})
+		return
+	}
+	req.UserID = validUID
+
+	ctx.Writer.Header().Set("Content-Type", "text/event-stream")
+	ctx.Writer.Header().Set("Cache-Control", "no-cache")
+	ctx.Writer.Header().Set("Connection", "keep-alive")
+	ctx.Writer.Header().Set("X-Accel-Buffering", "no")
+	ctx.Writer.Flush()
+
+	reqCtx := ctx.Request.Context()
+	resp, err := s.Agent.sendStreamingMessage(reqCtx, req)
+	if err != nil {
+		logAndWriteSSEError(ctx, fmt.Sprintf("agent A2A call failed: %v", err), "user_id", req.UserID, "error", err)
+		return
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode >= 400 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
+		logAndWriteSSEError(ctx, fmt.Sprintf("agent returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body))),
+			"user_id", req.UserID, "status", resp.StatusCode)
+		return
+	}
+
+	var (
+		taskID      string
+		contextID   = req.SessionID
+		finalText   strings.Builder
+		hitlEmitted bool
+	)
+
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(make([]byte, 64*1024), 8*1024*1024)
+	for scanner.Scan() {
+		select {
+		case <-reqCtx.Done():
+			return
+		default:
+		}
+		line := strings.TrimSpace(scanner.Text())
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		raw := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if raw == "" {
+			continue
+		}
+
+		var frame a2aStreamFrame
+		if err := json.Unmarshal([]byte(raw), &frame); err != nil {
+			continue
+		}
+		if frame.Error != nil {
+			logAndWriteSSEError(ctx, fmt.Sprintf("agent error (%d): %s", frame.Error.Code, frame.Error.Message),
+				"user_id", req.UserID, "code", frame.Error.Code)
+			return
+		}
+		if frame.Result == nil {
+			continue
+		}
+
+		if t := frame.Result.Task; t != nil {
+			if t.ID != "" {
+				taskID = t.ID
+			}
+			if t.ContextID != "" {
+				contextID = t.ContextID
+			}
+			writeSSEData(ctx, gin.H{
+				"kind":   "progress",
+				"stage":  "copilot",
+				"status": "running",
+				"label":  "Portfolio Copilot planning and discovering skills",
+			})
+		}
+
+		if au := frame.Result.ArtifactUpdate; au != nil {
+			if au.TaskID != "" {
+				taskID = au.TaskID
+			}
+			if au.ContextID != "" {
+				contextID = au.ContextID
+			}
+			for _, p := range au.Artifact.Parts {
+				if p.Text != "" {
+					if !au.Append {
+						finalText.Reset()
+					}
+					finalText.WriteString(p.Text)
+				}
+			}
+		}
+
+		if su := frame.Result.StatusUpdate; su != nil {
+			if su.TaskID != "" {
+				taskID = su.TaskID
+			}
+			if su.ContextID != "" {
+				contextID = su.ContextID
+			}
+			switch su.Status.State {
+			case "TASK_STATE_WORKING":
+				if su.Status.Message != nil && len(su.Status.Message.Parts) > 0 {
+					txt := strings.TrimSpace(su.Status.Message.Parts[0].Text)
+					if strings.HasPrefix(txt, "Executing tool:") {
+						toolName := strings.TrimSpace(strings.TrimPrefix(txt, "Executing tool:"))
+						writeSSEData(ctx, gin.H{
+							"kind":   "progress",
+							"stage":  "tool:" + toolName,
+							"status": "running",
+							"label":  "Running " + toolName,
+						})
+					}
+				}
+			case "TASK_STATE_AUTH_REQUIRED":
+				msg := "Additional authorization is required to access a bound data source."
+				if ar, ok := su.Metadata["auth_required"].(map[string]any); ok {
+					if urlStr, ok := ar["consent_url"].(string); ok && urlStr != "" {
+						msg = fmt.Sprintf("Authorization required. Please complete consent at: %s", urlStr)
+					}
+				}
+				writeSSEData(ctx, gin.H{
+					"session_id": contextID,
+					"content":    gin.H{"parts": []gin.H{{"text": msg}}},
+				})
+			case "TASK_STATE_FAILED", "TASK_STATE_CANCELED", "TASK_STATE_REJECTED":
+				errMsg := "agent turn ended with state " + su.Status.State
+				if su.Status.Message != nil && len(su.Status.Message.Parts) > 0 && su.Status.Message.Parts[0].Text != "" {
+					errMsg = su.Status.Message.Parts[0].Text
+				}
+				logAndWriteSSEError(ctx, errMsg, "user_id", req.UserID, "task_id", taskID, "state", su.Status.State)
+				return
+			case "TASK_STATE_COMPLETED":
+				if finalText.Len() == 0 && su.Status.Message != nil {
+					for _, p := range su.Status.Message.Parts {
+						finalText.WriteString(p.Text)
+					}
+				}
+				writeSSEData(ctx, gin.H{
+					"kind":   "progress",
+					"stage":  "copilot",
+					"status": "done",
+					"label":  "Portfolio Copilot completed",
+				})
+			}
+		}
+	}
+
+	if err := scanner.Err(); err != nil && !errors.Is(err, context.Canceled) {
+		slog.WarnContext(reqCtx, "A2A stream scan error", "error", err)
+	}
+
+	fullText := strings.TrimSpace(finalText.String())
+	if action, cleanText, ok := extractHITLProposal(fullText); ok {
+		if persistErr := s.stagePendingProposal(reqCtx, req.UserID, contextID, taskID, action); persistErr != nil {
+			logAndWriteSSEError(ctx, fmt.Sprintf("failed to stage proposed action for approval: %v", persistErr),
+				"user_id", req.UserID, "action_id", action.ActionID, "error", persistErr)
+			return
+		}
+		if cleanText != "" {
+			writeSSEData(ctx, gin.H{
+				"session_id": contextID,
+				"content":    gin.H{"parts": []gin.H{{"text": cleanText}}},
+			})
+		}
+		writeSSEData(ctx, gin.H{
+			"kind":          "hitl_approval_request",
+			"id":            action.ActionID,
+			"invocation_id": taskID,
+			"session_id":    contextID,
+			"action":        action,
+		})
+		hitlEmitted = true
+	}
+
+	if !hitlEmitted && fullText != "" {
+		writeSSEData(ctx, gin.H{
+			"session_id": contextID,
+			"content":    gin.H{"parts": []gin.H{{"text": fullText}}},
+		})
+	}
+}
+
+func (s *Server) stagePendingProposal(ctx context.Context, userID, sessionID, taskID string, action *contracts.ProposedAction) error {
+	if action.ActionID == "" {
+		action.ActionID = uuid.NewString()
+	}
+	if action.SessionID == "" {
+		action.SessionID = sessionID
+		if action.SessionID == "" {
+			action.SessionID = "a2a-session"
+		}
+	}
+	if action.Type == "" {
+		action.Type = contracts.ActionTypeTrade
+	}
+	if action.CreatedAt.IsZero() {
+		action.CreatedAt = time.Now().UTC()
+	}
+	if action.ProposedBySkillVersion.SkillName == "" {
+		action.ProposedBySkillVersion = contracts.SkillVersionRef{SkillName: "action-drafting", SkillVersion: "0.1.0"}
+	}
+	action.Status = contracts.ActionStatusPendingApproval
+	if !action.Validate() {
+		return fmt.Errorf("proposed action %q failed contract validation", action.ActionID)
+	}
+	if s.Store == nil {
+		return fmt.Errorf("Firestore store is not configured")
+	}
+	if err := s.Store.SetProposedAction(ctx, action); err != nil {
+		return fmt.Errorf("persist proposed action: %w", err)
+	}
+
+	traceID := trace.SpanContextFromContext(ctx).TraceID().String()
+	now := time.Now().UTC()
+	skillName := action.ProposedBySkillVersion.SkillName
+	skillVer := action.ProposedBySkillVersion.SkillVersion
+	actionID := action.ActionID
+	detail := fmt.Sprintf("Proposed %s %g %s (a2a_task_id=%s geap_session_id=%s trace_id=%s)",
+		action.Side, action.Quantity, action.Ticker, taskID, sessionID, traceID)
+
+	for _, ev := range []contracts.AuditEventType{contracts.AuditEventActionProposed, contracts.AuditEventApprovalRequested} {
+		entry := &contracts.AuditLogEntry{
+			LogID:             uuid.NewString(),
+			EventType:         ev,
+			Timestamp:         now,
+			Actor:             contracts.ActorRef{Type: contracts.ActorTypeAgent, UserID: &userID, SkillName: &skillName, SkillVersion: &skillVer},
+			RelatedActionID:   &actionID,
+			RelatedIPSVersion: &action.IPSVersionReferenced,
+			Detail:            &detail,
+		}
+		if err := s.Store.AppendAuditLog(ctx, entry); err != nil {
+			return fmt.Errorf("append %s audit entry: %w", ev, err)
+		}
+	}
+	return nil
+}

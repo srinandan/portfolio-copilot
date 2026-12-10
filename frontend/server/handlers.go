@@ -17,6 +17,7 @@ import (
 
 	cloudbigquery "cloud.google.com/go/bigquery"
 	"github.com/gin-gonic/gin"
+	"portfolio-copilot/pkg/alpaca"
 	"portfolio-copilot/pkg/bigquery"
 	"portfolio-copilot/pkg/contracts"
 	"portfolio-copilot/pkg/documentai"
@@ -41,6 +42,8 @@ type Server struct {
 	DocAIParser  documentai.Parser
 	Fundamentals market.FundamentalsProvider
 	Quotes       market.QuoteProvider
+	Alpaca       alpaca.Executor
+	Agent        *A2AClient
 }
 
 // NewServer initializes a Server, attempting to connect to Firestore, BigQuery, and Document AI if configured.
@@ -116,6 +119,14 @@ func NewServer() *Server {
 		slog.Info("No SEC_EDGAR_USER_AGENT configured; using MockFundamentalsProvider for dev/test")
 	}
 	quoteProvider := market.NewAlpacaQuoteClient(market.AlpacaQuoteConfig{AllowMockFallback: true})
+	alpacaExec, err := alpaca.NewPaperExecutor(alpaca.Config{})
+	if err != nil {
+		slog.Warn("Failed to initialize Alpaca paper executor", "error", err)
+	}
+	agentClient := NewA2AClientFromEnv()
+	if agentClient != nil {
+		slog.Info("Configured A2A v1.0 agent client", "agent_url", agentClient.baseURL, "auth_mode", agentClient.authMode)
+	}
 
 	return &Server{
 		Store:        storeClient,
@@ -123,6 +134,8 @@ func NewServer() *Server {
 		DocAIParser:  docAIParser,
 		Fundamentals: fundamentalsProvider,
 		Quotes:       quoteProvider,
+		Alpaca:       alpacaExec,
+		Agent:        agentClient,
 	}
 }
 

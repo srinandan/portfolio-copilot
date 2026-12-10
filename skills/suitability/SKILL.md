@@ -74,6 +74,12 @@ Transient (not persisted). Key fields: `direction`, `conviction`, `rationale`,
 - **`unknown` valuation verdict** → returns `hold` at low conviction and says so;
   it never manufactures a lean from missing data.
 
+## Tools / permissions required
+
+- **Agent Harness MCP execution (`portfolio_copilot_mcp`):**
+  - Call `assess_suitability` with `ticker` and `user_id` to obtain both the standalone `EquityAssessment` and the deterministic, policy-adjusted `EquityRecommendation` (`pkg/finance/suitability.go`).
+  - Present the advisory direction (`buy`/`add`/`hold`/`trim`/`avoid`), conviction, suitability factors, risks, and disclaimers clearly. Never draft or execute a trade from this skill.
+
 ## Registry metadata
 
 - Registered as: `projects/{project}/locations/{location}/skills/private-suitability`

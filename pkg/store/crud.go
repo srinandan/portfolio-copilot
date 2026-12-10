@@ -265,3 +265,17 @@ func (c *Client) DeleteW2Document(ctx context.Context, userID string, docID stri
 	return nil
 }
 
+// SetProposedAction persists or updates a ProposedAction in Firestore keyed by action_id.
+func (c *Client) SetProposedAction(ctx context.Context, action *contracts.ProposedAction) error {
+	if action == nil {
+		return fmt.Errorf("proposed action is nil")
+	}
+	if !action.Validate() {
+		return fmt.Errorf("invalid proposed action %q", action.ActionID)
+	}
+	_, err := c.fs.Collection(collectionProposedActions).Doc(action.ActionID).Set(ctx, action)
+	if err != nil {
+		return fmt.Errorf("failed to set proposed action in firestore: %w", err)
+	}
+	return nil
+}
