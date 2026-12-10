@@ -38,6 +38,8 @@ type mockStore struct {
 	spendingReports map[string]*contracts.SpendingReport
 	driftReports    map[string]*contracts.DriftReport
 	w2Docs          map[string]contracts.W2Document
+	proposedActions map[string]*contracts.ProposedAction
+	auditLogs       []*contracts.AuditLogEntry
 	failAll         bool
 }
 
@@ -51,6 +53,7 @@ func newMockStore() *mockStore {
 		spendingReports: make(map[string]*contracts.SpendingReport),
 		driftReports:    make(map[string]*contracts.DriftReport),
 		w2Docs:          make(map[string]contracts.W2Document),
+		proposedActions: make(map[string]*contracts.ProposedAction),
 	}
 }
 
@@ -177,6 +180,40 @@ func (m *mockStore) AppendAuditLog(ctx context.Context, entry *contracts.AuditLo
 	if m.failAll {
 		return errors.New("mock upstream error")
 	}
+	m.auditLogs = append(m.auditLogs, entry)
+	return nil
+}
+
+func (m *mockStore) SetProposedAction(ctx context.Context, action *contracts.ProposedAction) error {
+	if m.failAll {
+		return errors.New("mock upstream error")
+	}
+	cp := *action
+	m.proposedActions[action.ActionID] = &cp
+	return nil
+}
+
+func (m *mockStore) GetProposedAction(ctx context.Context, actionID string) (*contracts.ProposedAction, error) {
+	if m.failAll {
+		return nil, errors.New("mock upstream error")
+	}
+	a, ok := m.proposedActions[actionID]
+	if !ok {
+		return nil, errMockNotFound
+	}
+	cp := *a
+	return &cp, nil
+}
+
+func (m *mockStore) UpdateProposedActionStatus(ctx context.Context, actionID string, newStatus contracts.ActionStatus) error {
+	if m.failAll {
+		return errors.New("mock upstream error")
+	}
+	a, ok := m.proposedActions[actionID]
+	if !ok {
+		return errMockNotFound
+	}
+	a.Status = newStatus
 	return nil
 }
 

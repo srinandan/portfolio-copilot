@@ -1,0 +1,132 @@
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: ${SERVICE_NAME}
+  labels:
+    app: portfolio-copilot
+    component: copilot-agent
+  annotations:
+    run.googleapis.com/launch-stage: BETA
+    apphub.cloud.google.com/functional-type: agent
+    run.googleapis.com/maxScale: "1"
+    run.googleapis.com/iap-enabled: "${IAP_ENABLED}"
+spec:
+  template:
+    metadata:
+      annotations:
+        run.googleapis.com/execution-environment: gen2
+        run.googleapis.com/identity-type: agent-identity
+        run.googleapis.com/identity-certificate-enabled: "true"
+        run.googleapis.com/cpu-throttling: "false"
+        autoscaling.knative.dev/minScale: "${MIN_SCALE}"
+        autoscaling.knative.dev/maxScale: "1"
+    spec:
+      containerConcurrency: 8
+      timeoutSeconds: 300
+      containers:
+        - name: brain
+          image: ${BRAIN_IMAGE}
+          sandboxLauncher: true
+          ports:
+            - containerPort: 8080
+          resources:
+            limits:
+              cpu: "2"
+              memory: 2Gi
+          env:
+            - name: LOG_LEVEL
+              value: "info"
+            - name: HARNESS_BIN
+              value: "agy"
+            - name: HARNESS_ARGS
+              value: "acp --disable-telemetry --sandbox"
+            - name: HARNESS_MODEL
+              value: "${HARNESS_MODEL}"
+            - name: HARNESS_AGENT_FILE
+              value: "/app/agents/copilot.md"
+            - name: HARNESS_MAX_ACTIVE_SESSIONS
+              value: "2"
+            - name: HARNESS_SESSION_MAX_AGE
+              value: "45m"
+            - name: TURN_TIMEOUT
+              value: "180s"
+            - name: MAX_TOOL_CALLS_PER_TURN
+              value: "25"
+            - name: MAX_TOKENS_PER_TURN
+              value: "200000"
+            - name: AGY_ADC_AUTH
+              value: "true"
+            - name: OTEL_MODE
+              value: "otlp"
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: "https://telemetry.googleapis.com"
+            - name: OTEL_SERVICE_NAME
+              value: "${SERVICE_NAME}"
+            - name: HANDS_MODE
+              value: "cloudrun"
+            - name: SANDBOX_TEMPLATE
+              value: "hands-python"
+            - name: SANDBOX_ALLOW_EGRESS
+              value: "${SANDBOX_ALLOW_EGRESS}"
+            - name: SANDBOX_WORKSPACE_ROOT
+              value: "/workspaces"
+            - name: STATIC_SKILLS_DIR
+              value: "/app/skills"
+            - name: PUBLIC_BASE_URL
+              value: "${PUBLIC_BASE_URL}"
+            - name: IAP_VERIFY_JWT_AUDIENCE
+              value: "${IAP_VERIFY_JWT_AUDIENCE}"
+            - name: OBO_PROVIDER
+              value: "${OBO_PROVIDER}"
+            - name: OBO_AUTH_MANAGER_LOCATION
+              value: "${REGION}"
+            - name: OBO_TRUSTED_ASSERTION_SUBJECTS
+              value: "${OBO_TRUSTED_ASSERTION_SUBJECTS}"
+            - name: OBO_USER_ASSERTION_JWT_AUDIENCE
+              value: "${OBO_USER_ASSERTION_JWT_AUDIENCE}"
+            - name: AGENT_REGISTRY_ENABLED
+              value: "true"
+            - name: AGENT_REGISTRY_LOCATION
+              value: "${AGENT_REGISTRY_LOCATION}"
+            - name: AGENT_REGISTRY_BINDINGS_LOCATION
+              value: "${REGION}"
+            - name: AGENT_REGISTRY_MCP_URL
+              value: "https://agentregistry.googleapis.com/mcp"
+            - name: STATE_STORE_MODE
+              value: "geap"
+            - name: GOOGLE_CLOUD_PROJECT
+              value: "${PROJECT_ID}"
+            - name: GOOGLE_CLOUD_LOCATION
+              value: "global"
+            - name: GEAP_LOCATION
+              value: "${REGION}"
+            - name: GEAP_AGENT_ENGINE_ID
+              value: "${GEAP_AGENT_ENGINE_ID}"
+            - name: MODEL_ARMOR_ENABLED
+              value: "${MODEL_ARMOR_ENABLED}"
+            - name: MODEL_ARMOR_LOCATION
+              value: "${REGION}"
+            - name: MODEL_ARMOR_TEMPLATE_ID
+              value: "${MODEL_ARMOR_TEMPLATE_ID}"
+            - name: MODEL_ARMOR_FAIL_CLOSED
+              value: "true"
+            - name: MODEL_ARMOR_SCREEN_TOOL_OUTPUT
+              value: "true"
+            - name: ASYNC_MEMORY_GENERATION
+              value: "true"
+          volumeMounts:
+            - name: workspaces
+              mountPath: /workspaces
+      volumes:
+        - name: workspaces
+          emptyDir:
+            medium: Memory
+            sizeLimit: 512Mi
+      sandboxes:
+        templates:
+          - name: hands-python
+            image: ${HANDS_IMAGE}
+            volumeMounts:
+              - name: workspaces
+                mountPath: /workspace
+                subPath: $(SESSION_DIR)

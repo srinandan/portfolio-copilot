@@ -1,0 +1,352 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/gin-gonic/gin"
+	"portfolio-copilot/pkg/contracts"
+)
+
+func parseSSEEvents(t *testing.T, body string) []map[string]any {
+	t.Helper()
+	var events []map[string]any
+	scanner := bufio.NewScanner(strings.NewReader(body))
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		raw := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if raw == "" {
+			continue
+		}
+		var m map[string]any
+		if err := json.Unmarshal([]byte(raw), &m); err != nil {
+			t.Fatalf("failed to parse SSE JSON %q: %v", raw, err)
+		}
+		events = append(events, m)
+	}
+	return events
+}
+
+func newTestA2ARouter(srv *Server) *gin.Engine {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.POST("/api/plan", func(c *gin.Context) {
+		var req PlanRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		srv.HandlePlanA2A(c, req)
+	})
+	return r
+}
+
+func TestNewA2AClientFromEnv(t *testing.T) {
+	t.Setenv("AGENT_URL", "")
+	if got := NewA2AClientFromEnv(); got != nil {
+		t.Fatalf("expected nil client when AGENT_URL unset, got %+v", got)
+	}
+
+	t.Setenv("AGENT_URL", "https://copilot.run.app/")
+	t.Setenv("AGENT_IAP_AUDIENCE", "12345.apps.googleusercontent.com")
+	t.Setenv("AGENT_AUTH_MODE", "")
+	got := NewA2AClientFromEnv()
+	if got == nil {
+		t.Fatal("expected non-nil A2AClient")
+	}
+	if got.baseURL != "https://copilot.run.app" {
+		t.Errorf("baseURL = %q, want trimmed URL", got.baseURL)
+	}
+	if got.authMode != "iap" {
+		t.Errorf("authMode = %q, want iap default", got.authMode)
+	}
+	if got.targetAudience() != "12345.apps.googleusercontent.com" {
+		t.Errorf("targetAudience() = %q", got.targetAudience())
+	}
+
+	t.Setenv("AGENT_IAP_AUDIENCE", "")
+	gotNoIAP := NewA2AClientFromEnv()
+	if gotNoIAP.targetAudience() != "https://copilot.run.app" {
+		t.Errorf("targetAudience() fallback = %q", gotNoIAP.targetAudience())
+	}
+}
+
+func TestHandlePlanA2A_Validation(t *testing.T) {
+	srv := &Server{Store: newMockStore(), Agent: &A2AClient{baseURL: "http://example.invalid", authMode: "none"}}
+	r := newTestA2ARouter(srv)
+
+	tests := []struct {
+		name string
+		body string
+	}{
+		{"missing user_id", `{"message":"check drift"}`},
+		{"invalid user_id", `{"user_id":"../etc/passwd","message":"check drift"}`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/api/plan", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			r.ServeHTTP(w, req)
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400; body=%s", w.Code, w.Body.String())
+			}
+		})
+	}
+}
+
+func TestHandlePlanA2A_StreamingNarrativeAndToolProgress(t *testing.T) {
+	var gotAuthHeader, gotA2AVersion string
+	var gotRPCMethod string
+	fakeAgent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/a2a" {
+			t.Errorf("unexpected path %q", r.URL.Path)
+		}
+		gotAuthHeader = r.Header.Get("Authorization")
+		gotA2AVersion = r.Header.Get("A2A-Version")
+
+		var rpc map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&rpc); err != nil {
+			t.Errorf("decode RPC body: %v", err)
+		}
+		gotRPCMethod, _ = rpc["method"].(string)
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+		frames := []string{
+			`{"jsonrpc":"2.0","id":"1","result":{"task":{"id":"task-1","contextId":"sess-42","status":{"state":"TASK_STATE_SUBMITTED"}}}}`,
+			`{"jsonrpc":"2.0","id":"1","result":{"statusUpdate":{"taskId":"task-1","contextId":"sess-42","status":{"state":"TASK_STATE_WORKING","message":{"parts":[{"text":"Executing tool: calculate_portfolio_drift"}]}}}}}`,
+			`{"jsonrpc":"2.0","id":"1","result":{"artifactUpdate":{"taskId":"task-1","contextId":"sess-42","artifact":{"name":"response","parts":[{"text":"Equities are 67.5% "}]},"append":true}}}`,
+			`{"jsonrpc":"2.0","id":"1","result":{"artifactUpdate":{"taskId":"task-1","contextId":"sess-42","artifact":{"name":"response","parts":[{"text":"vs 60% target."}]},"append":true,"lastChunk":true}}}`,
+			`{"jsonrpc":"2.0","id":"1","result":{"statusUpdate":{"taskId":"task-1","contextId":"sess-42","status":{"state":"TASK_STATE_COMPLETED"}}}}`,
+		}
+		for _, f := range frames {
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", f)
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+	}))
+	defer fakeAgent.Close()
+
+	srv := &Server{
+		Store: newMockStore(),
+		Agent: &A2AClient{
+			baseURL:     fakeAgent.URL,
+			iapAudience: "aud-123",
+			authMode:    "iap",
+			httpClient:  fakeAgent.Client(),
+			tokenFn: func(ctx context.Context, audience string) (string, error) {
+				if audience != "aud-123" {
+					t.Errorf("audience = %q, want aud-123", audience)
+				}
+				return "fake-id-token", nil
+			},
+		},
+	}
+
+	r := newTestA2ARouter(srv)
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/plan", bytes.NewBufferString(`{"user_id":"demo_user","session_id":"sess-42","message":"How is my drift?"}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", w.Code)
+	}
+	if gotAuthHeader != "Bearer fake-id-token" {
+		t.Errorf("Authorization = %q, want Bearer fake-id-token", gotAuthHeader)
+	}
+	if gotA2AVersion != "1.0" {
+		t.Errorf("A2A-Version = %q, want 1.0", gotA2AVersion)
+	}
+	if gotRPCMethod != "SendStreamingMessage" {
+		t.Errorf("RPC method = %q, want SendStreamingMessage", gotRPCMethod)
+	}
+
+	events := parseSSEEvents(t, w.Body.String())
+	if len(events) != 4 {
+		t.Fatalf("expected 4 SSE events (start, tool, done, content), got %d: %v", len(events), events)
+	}
+	if events[0]["kind"] != "progress" || events[0]["status"] != "running" {
+		t.Errorf("event[0] = %v, want running progress", events[0])
+	}
+	if events[1]["stage"] != "tool:calculate_portfolio_drift" {
+		t.Errorf("event[1] stage = %v, want tool:calculate_portfolio_drift", events[1]["stage"])
+	}
+	if events[2]["status"] != "done" {
+		t.Errorf("event[2] status = %v, want done", events[2]["status"])
+	}
+	content := events[3]["content"].(map[string]any)
+	parts := content["parts"].([]any)
+	gotText := parts[0].(map[string]any)["text"].(string)
+	if gotText != "Equities are 67.5% vs 60% target." {
+		t.Errorf("final text = %q", gotText)
+	}
+}
+
+func TestHandlePlanA2A_ExtractsAndStagesHITLProposal(t *testing.T) {
+	proposalText := "Here is my rebalance recommendation:\n\n```hitl_proposal\n" +
+		`{"action_id":"act_rebal_1","type":"trade","ticker":"BND","side":"buy","quantity":50,"order_type":"market","estimated_price_usd":72.0,"estimated_value_usd":3600.0,"rationale":"Bring Bonds back into 25-35% band","ips_version_referenced":{"ips_id":"ips_demo_001","version":1}}` +
+		"\n```"
+
+	fakeAgent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		payload, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      "1",
+			"result": map[string]any{
+				"statusUpdate": map[string]any{
+					"taskId":    "task-hitl",
+					"contextId": "sess-hitl",
+					"status": map[string]any{
+						"state":   "TASK_STATE_COMPLETED",
+						"message": map[string]any{"parts": []map[string]any{{"text": proposalText}}},
+					},
+				},
+			},
+		})
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", payload)
+	}))
+	defer fakeAgent.Close()
+
+	ms := newMockStore()
+	srv := &Server{
+		Store: ms,
+		Agent: &A2AClient{baseURL: fakeAgent.URL, authMode: "none", httpClient: fakeAgent.Client()},
+	}
+	r := newTestA2ARouter(srv)
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/plan", bytes.NewBufferString(`{"user_id":"demo_user","message":"Draft a rebalance trade"}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+
+	events := parseSSEEvents(t, w.Body.String())
+	var sawNarrative, sawHITL bool
+	for _, ev := range events {
+		if ev["kind"] == "hitl_approval_request" {
+			sawHITL = true
+			if ev["id"] != "act_rebal_1" || ev["invocation_id"] != "task-hitl" || ev["session_id"] != "sess-hitl" {
+				t.Errorf("unexpected HITL envelope: %v", ev)
+			}
+		}
+		if c, ok := ev["content"].(map[string]any); ok {
+			parts := c["parts"].([]any)
+			txt := parts[0].(map[string]any)["text"].(string)
+			if strings.Contains(txt, "```hitl_proposal") {
+				t.Errorf("narrative leaked raw hitl_proposal fence: %q", txt)
+			}
+			if strings.Contains(txt, "rebalance recommendation") {
+				sawNarrative = true
+			}
+		}
+	}
+	if !sawNarrative || !sawHITL {
+		t.Fatalf("expected both clean narrative and hitl_approval_request, got events: %v", events)
+	}
+
+	staged, ok := ms.proposedActions["act_rebal_1"]
+	if !ok {
+		t.Fatal("proposed action was not persisted to store")
+	}
+	if staged.Status != contracts.ActionStatusPendingApproval {
+		t.Errorf("staged status = %q, want pending_approval", staged.Status)
+	}
+	if len(ms.auditLogs) != 2 {
+		t.Fatalf("expected 2 audit logs (ACTION_PROPOSED + APPROVAL_REQUESTED), got %d", len(ms.auditLogs))
+	}
+	if ms.auditLogs[0].EventType != contracts.AuditEventActionProposed || ms.auditLogs[1].EventType != contracts.AuditEventApprovalRequested {
+		t.Errorf("unexpected audit event types: %s, %s", ms.auditLogs[0].EventType, ms.auditLogs[1].EventType)
+	}
+	if ms.auditLogs[0].Detail == nil || !strings.Contains(*ms.auditLogs[0].Detail, "a2a_task_id=task-hitl") {
+		t.Errorf("audit detail missing a2a_task_id correlation: %v", ms.auditLogs[0].Detail)
+	}
+}
+
+func TestHandlePlanA2A_AuthRequiredAndErrors(t *testing.T) {
+	tests := []struct {
+		name        string
+		handler     http.HandlerFunc
+		tokenErr    error
+		wantContain string
+	}{
+		{
+			name: "auth required consent URL",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = fmt.Fprint(w, `data: {"jsonrpc":"2.0","id":"1","result":{"statusUpdate":{"taskId":"t1","contextId":"s1","status":{"state":"TASK_STATE_AUTH_REQUIRED"},"metadata":{"auth_required":{"consent_url":"https://accounts.google.com/o/oauth2/consent"}}}}}`+"\n\n")
+			},
+			wantContain: "https://accounts.google.com/o/oauth2/consent",
+		},
+		{
+			name: "task failed state",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = fmt.Fprint(w, `data: {"jsonrpc":"2.0","id":"1","result":{"statusUpdate":{"taskId":"t1","contextId":"s1","status":{"state":"TASK_STATE_FAILED","message":{"parts":[{"text":"model timeout"}]}}}}}`+"\n\n")
+			},
+			wantContain: "model timeout",
+		},
+		{
+			name: "jsonrpc error frame",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = fmt.Fprint(w, `data: {"jsonrpc":"2.0","id":"1","error":{"code":-32000,"message":"internal error"}}`+"\n\n")
+			},
+			wantContain: "internal error",
+		},
+		{
+			name: "HTTP 502 from agent",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				http.Error(w, "upstream unavailable", http.StatusBadGateway)
+			},
+			wantContain: "agent returned 502",
+		},
+		{
+			name:        "token mint failure",
+			handler:     func(w http.ResponseWriter, r *http.Request) {},
+			tokenErr:    errors.New("metadata server unreachable"),
+			wantContain: "metadata server unreachable",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ts := httptest.NewServer(tc.handler)
+			defer ts.Close()
+
+			authMode := "none"
+			var tokenFn func(context.Context, string) (string, error)
+			if tc.tokenErr != nil {
+				authMode = "iap"
+				tokenFn = func(ctx context.Context, audience string) (string, error) {
+					return "", tc.tokenErr
+				}
+			}
+
+			srv := &Server{
+				Store: newMockStore(),
+				Agent: &A2AClient{baseURL: ts.URL, authMode: authMode, httpClient: ts.Client(), tokenFn: tokenFn},
+			}
+			r := newTestA2ARouter(srv)
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/api/plan", bytes.NewBufferString(`{"user_id":"demo_user","message":"hello"}`))
+			req.Header.Set("Content-Type", "application/json")
+			r.ServeHTTP(w, req)
+
+			if !strings.Contains(w.Body.String(), tc.wantContain) {
+				t.Fatalf("response %q did not contain %q", w.Body.String(), tc.wantContain)
+			}
+		})
+	}
+}

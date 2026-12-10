@@ -112,22 +112,11 @@ output — never invent a trade to have something to show.
 
 ## Tools / permissions required
 
-- Managed Agent sandbox: reasons over the orchestrator's pre-computed
-  trade candidate + IPS + holdings + research briefs. Produces a
-  `ProposedAction` typed output with `rationale`.
-- Orchestrator (outside sandbox):
-  - pre-fetches IPS + holdings from Firestore
-  - pre-computes the trade math and constraint checks via
-    `primitives/action_drafting.py::calculate_draft_action` (excluded
-    ticker/sector, concentration limit, IPS-target-band trim math)
-  - persists the returned `ProposedAction` to Firestore and emits the
-    `ACTION_PROPOSED` audit entry
-- Alpaca: **not called at drafting time.** Quote lookups are mocked in
-  `primitives/action_drafting.py::get_mock_alpaca_quote`. Only the
-  orchestrator's own code calls the real Alpaca endpoint, and only after
-  Reviewer pass + human approval (see ADR-0005).
-- **No** Alpaca order-placement credential, ever. The Managed Agent
-  sandbox holds no broker credentials, per ADR-0005.
+- **Agent Harness MCP execution (`portfolio_copilot_mcp`):**
+  - Call `draft_rebalance_action` (with `user_id`, optional `session_id`, and optional direct `ticker`/`side`/`quantity`) to obtain the authoritative, constraint-checked `ProposedAction` (`status: "drafted"`).
+  - If `action_warranted` is `true`, emit the exact returned `proposed_action` JSON inside a single fenced `hitl_proposal` code block in your response so the trusted Go BFF (`frontend/server`) can persist it as `pending_approval` and present the HITL ApprovalCard.
+  - Never alter numeric fields, IDs, or `ips_version_referenced` returned by `draft_rebalance_action`.
+- **No** Alpaca order-placement credential, ever. Only the trusted Go control plane (`frontend/server`) executes approved paper orders after human approval.
 
 ## Registry metadata
 

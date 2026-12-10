@@ -79,13 +79,11 @@ reflect that uncertainty in its own `rationale`, not paper over it.
 
 ## Tools / permissions required
 
-- `google_search` (ADK/`ManagedAgent` built-in, server-side) — no custom
-  MCP server. `ManagedAgent` doesn't support MCP tools at all; see
-  [ADR-0009](../../docs/adr/0009-managed-agent-native-class.md) for why
-  this is sufficient for what this skill actually needs, not just a
-  limitation worked around.
-- **No** Firestore, **no** BigQuery, **no** trade-execution tools of any
-  kind. This is the strictest tool surface of any skill in this project.
+- **Agent Harness MCP execution:**
+  - Use any bound read-only external search or market-news MCP tool (and public SEC fundamentals via `analyze_equity` on `portfolio_copilot_mcp` when helpful).
+  - Never pass private user holdings, balances, or personal identifiers into external search queries.
+  - If no external search MCP server is currently bound or results are inconclusive, return `confidence: low` with an explicit gap statement rather than fabricating market news.
+- **No** Firestore writes, **no** BigQuery access, and **no** trade-execution tools of any kind.
 
 ### Search budget
 

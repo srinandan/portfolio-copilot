@@ -84,6 +84,13 @@ Transient (not persisted), like the Drift Report and Research Brief. Key fields:
   quality/multiples are still returned where computable. Guessing is never
   substituted for missing data.
 
+## Tools / permissions required
+
+- **Agent Harness MCP execution (`portfolio_copilot_mcp`):**
+  - Call `analyze_equity` with `ticker` to run the deterministic Go DCF, quality ratios, and trading multiples (`pkg/finance/equity.go` + `pkg/market`).
+  - Narrate the returned `EquityAssessment` factually without altering numbers, and always include the advisory disclaimers.
+- **No** Firestore user-data reads/writes and **no** trade-execution tools.
+
 ## Registry metadata
 
 - Registered as: `projects/{project}/locations/{location}/skills/private-equity-research`

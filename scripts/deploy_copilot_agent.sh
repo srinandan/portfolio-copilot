@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Builds the thin portfolio-copilot-agent image (FROM agent-harness-brain-base)
+# and deploys it to Cloud Run using deploy/service-copilot.yaml.tmpl.
+#
+# Usage: ./scripts/deploy_copilot_agent.sh [PROJECT_ID] [REGION]
+set -euo pipefail
+
+PROJECT_ID="${1:-${GOOGLE_CLOUD_PROJECT:-$(gcloud config get-value project 2>/dev/null)}}"
+REGION="${2:-${GOOGLE_CLOUD_LOCATION:-us-central1}}"
+SERVICE_NAME="${COPILOT_SERVICE_NAME:-portfolio-copilot-agent}"
+AR_REPO="${AR_REPO:-portfolio-copilot}"
+HARNESS_AR_REPO="${HARNESS_AR_REPO:-agent-harness}"
+HARNESS_TAG="${HARNESS_TAG:-v0.8.1}"
+COMMIT_SHA="${_COMMIT_SHA:-$(git rev-parse --short HEAD 2>/dev/null || echo local)}"
+
+HARNESS_MODEL="${HARNESS_MODEL:-gemini-4-hydrogen-medium}"
+AGENT_REGISTRY_LOCATION="${AGENT_REGISTRY_LOCATION:-global}"
+IAP_ENABLED="${IAP_ENABLED:-true}"
+OBO_PROVIDER="${OBO_PROVIDER:-auth_manager}"
+SANDBOX_ALLOW_EGRESS="${SANDBOX_ALLOW_EGRESS:-false}"
+MIN_SCALE="${MIN_SCALE:-0}"
+MODEL_ARMOR_ENABLED="${MODEL_ARMOR_ENABLED:-true}"
+MODEL_ARMOR_TEMPLATE_ID="${MODEL_ARMOR_TEMPLATE_ID:-agent-harness-guardrail}"
+GEAP_AGENT_ENGINE_ID="${GEAP_AGENT_ENGINE_ID:-}"
+PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-}"
+OBO_TRUSTED_ASSERTION_SUBJECTS="${OBO_TRUSTED_ASSERTION_SUBJECTS:-}"
+OBO_USER_ASSERTION_JWT_AUDIENCE="${OBO_USER_ASSERTION_JWT_AUDIENCE:-}"
+
+if [[ -z "${PROJECT_ID}" ]]; then
+  echo "Usage: $0 <PROJECT_ID> [REGION]" >&2
+  exit 1
+fi
+
+BRAIN_BASE_IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/${HARNESS_AR_REPO}/agent-harness-brain-base:${HARNESS_TAG}"
+HANDS_IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/${HARNESS_AR_REPO}/agent-harness-hands:${HARNESS_TAG}"
+BRAIN_IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/${AR_REPO}/${SERVICE_NAME}:${COMMIT_SHA}"
+
+echo "==> Building ${BRAIN_IMAGE} from ${BRAIN_BASE_IMAGE}"
+gcloud builds submit \
+  --project="${PROJECT_ID}" \
+  --region="${REGION}" \
+  --config=deploy/cloudbuild.copilot.yaml \
+  --substitutions="_COMMIT_SHA=${COMMIT_SHA},_REGION=${REGION},_SERVICE=${SERVICE_NAME},_AR_REPO=${AR_REPO},_BRAIN_BASE_IMAGE=${BRAIN_BASE_IMAGE}" \
+  .
+
+PROJECT_NUMBER="$(gcloud projects describe "${PROJECT_ID}" --format='value(projectNumber)')"
+IAP_VERIFY_JWT_AUDIENCE=""
+if [[ "${IAP_ENABLED}" == "true" ]]; then
+  IAP_VERIFY_JWT_AUDIENCE="/projects/${PROJECT_NUMBER}/locations/${REGION}/services/${SERVICE_NAME}"
+fi
+
+if [[ -z "${GEAP_AGENT_ENGINE_ID}" ]]; then
+  echo "==> Discovering passive GEAP ReasoningEngine in ${PROJECT_ID}/${REGION}"
+  TOKEN="$(gcloud auth print-access-token)"
+  GEAP_AGENT_ENGINE_ID="$(curl -fsS -H "Authorization: Bearer ${TOKEN}" \
+    "https://${REGION}-aiplatform.googleapis.com/v1beta1/projects/${PROJECT_ID}/locations/${REGION}/reasoningEngines" \
+    | jq -r '.reasoningEngines[]? | select(.displayName == "portfolio-copilot-state" or .displayName == "agent-harness-state") | .name' \
+    | head -n1 | awk -F'/' '{print $NF}' || true)"
+  if [[ -z "${GEAP_AGENT_ENGINE_ID}" ]]; then
+    echo "ERROR: GEAP_AGENT_ENGINE_ID is unset and no passive GEAP state engine was found." >&2
+    exit 1
+  fi
+  echo "    Using GEAP_AGENT_ENGINE_ID=${GEAP_AGENT_ENGINE_ID}"
+fi
+
+RENDERED="$(mktemp)"
+trap 'rm -f "${RENDERED}"' EXIT
+
+export PROJECT_ID REGION SERVICE_NAME BRAIN_IMAGE HANDS_IMAGE HARNESS_MODEL \
+  IAP_ENABLED IAP_VERIFY_JWT_AUDIENCE OBO_PROVIDER SANDBOX_ALLOW_EGRESS MIN_SCALE \
+  AGENT_REGISTRY_LOCATION GEAP_AGENT_ENGINE_ID MODEL_ARMOR_ENABLED MODEL_ARMOR_TEMPLATE_ID \
+  PUBLIC_BASE_URL OBO_TRUSTED_ASSERTION_SUBJECTS OBO_USER_ASSERTION_JWT_AUDIENCE
+
+ENVSUBST_VARS='${PROJECT_ID} ${REGION} ${SERVICE_NAME} ${BRAIN_IMAGE} ${HANDS_IMAGE} ${HARNESS_MODEL} ${IAP_ENABLED} ${IAP_VERIFY_JWT_AUDIENCE} ${OBO_PROVIDER} ${SANDBOX_ALLOW_EGRESS} ${MIN_SCALE} ${AGENT_REGISTRY_LOCATION} ${GEAP_AGENT_ENGINE_ID} ${MODEL_ARMOR_ENABLED} ${MODEL_ARMOR_TEMPLATE_ID} ${PUBLIC_BASE_URL} ${OBO_TRUSTED_ASSERTION_SUBJECTS} ${OBO_USER_ASSERTION_JWT_AUDIENCE}'
+envsubst "${ENVSUBST_VARS}" < deploy/service-copilot.yaml.tmpl > "${RENDERED}"
+
+echo "==> Deploying ${SERVICE_NAME} to Cloud Run (${PROJECT_ID}/${REGION}, IAP_ENABLED=${IAP_ENABLED})"
+gcloud beta run services replace "${RENDERED}" \
+  --project="${PROJECT_ID}" \
+  --region="${REGION}"
+
+SERVICE_URL="$(gcloud run services describe "${SERVICE_NAME}" \
+  --project="${PROJECT_ID}" \
+  --region="${REGION}" \
+  --format='value(status.url)')"
+echo "==> Deployed ${SERVICE_NAME}: ${SERVICE_URL}"

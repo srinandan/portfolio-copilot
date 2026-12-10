@@ -15,7 +15,7 @@ _COMMIT_SHA ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo local)
 # empty --region.
 export GOOGLE_CLOUD_PROJECT GOOGLE_CLOUD_LOCATION AGENT_REGISTRY_LOCATION DOCUMENT_AI_LOCATION DOCUMENT_AI_PROCESSOR_ID _COMMIT_SHA
 
-.PHONY: help install deploy deploy-orchestrator deploy-frontend deploy-mcp deploy-managed-agent register-skills register-mcp setup-mcp-sa setup-agent-engine setup-model-armor setup-all load-testdata local-orchestrator local-frontend local-server local-ui local-mcp test test-orchestrator test-go test-frontend lint check clean
+.PHONY: help install deploy deploy-orchestrator deploy-frontend deploy-mcp deploy-copilot-agent deploy-managed-agent register-skills register-mcp setup-mcp-sa setup-agent-engine setup-model-armor setup-all load-testdata local-orchestrator local-frontend local-server local-ui local-mcp test test-orchestrator test-go test-frontend lint check clean
 
 help:
 	@echo "Portfolio Copilot Makefile"
@@ -37,6 +37,7 @@ help:
 	@echo "  make deploy-orchestrator      - Deploy orchestrator container to Vertex AI Agent Runtime"
 	@echo "  make deploy-frontend          - Deploy frontend & Go server to Cloud Run"
 	@echo "  make deploy-mcp               - Deploy read-only Go MCP server to Cloud Run"
+	@echo "  make deploy-copilot-agent     - Deploy portfolio-copilot-agent on Cloud Run (agent-harness)"
 	@echo "  make register-mcp             - Register Cloud Run MCP server & tool spec in Agent Registry"
 	@echo "  make setup-mcp-sa             - Create dedicated read-only service account for MCP server"
 	@echo "  make deploy-managed-agent     - Provision worker Managed Agent in Vertex AI"
@@ -74,6 +75,9 @@ setup-mcp-sa:
 
 deploy-mcp:
 	./scripts/deploy_mcp.sh "$(GOOGLE_CLOUD_PROJECT)" "$(GOOGLE_CLOUD_LOCATION)"
+
+deploy-copilot-agent:
+	./scripts/deploy_copilot_agent.sh "$(GOOGLE_CLOUD_PROJECT)" "$(GOOGLE_CLOUD_LOCATION)"
 
 register-mcp:
 	./scripts/register_mcp.sh "$(GOOGLE_CLOUD_PROJECT)" "$(GOOGLE_CLOUD_LOCATION)"
