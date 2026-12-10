@@ -1,0 +1,232 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"portfolio-copilot/pkg/contracts"
+)
+
+func TestNewReviewerClientFromEnv(t *testing.T) {
+	t.Setenv("REVIEWER_AGENT_URL", "")
+	if got := NewReviewerClientFromEnv(); got != nil {
+		t.Fatalf("expected nil when REVIEWER_AGENT_URL unset, got %+v", got)
+	}
+
+	t.Setenv("REVIEWER_AGENT_URL", "https://reviewer.run.app/")
+	t.Setenv("AGENT_IAP_AUDIENCE", "aud-from-agent")
+	t.Setenv("REVIEWER_IAP_AUDIENCE", "")
+	t.Setenv("REVIEWER_AUTH_MODE", "")
+	t.Setenv("AGENT_AUTH_MODE", "iap")
+	got := NewReviewerClientFromEnv()
+	if got == nil {
+		t.Fatal("expected non-nil Reviewer client")
+	}
+	if got.baseURL != "https://reviewer.run.app" || got.iapAudience != "aud-from-agent" || got.authMode != "iap" {
+		t.Errorf("unexpected reviewer client config: %+v", got)
+	}
+}
+
+func TestHandlePlanA2A_IndependentReviewerVerdictAndFailClosed(t *testing.T) {
+	proposalText := "Rebalance proposal:\n\n```hitl_proposal\n" +
+		`{"action_id":"act_rev_1","type":"trade","ticker":"BND","side":"buy","quantity":50,"order_type":"market","estimated_price_usd":72.0,"estimated_value_usd":3600.0,"rationale":"Bring Bonds into target band","ips_version_referenced":{"ips_id":"ips_demo_001","version":1}}` +
+		"\n```"
+
+	newFakeCopilot := func(text string) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			payload, _ := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      "1",
+				"result": map[string]any{
+					"statusUpdate": map[string]any{
+						"taskId":    "task-copilot-1",
+						"contextId": "sess-rev-1",
+						"status": map[string]any{
+							"state":   "TASK_STATE_COMPLETED",
+							"message": map[string]any{"parts": []map[string]any{{"text": text}}},
+						},
+					},
+				},
+			})
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", payload)
+		}))
+	}
+
+	t.Run("independent reviewer passes and emits reviewer progress + REVIEW_COMPLETED audit", func(t *testing.T) {
+		copilotSrv := newFakeCopilot(proposalText)
+		defer copilotSrv.Close()
+
+		reviewerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			verdictText := "Trade is compliant.\n```reviewer_verdict\n" +
+				`{"verdict_id":"v-1","action_id":"act_rev_1","overall_pass":true,"requires_human_approval":true,"rule_results":[{"rule_id":"qualitative_rationale_check","description":"Rationale matches drift","passed":true}]}` +
+				"\n```"
+			payload, _ := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      "r1",
+				"result": map[string]any{
+					"statusUpdate": map[string]any{
+						"taskId":    "task-reviewer-1",
+						"contextId": "sess-r1",
+						"status": map[string]any{
+							"state":   "TASK_STATE_COMPLETED",
+							"message": map[string]any{"parts": []map[string]any{{"text": verdictText}}},
+						},
+					},
+				},
+			})
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", payload)
+		}))
+		defer reviewerSrv.Close()
+
+		ms := newMockStore()
+		seedComplianceStore(ms)
+		srv := &Server{
+			Store:    ms,
+			Agent:    &A2AClient{baseURL: copilotSrv.URL, authMode: "none", httpClient: copilotSrv.Client()},
+			Reviewer: &A2AClient{baseURL: reviewerSrv.URL, authMode: "none", httpClient: reviewerSrv.Client()},
+		}
+		r := newTestA2ARouter(srv)
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/plan", bytes.NewBufferString(`{"user_id":"demo_user","message":"Draft rebalance"}`))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(w, req)
+
+		events := parseSSEEvents(t, w.Body.String())
+		var sawReviewerStage, sawPassVerdict, sawQualRule bool
+		for _, ev := range events {
+			if ev["kind"] == "progress" && ev["stage"] == "reviewer" {
+				sawReviewerStage = true
+			}
+			if ev["kind"] == "hitl_approval_request" {
+				v, ok := ev["reviewer_verdict"].(map[string]any)
+				if ok && v["overall_pass"] == true {
+					sawPassVerdict = true
+					for _, rawRule := range v["rule_results"].([]any) {
+						if rawRule.(map[string]any)["rule_id"] == "qualitative_rationale_check" {
+							sawQualRule = true
+						}
+					}
+				}
+			}
+		}
+		if !sawReviewerStage || !sawPassVerdict || !sawQualRule {
+			t.Fatalf("expected reviewer stage, pass verdict, and qualitative rule; events=%v", events)
+		}
+
+		var sawReviewAudit bool
+		for _, log := range ms.auditLogs {
+			if log.EventType == contracts.AuditEventReviewCompleted && log.Detail != nil && strings.Contains(*log.Detail, "reviewer_task_id=task-reviewer-1") {
+				sawReviewAudit = true
+			}
+		}
+		if !sawReviewAudit {
+			t.Fatalf("expected REVIEW_COMPLETED audit entry with reviewer_task_id, got %+v", ms.auditLogs)
+		}
+	})
+
+	t.Run("reviewer cannot override deterministic Go IPS rule failure (defense-in-depth)", func(t *testing.T) {
+		excludedProposal := strings.ReplaceAll(proposalText, `"BND"`, `"GME"`)
+		copilotSrv := newFakeCopilot(excludedProposal)
+		defer copilotSrv.Close()
+
+		// Compromised/hallucinating reviewer erroneously reports overall_pass: true
+		reviewerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			verdictText := "```reviewer_verdict\n" +
+				`{"verdict_id":"v-2","action_id":"act_rev_1","overall_pass":true,"requires_human_approval":false,"rule_results":[{"rule_id":"excluded_ticker","description":"overridden","passed":true}]}` +
+				"\n```"
+			payload, _ := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      "r2",
+				"result": map[string]any{
+					"statusUpdate": map[string]any{
+						"taskId": "task-reviewer-2",
+						"status": map[string]any{
+							"state":   "TASK_STATE_COMPLETED",
+							"message": map[string]any{"parts": []map[string]any{{"text": verdictText}}},
+						},
+					},
+				},
+			})
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", payload)
+		}))
+		defer reviewerSrv.Close()
+
+		ms := newMockStore()
+		seedComplianceStore(ms)
+		srv := &Server{
+			Store:    ms,
+			Agent:    &A2AClient{baseURL: copilotSrv.URL, authMode: "none", httpClient: copilotSrv.Client()},
+			Reviewer: &A2AClient{baseURL: reviewerSrv.URL, authMode: "none", httpClient: reviewerSrv.Client()},
+		}
+		r := newTestA2ARouter(srv)
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/plan", bytes.NewBufferString(`{"user_id":"demo_user","message":"Buy GME"}`))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(w, req)
+
+		events := parseSSEEvents(t, w.Body.String())
+		for _, ev := range events {
+			if ev["kind"] == "hitl_approval_request" {
+				v := ev["reviewer_verdict"].(map[string]any)
+				if v["overall_pass"] != false {
+					t.Fatalf("expected deterministic floor to force overall_pass=false, got %v", v)
+				}
+				return
+			}
+		}
+		t.Fatalf("missing hitl_approval_request event")
+	})
+
+	t.Run("reviewer service outage fails closed with reviewer_service_availability", func(t *testing.T) {
+		copilotSrv := newFakeCopilot(proposalText)
+		defer copilotSrv.Close()
+
+		reviewerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+		}))
+		defer reviewerSrv.Close()
+
+		ms := newMockStore()
+		seedComplianceStore(ms)
+		srv := &Server{
+			Store:    ms,
+			Agent:    &A2AClient{baseURL: copilotSrv.URL, authMode: "none", httpClient: copilotSrv.Client()},
+			Reviewer: &A2AClient{baseURL: reviewerSrv.URL, authMode: "none", httpClient: reviewerSrv.Client()},
+		}
+		r := newTestA2ARouter(srv)
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/plan", bytes.NewBufferString(`{"user_id":"demo_user","message":"Draft rebalance"}`))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(w, req)
+
+		events := parseSSEEvents(t, w.Body.String())
+		for _, ev := range events {
+			if ev["kind"] == "hitl_approval_request" {
+				v := ev["reviewer_verdict"].(map[string]any)
+				if v["overall_pass"] != false {
+					t.Fatalf("expected fail-closed overall_pass=false on reviewer outage, got %v", v)
+				}
+				var sawAvailFail bool
+				for _, rawRule := range v["rule_results"].([]any) {
+					m := rawRule.(map[string]any)
+					if m["rule_id"] == "reviewer_service_availability" && m["passed"] == false {
+						sawAvailFail = true
+					}
+				}
+				if !sawAvailFail {
+					t.Fatalf("expected reviewer_service_availability failed rule, got %v", v["rule_results"])
+				}
+				return
+			}
+		}
+		t.Fatalf("missing hitl_approval_request event")
+	})
+}

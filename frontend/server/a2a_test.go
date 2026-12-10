@@ -277,11 +277,13 @@ func TestHandlePlanA2A_ExtractsAndStagesHITLProposal(t *testing.T) {
 	if staged.Status != contracts.ActionStatusPendingApproval {
 		t.Errorf("staged status = %q, want pending_approval", staged.Status)
 	}
-	if len(ms.auditLogs) != 2 {
-		t.Fatalf("expected 2 audit logs (ACTION_PROPOSED + APPROVAL_REQUESTED), got %d", len(ms.auditLogs))
+	if len(ms.auditLogs) != 3 {
+		t.Fatalf("expected 3 audit logs (ACTION_PROPOSED + APPROVAL_REQUESTED + REVIEW_COMPLETED), got %d", len(ms.auditLogs))
 	}
-	if ms.auditLogs[0].EventType != contracts.AuditEventActionProposed || ms.auditLogs[1].EventType != contracts.AuditEventApprovalRequested {
-		t.Errorf("unexpected audit event types: %s, %s", ms.auditLogs[0].EventType, ms.auditLogs[1].EventType)
+	if ms.auditLogs[0].EventType != contracts.AuditEventActionProposed ||
+		ms.auditLogs[1].EventType != contracts.AuditEventApprovalRequested ||
+		ms.auditLogs[2].EventType != contracts.AuditEventReviewCompleted {
+		t.Errorf("unexpected audit event types: %s, %s, %s", ms.auditLogs[0].EventType, ms.auditLogs[1].EventType, ms.auditLogs[2].EventType)
 	}
 	if ms.auditLogs[0].Detail == nil || !strings.Contains(*ms.auditLogs[0].Detail, "a2a_task_id=task-hitl") {
 		t.Errorf("audit detail missing a2a_task_id correlation: %v", ms.auditLogs[0].Detail)
