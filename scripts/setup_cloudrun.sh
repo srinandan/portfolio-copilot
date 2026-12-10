@@ -1,23 +1,23 @@
 #!/bin/bash
-set -e
+set -euo pipefail
 
-# Usage: ./setup_cloudrun.sh [PROJECT_ID] [REGION]
+# Usage: ./scripts/setup_cloudrun.sh [PROJECT_ID] [REGION]
 
-PROJECT_ID=${1:-$PROJECT_ID}
-REGION=${2:-${REGION:-us-central1}}
+PROJECT_ID="${1:-${PROJECT_ID:-$(gcloud config get-value project 2>/dev/null)}}"
+REGION="${2:-${REGION:-us-central1}}"
 
 if [ -z "$PROJECT_ID" ]; then
-  PROJECT_ID=$(gcloud config get-value project)
+  echo "Usage: $0 <PROJECT_ID> [REGION]" >&2
+  exit 1
 fi
 
+PROJECT_NUMBER="$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)')"
 echo "Setting up Cloud Run service (portfolio-copilot-frontend) in project $PROJECT_ID ($REGION)..."
 
-# Enable Cloud Run API
-gcloud services enable run.googleapis.com --project="$PROJECT_ID"
+# Enable Cloud Run and IAP APIs
+gcloud services enable run.googleapis.com iap.googleapis.com --project="$PROJECT_ID"
 
-# 1. Create dedicated service account for unified frontend service
-# Note: orchestrator deploys to Agent Runtime, not Cloud Run (ADR-0008).
-
+# 1. Create dedicated service account for the unified frontend BFF service
 FRONTEND_SA="portfolio-copilot-frontend-sa@${PROJECT_ID}.iam.gserviceaccount.com"
 if ! gcloud iam service-accounts describe "$FRONTEND_SA" --project="$PROJECT_ID" &>/dev/null; then
   echo "Creating service account: portfolio-copilot-frontend-sa"
@@ -28,43 +28,61 @@ else
   echo "Service account portfolio-copilot-frontend-sa already exists."
 fi
 
-# 2. Grant least-privilege IAM roles to frontend-sa
-# - Firestore (roles/datastore.user): reads holdings, writes audit log directly (ADR-0003)
-# - BigQuery (roles/bigquery.dataViewer): fan-out chart reads
-# - Agent Platform (roles/aiplatform.user): invokes ReasoningEngine / Agent Engine /api/plan streamQuery
-# - Cloud Trace (roles/cloudtrace.agent): exports OpenTelemetry spans to Cloud Trace (ADR-0019)
-# Note: Frontend does NOT need Secret Manager access (Alpaca access is orchestrator-only per ADR-0005).
-#
-# Tracing export transport (ADR-0019, #313): by default the server exports spans
-# with the native Cloud Trace exporter (the roles/cloudtrace.agent binding above).
-# To forward over OTLP to an OpenTelemetry Collector instead, set OTEL_EXPORTER_OTLP_ENDPOINT
-# (or OTEL_TRACES_EXPORTER=otlp) on the frontend service at deploy time, e.g.:
-#   gcloud run services update portfolio-copilot-frontend --region="$REGION" \
-#     --update-env-vars=OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318
-# Either transport also re-emits the SPA's browser spans as real spans (not just
-# trace-correlated logs). Set OTEL_TRACES_ENABLED=false to disable span export
-# entirely (trace-context propagation stays on).
+# 2. Grant least-privilege IAM roles to portfolio-copilot-frontend-sa
 echo "Configuring IAM policy bindings for portfolio-copilot-frontend-sa..."
-for ROLE in roles/datastore.user roles/bigquery.dataViewer roles/aiplatform.user roles/cloudtrace.agent roles/documentai.apiUser; do
+for ROLE in roles/datastore.user roles/bigquery.dataViewer roles/cloudtrace.agent roles/documentai.apiUser; do
   gcloud projects add-iam-policy-binding "$PROJECT_ID" \
     --member="serviceAccount:$FRONTEND_SA" \
     --role="$ROLE" \
     --condition=None \
-    --quiet
+    --quiet >/dev/null
 done
 
-# 3. Deploy Cloud Run placeholder with explicit service account
-IMAGE="us-docker.pkg.dev/cloudrun/container/hello"
+# 3. Deploy Cloud Run placeholder with Native Cloud Run IAP enabled (if not yet deployed)
+if ! gcloud run services describe portfolio-copilot-frontend --project="$PROJECT_ID" --region="$REGION" &>/dev/null; then
+  IMAGE="us-docker.pkg.dev/cloudrun/container/hello"
+  echo "Deploying Cloud Run placeholder service: portfolio-copilot-frontend (with IAP)"
+  gcloud beta run deploy portfolio-copilot-frontend \
+    --project="$PROJECT_ID" \
+    --image="$IMAGE" \
+    --region="$REGION" \
+    --service-account="$FRONTEND_SA" \
+    --labels="app=portfolio-copilot,component=frontend" \
+    --no-allow-unauthenticated \
+    --iap \
+    --max-instances=1 \
+    --quiet
+else
+  echo "Ensuring Native Cloud Run IAP is enabled on portfolio-copilot-frontend..."
+  gcloud beta run services update portfolio-copilot-frontend \
+    --project="$PROJECT_ID" \
+    --region="$REGION" \
+    --iap \
+    --invoker-iam-check \
+    --quiet
+fi
 
-echo "Deploying Cloud Run service: portfolio-copilot-frontend"
-gcloud run deploy portfolio-copilot-frontend \
+# 4. Grant IAP service agent invoker access and active user IAP web access
+IAP_SERVICE_AGENT="service-${PROJECT_NUMBER}@gcp-sa-iap.iam.gserviceaccount.com"
+gcloud beta services identity create --service=iap.googleapis.com --project="$PROJECT_ID" >/dev/null 2>&1 || true
+gcloud run services add-iam-policy-binding portfolio-copilot-frontend \
   --project="$PROJECT_ID" \
-  --image="$IMAGE" \
   --region="$REGION" \
-  --service-account="$FRONTEND_SA" \
-  --labels="app=portfolio-copilot,component=frontend" \
-  --no-allow-unauthenticated \
-  --max-instances=1 \
-  --quiet || echo "Failed to deploy portfolio-copilot-frontend"
+  --member="serviceAccount:${IAP_SERVICE_AGENT}" \
+  --role="roles/run.invoker" \
+  --quiet >/dev/null
 
-echo "Cloud Run setup complete."
+ACTIVE_ACCOUNT="${IAP_USER_ACCOUNT:-$(gcloud config get-value account 2>/dev/null || true)}"
+if [ -n "$ACTIVE_ACCOUNT" ] && [[ "$ACTIVE_ACCOUNT" != *".gserviceaccount.com" ]]; then
+  gcloud beta iap web add-iam-policy-binding \
+    --project="$PROJECT_ID" \
+    --resource-type=cloud-run \
+    --region="$REGION" \
+    --service=portfolio-copilot-frontend \
+    --member="user:${ACTIVE_ACCOUNT}" \
+    --role="roles/iap.httpsResourceAccessor" \
+    --quiet >/dev/null
+  echo "Granted IAP access (roles/iap.httpsResourceAccessor) to user:${ACTIVE_ACCOUNT}"
+fi
+
+echo "Cloud Run frontend and IAP setup complete."

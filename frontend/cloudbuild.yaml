@@ -74,13 +74,14 @@ steps:
         fi
 
         DEPLOY_ARGS=(
-          run deploy ${_SERVICE}
+          beta run deploy ${_SERVICE}
           --image=${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPO}/${_SERVICE}:${_COMMIT_SHA}
           --region=${_REGION}
           --service-account=portfolio-copilot-frontend-sa@${PROJECT_ID}.iam.gserviceaccount.com
           --labels=app=portfolio-copilot,component=frontend,commit=${_COMMIT_SHA}
           --timeout=600
           --no-allow-unauthenticated
+          --iap
         )
 
         ENV_VARS="PROJECT_ID=${PROJECT_ID},FIRESTORE_PROJECT_ID=${PROJECT_ID},GOOGLE_CLOUD_PROJECT=${PROJECT_ID},OTEL_SERVICE_NAME=portfolio-copilot-frontend"
