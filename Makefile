@@ -15,7 +15,7 @@ _COMMIT_SHA ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo local)
 # empty --region.
 export GOOGLE_CLOUD_PROJECT GOOGLE_CLOUD_LOCATION AGENT_REGISTRY_LOCATION DOCUMENT_AI_LOCATION DOCUMENT_AI_PROCESSOR_ID _COMMIT_SHA
 
-.PHONY: help install deploy deploy-orchestrator deploy-frontend deploy-managed-agent register-skills setup-agent-engine setup-model-armor setup-all load-testdata local-orchestrator local-frontend local-server local-ui test test-orchestrator test-go test-frontend lint check clean
+.PHONY: help install deploy deploy-orchestrator deploy-frontend deploy-mcp deploy-managed-agent register-skills register-mcp setup-mcp-sa setup-agent-engine setup-model-armor setup-all load-testdata local-orchestrator local-frontend local-server local-ui local-mcp test test-orchestrator test-go test-frontend lint check clean
 
 help:
 	@echo "Portfolio Copilot Makefile"
@@ -25,6 +25,7 @@ help:
 	@echo "  make local-orchestrator       - Run Python ADK orchestrator locally on :8000"
 	@echo "  make local-frontend           - Run Vue Vite dev server with hot reload on :5173"
 	@echo "  make local-server             - Build SPA & run Go backend server on :8080"
+	@echo "  make local-mcp                - Run read-only Go MCP server locally on :8081"
 	@echo ""
 	@echo "Testing & Linting:"
 	@echo "  make test                     - Run test suites across Python, Go, and Vue"
@@ -35,6 +36,9 @@ help:
 	@echo "  make deploy                   - Deploy full stack (orchestrator + frontend)"
 	@echo "  make deploy-orchestrator      - Deploy orchestrator container to Vertex AI Agent Runtime"
 	@echo "  make deploy-frontend          - Deploy frontend & Go server to Cloud Run"
+	@echo "  make deploy-mcp               - Deploy read-only Go MCP server to Cloud Run"
+	@echo "  make register-mcp             - Register Cloud Run MCP server & tool spec in Agent Registry"
+	@echo "  make setup-mcp-sa             - Create dedicated read-only service account for MCP server"
 	@echo "  make deploy-managed-agent     - Provision worker Managed Agent in Vertex AI"
 	@echo "  make register-skills          - Register all runtime skills in Agent Registry"
 	@echo ""
@@ -61,6 +65,18 @@ local-ui: local-frontend
 
 local-server:
 	$(MAKE) -C frontend local-server
+
+local-mcp:
+	PORT=8081 go run ./cmd/mcp-server
+
+setup-mcp-sa:
+	./scripts/setup_mcp_sa.sh "$(GOOGLE_CLOUD_PROJECT)"
+
+deploy-mcp:
+	./scripts/deploy_mcp.sh "$(GOOGLE_CLOUD_PROJECT)" "$(GOOGLE_CLOUD_LOCATION)"
+
+register-mcp:
+	./scripts/register_mcp.sh "$(GOOGLE_CLOUD_PROJECT)" "$(GOOGLE_CLOUD_LOCATION)"
 
 deploy-orchestrator:
 	$(MAKE) -C orchestrator deploy

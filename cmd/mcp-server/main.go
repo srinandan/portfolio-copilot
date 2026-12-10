@@ -1,0 +1,138 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
+	"portfolio-copilot/pkg/market"
+	"portfolio-copilot/pkg/mcpserver"
+	"portfolio-copilot/pkg/store"
+)
+
+func main() {
+	printToolSpec := flag.Bool("print-tool-spec", false, "Print the MCP tools/list JSON spec for Agent Registry registration and exit")
+	flag.Parse()
+
+	if *printToolSpec {
+		srv := mcpserver.New(mcpserver.Dependencies{})
+		b, err := json.Marshal(srv.ToolSpec())
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "marshal tool spec: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Println(string(b))
+		return
+	}
+
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	slog.SetDefault(logger)
+
+	// Install W3C trace context propagator so incoming traceparent headers from
+	// agent-harness's loopback MCP proxy propagate into Firestore child spans.
+	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(
+		propagation.TraceContext{},
+		propagation.Baggage{},
+	))
+
+	ctx := context.Background()
+	var readStore mcpserver.ReadStore
+	var closeStore func() error
+
+	projectID := firstNonEmpty(os.Getenv("FIRESTORE_PROJECT_ID"), os.Getenv("GOOGLE_CLOUD_PROJECT"), os.Getenv("PROJECT_ID"))
+	if projectID != "" {
+		if os.Getenv("PROJECT_ID") == "" {
+			_ = os.Setenv("PROJECT_ID", projectID)
+		}
+		client, err := store.NewClient(ctx)
+		if err != nil {
+			slog.Warn("failed to initialize Firestore client; store-backed tools will return errors", "error", err)
+		} else {
+			readStore = client
+			closeStore = client.Close
+			slog.Info("connected to read-only Firestore store", "project_id", projectID)
+		}
+	} else {
+		slog.Warn("no PROJECT_ID configured; running without Firestore")
+	}
+	if closeStore != nil {
+		defer func() {
+			if err := closeStore(); err != nil {
+				slog.Error("close Firestore store failed", "error", err)
+			}
+		}()
+	}
+
+	var fundamentals market.FundamentalsProvider
+	if strings.TrimSpace(os.Getenv("SEC_EDGAR_USER_AGENT")) != "" {
+		edgar := market.NewEdgarFundamentalsProvider(market.NewSECEdgarClient(market.SECEdgarConfig{}))
+		fundamentals = market.NewCachedFundamentalsProvider(edgar, market.NewInMemoryTTLCache(market.DefaultCacheTTL, nil))
+		slog.Info("configured cached SEC EDGAR fundamentals provider")
+	} else {
+		fundamentals = market.NewMockFundamentalsProvider(nil)
+		slog.Info("no SEC_EDGAR_USER_AGENT set; using MockFundamentalsProvider")
+	}
+	quotes := market.NewAlpacaQuoteClient(market.AlpacaQuoteConfig{AllowMockFallback: true})
+
+	srv := mcpserver.New(mcpserver.Dependencies{
+		Store:        readStore,
+		Fundamentals: fundamentals,
+		Quotes:       quotes,
+	})
+
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "8080"
+	}
+	httpSrv := &http.Server{
+		Addr:              ":" + port,
+		Handler:           srv.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		slog.Info("starting portfolio-copilot-mcp server", "addr", httpSrv.Addr, "read_only", true)
+		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+	}()
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+
+	select {
+	case err := <-errCh:
+		slog.Error("server exited with error", "error", err)
+		os.Exit(1)
+	case sig := <-sigCh:
+		slog.Info("shutting down portfolio-copilot-mcp", "signal", sig.String())
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := httpSrv.Shutdown(shutdownCtx); err != nil {
+			slog.Error("graceful shutdown failed", "error", err)
+			os.Exit(1)
+		}
+	}
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
+}
