@@ -103,6 +103,10 @@
               :stages="msg.progress"
               :started-at="msg.startedAt"
             />
+            <MarkdownContent
+              v-else-if="msg.sender === 'agent'"
+              :source="msg.text"
+            />
             <p
               v-else
               class="font-sans text-body text-on-surface whitespace-pre-wrap max-w-[65ch]"
@@ -186,6 +190,7 @@ import AnalysisProgress from '../components/dashboard/AnalysisProgress.vue';
 import TopHoldingsTable from '../components/portfolio/TopHoldingsTable.vue';
 import ApprovalCard from '../components/approval/ApprovalCard.vue';
 import Button from '../components/common/Button.vue';
+import MarkdownContent from '../components/common/MarkdownContent.vue';
 import { formatAgentResponse, unwrapRationale } from '../services/agentResponse';
 import { startSpan, runWithSpan } from '../services/tracing';
 
