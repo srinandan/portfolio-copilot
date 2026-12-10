@@ -1,0 +1,72 @@
+substitutions:
+  _COMMIT_SHA: latest
+  _REGION: us-central1
+  _SERVICE: portfolio-copilot-mcp
+  _AR_REPO: portfolio-copilot
+  _SEC_EDGAR_USER_AGENT: ""
+
+steps:
+  # 1. Pull previous image for layer caching
+  - name: 'gcr.io/cloud-builders/docker'
+    entrypoint: 'bash'
+    args:
+      - '-c'
+      - 'docker pull ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPO}/${_SERVICE}:latest || true'
+
+  # 2. Build read-only Go MCP server container image
+  - name: 'gcr.io/cloud-builders/docker'
+    env:
+      - 'DOCKER_BUILDKIT=1'
+    args:
+      - 'build'
+      - '-t'
+      - '${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPO}/${_SERVICE}:${_COMMIT_SHA}'
+      - '-t'
+      - '${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPO}/${_SERVICE}:latest'
+      - '--build-arg'
+      - 'BUILDKIT_INLINE_CACHE=1'
+      - '--cache-from'
+      - '${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPO}/${_SERVICE}:latest'
+      - '-f'
+      - 'deploy/Dockerfile.mcp'
+      - '.'
+
+  # 3. Push both tags to Artifact Registry
+  - name: 'gcr.io/cloud-builders/docker'
+    args:
+      - 'push'
+      - '--all-tags'
+      - '${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPO}/${_SERVICE}'
+
+  # 4. Deploy to Cloud Run under dedicated read-only service account.
+  # Note: Do NOT set --functional-type=MCP_SERVER; auto-registration does not
+  # introspect Cloud Run tool schemas. Register explicitly via scripts/register_mcp.sh.
+  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
+    entrypoint: 'bash'
+    args:
+      - '-c'
+      - |
+        set -euo pipefail
+        ENV_VARS="PROJECT_ID=${PROJECT_ID},FIRESTORE_PROJECT_ID=${PROJECT_ID},GOOGLE_CLOUD_PROJECT=${PROJECT_ID},OTEL_SERVICE_NAME=${_SERVICE}"
+        if [[ -n "${_SEC_EDGAR_USER_AGENT}" ]]; then
+          ENV_VARS="${ENV_VARS},SEC_EDGAR_USER_AGENT=${_SEC_EDGAR_USER_AGENT}"
+        fi
+        gcloud run deploy "${_SERVICE}" \
+          --image="${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPO}/${_SERVICE}:${_COMMIT_SHA}" \
+          --region="${_REGION}" \
+          --service-account="portfolio-copilot-mcp-sa@${PROJECT_ID}.iam.gserviceaccount.com" \
+          --labels="app=portfolio-copilot,component=mcp,commit=${_COMMIT_SHA}" \
+          --no-allow-unauthenticated \
+          --min-instances=0 \
+          --max-instances=1 \
+          --timeout=60 \
+          --set-env-vars="${ENV_VARS}" \
+          --quiet
+
+images:
+  - '${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPO}/${_SERVICE}:${_COMMIT_SHA}'
+  - '${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPO}/${_SERVICE}:latest'
+
+options:
+  logging: CLOUD_LOGGING_ONLY
+  requestedVerifyOption: VERIFIED

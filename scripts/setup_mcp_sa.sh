@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Creates the dedicated, strictly read-only Service Account for portfolio-copilot-mcp.
+# Usage: ./scripts/setup_mcp_sa.sh [PROJECT_ID]
+set -euo pipefail
+
+PROJECT_ID="${1:-${GOOGLE_CLOUD_PROJECT:-$(gcloud config get-value project 2>/dev/null)}}"
+if [[ -z "${PROJECT_ID}" ]]; then
+  echo "Usage: $0 <PROJECT_ID>" >&2
+  exit 1
+fi
+
+SA_NAME="portfolio-copilot-mcp-sa"
+SA_EMAIL="${SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
+
+echo "==> Provisioning dedicated read-only service account ${SA_EMAIL}"
+if ! gcloud iam service-accounts describe "${SA_EMAIL}" --project="${PROJECT_ID}" &>/dev/null; then
+  gcloud iam service-accounts create "${SA_NAME}" \
+    --project="${PROJECT_ID}" \
+    --display-name="Portfolio Copilot Read-Only MCP Server"
+else
+  echo "    Service account ${SA_EMAIL} already exists."
+fi
+
+# Strictly least-privilege roles:
+# - roles/datastore.viewer: read-only Firestore access (IPS, holdings, liabilities, profile).
+# - roles/cloudtrace.agent: export distributed trace spans.
+# Explicitly NO Firestore writes, NO Secret Manager Alpaca keys, NO BigQuery roles
+# (BigQuery is accessed separately through Google Cloud OneMCP in Agent Registry).
+for ROLE in roles/datastore.viewer roles/cloudtrace.agent; do
+  echo "    Granting ${ROLE} to ${SA_EMAIL}"
+  gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
+    --member="serviceAccount:${SA_EMAIL}" \
+    --role="${ROLE}" \
+    --condition=None \
+    --quiet >/dev/null
+done
+
+echo "==> ${SA_EMAIL} ready."
