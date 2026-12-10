@@ -13,6 +13,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -49,11 +50,13 @@ func writeSSEError(ctx *gin.Context, msg string) {
 
 // A2AClient calls an unmodified agent-harness Cloud Run service over A2A v1.0 JSON-RPC streaming.
 type A2AClient struct {
-	baseURL     string
-	iapAudience string
-	authMode    string // "iap", "iam", or "none" (dev/test)
-	httpClient  *http.Client
-	tokenFn     func(ctx context.Context, audience string) (string, error)
+	baseURL         string
+	iapAudience     string
+	authMode        string // "iap", "iam", or "none" (dev/test)
+	httpClient      *http.Client
+	tokenFn         func(ctx context.Context, audience string) (string, error)
+	consentMu       sync.Mutex
+	pendingConsents map[string]pendingConsent
 }
 
 // NewA2AClientFromEnv initializes an A2AClient when AGENT_URL is configured; returns nil otherwise.
@@ -344,6 +347,17 @@ func (s *Server) HandlePlanA2A(ctx *gin.Context, req PlanRequest) {
 			case "TASK_STATE_AUTH_REQUIRED":
 				msg := "Additional authorization is required to access a bound data source."
 				if ar, ok := su.Metadata["auth_required"].(map[string]any); ok {
+					serverName, _ := ar["server_name"].(string)
+					authProviderID, _ := ar["auth_provider_id"].(string)
+					consentNonce, _ := ar["consent_nonce"].(string)
+					uid, _ := ar["uid"].(string)
+					s.Agent.recordPendingConsent(pendingConsent{
+						SessionID:      contextID,
+						UID:            uid,
+						AuthProviderID: authProviderID,
+						ConsentNonce:   consentNonce,
+						ServerName:     serverName,
+					})
 					if urlStr, ok := ar["consent_url"].(string); ok && urlStr != "" {
 						msg = fmt.Sprintf("Authorization required. Please complete consent at: %s", urlStr)
 					}

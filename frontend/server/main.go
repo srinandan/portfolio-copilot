@@ -104,6 +104,12 @@ func main() {
 	// correlate with server/orchestrator spans of the same trace. See telemetry.go.
 	r.POST("/api/telemetry/v1/traces", ti.HandleIngestTraces)
 
+	// OAuth 3LO callback proxy: Auth Manager redirects the browser here after consent;
+	// the BFF confirms with CSRF protection and calls POST /v1/auth/finalize on
+	// portfolio-copilot-agent using the BFF's IAP service account identity.
+	r.GET("/auth/callback", srv.HandleAuthCallbackGet)
+	r.POST("/auth/callback", srv.HandleAuthCallbackPost)
+
 	// Mount SPA static file serving and Vue client route fallback
 	setupSPARoutes(r, "")
 
