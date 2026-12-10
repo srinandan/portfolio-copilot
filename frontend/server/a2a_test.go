@@ -104,6 +104,16 @@ func TestHandlePlanA2A_Validation(t *testing.T) {
 			}
 		})
 	}
+	t.Run("nil agent returns 503", func(t *testing.T) {
+		noAgentRouter := newTestA2ARouter(&Server{Store: newMockStore()})
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/plan", strings.NewReader(`{"user_id":"demo_user","message":"check drift"}`))
+		req.Header.Set("Content-Type", "application/json")
+		noAgentRouter.ServeHTTP(w, req)
+		if w.Code != http.StatusServiceUnavailable {
+			t.Fatalf("status = %d, want 503; body=%s", w.Code, w.Body.String())
+		}
+	})
 }
 
 func TestHandlePlanA2A_StreamingNarrativeAndToolProgress(t *testing.T) {

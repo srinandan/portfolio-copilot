@@ -24,6 +24,29 @@ import (
 	"portfolio-copilot/pkg/finance"
 )
 
+// PlanRequest is the JSON body the Vue SPA POSTs to /api/plan and /api/plan/resume.
+// user_id + message start a turn; resume adds session_id + invocation_id + interrupt_id + payload.
+type PlanRequest struct {
+	UserID       string            `json:"user_id"`
+	Message      string            `json:"message,omitempty"`
+	SessionID    string            `json:"session_id,omitempty"`
+	InvocationID string            `json:"invocation_id,omitempty"`
+	InterruptID  string            `json:"interrupt_id,omitempty"`
+	Payload      json.RawMessage   `json:"payload,omitempty"`
+	TraceContext map[string]string `json:"trace_context,omitempty"`
+}
+
+func logAndWriteSSEError(ctx *gin.Context, msg string, kv ...any) {
+	slog.ErrorContext(ctx.Request.Context(), msg, kv...)
+	writeSSEError(ctx, msg)
+}
+
+func writeSSEError(ctx *gin.Context, msg string) {
+	payload, _ := json.Marshal(gin.H{"error": msg})
+	_, _ = fmt.Fprintf(ctx.Writer, "event: error\ndata: %s\n\n", string(payload))
+	ctx.Writer.Flush()
+}
+
 // A2AClient calls an unmodified agent-harness Cloud Run service over A2A v1.0 JSON-RPC streaming.
 type A2AClient struct {
 	baseURL     string
@@ -192,6 +215,10 @@ func writeSSEData(ctx *gin.Context, payload any) {
 // HandlePlanA2A streams an A2A v1.0 SendStreamingMessage turn from portfolio-copilot-agent
 // and translates events into the Vue SPA's SSE contract (progress, narrative, and HITL card).
 func (s *Server) HandlePlanA2A(ctx *gin.Context, req PlanRequest) {
+	if s.Agent == nil {
+		ctx.JSON(http.StatusServiceUnavailable, gin.H{"error": "AGENT_URL is not configured"})
+		return
+	}
 	if req.UserID == "" {
 		ctx.JSON(http.StatusBadRequest, gin.H{"error": "user_id required"})
 		return

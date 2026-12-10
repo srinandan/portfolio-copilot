@@ -10,38 +10,6 @@ permissions:
   contents: read
 
 jobs:
-  python:
-    name: Python
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v5
-        with:
-          enable-cache: true
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install dependencies
-        run: uv sync --project orchestrator
-
-      - name: Lint with ruff
-        run: uv run --project orchestrator ruff check .
-
-      - name: Run tests with coverage
-        env:
-          PYTHONPATH: .
-        run: uv run --project orchestrator pytest --cov=orchestrator/src --cov=scripts --cov-report=term
-
-      - name: Run simulated revocation demo
-        env:
-          PYTHONPATH: orchestrator/src
-        run: uv run --project orchestrator python scripts/demo_live_revocation.py --mock-registry
-
   go:
     name: Go
     runs-on: ubuntu-latest
@@ -75,46 +43,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Check for package.json
-        id: check
-        run: |
-          if [ -f "frontend/package.json" ]; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
-          fi
-
       - uses: actions/setup-node@v4
-        if: steps.check.outputs.exists == 'true'
         with:
           node-version: "24"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
       - name: Install dependencies
-        if: steps.check.outputs.exists == 'true'
         working-directory: frontend
         run: npm ci
 
       - name: Run typecheck
-        if: steps.check.outputs.exists == 'true'
         working-directory: frontend
         run: npm run typecheck
 
       - name: Build
-        if: steps.check.outputs.exists == 'true'
         working-directory: frontend
         run: npm run build
 
       - name: Run tests with coverage
-        if: steps.check.outputs.exists == 'true'
         working-directory: frontend
         run: npm run test -- --coverage
 
       - name: Verify Docker build
-        if: steps.check.outputs.exists == 'true'
         run: docker build -t frontend-ci-test -f frontend/Dockerfile .
-
-      - name: Skip (no package.json yet)
-        if: steps.check.outputs.exists == 'false'
-        run: echo "No package.json in frontend/ yet — skipping."

@@ -3,7 +3,6 @@ substitutions:
   _REGION: us-central1
   _SERVICE: portfolio-copilot-frontend
   _AR_REPO: portfolio-copilot
-  _AGENT_DISPLAY_NAME: portfolio-copilot-agent
   _AGENT_SERVICE: portfolio-copilot-agent
   _AGENT_IAP_AUDIENCE: ""
   _DOCUMENT_AI_PROCESSOR_ID: ""
@@ -61,14 +60,6 @@ steps:
             --format='value(oauth2ClientId)' 2>/dev/null || echo "")
         fi
 
-        AGENT_ENGINE_ID=""
-        if [ -z "$${AGENT_URL}" ]; then
-          AGENT_ENGINE_ID=$(curl -s -H "Authorization: Bearer $${TOKEN}" \
-            "https://${_REGION}-aiplatform.googleapis.com/v1beta1/projects/${PROJECT_ID}/locations/${_REGION}/reasoningEngines" \
-            | jq -r --arg name "${_AGENT_DISPLAY_NAME}" '.reasoningEngines[]? | select(.displayName == $name) | .name // empty' \
-            | head -n1 || echo "")
-        fi
-
         DOCUMENT_AI_PROCESSOR_ID="${_DOCUMENT_AI_PROCESSOR_ID}"
         if [ -z "$${DOCUMENT_AI_PROCESSOR_ID}" ]; then
           DOCUMENT_AI_PROCESSOR_ID=$(curl -s -H "Authorization: Bearer $${TOKEN}" \
@@ -94,12 +85,9 @@ steps:
           if [ -n "$${AGENT_IAP_AUDIENCE}" ]; then
             ENV_VARS="$${ENV_VARS},AGENT_IAP_AUDIENCE=$${AGENT_IAP_AUDIENCE}"
           fi
-        elif [ -n "$${AGENT_ENGINE_ID}" ]; then
-          echo "Deploying ${_SERVICE} with legacy AGENT_ENGINE_ID=$${AGENT_ENGINE_ID}"
-          ENV_VARS="$${ENV_VARS},AGENT_ENGINE_ID=$${AGENT_ENGINE_ID}"
         else
-          echo "WARN: no Cloud Run agent (${_AGENT_SERVICE}) or Agent Engine found in ${_REGION};"
-          echo "      /api/plan will return 503 until an agent is deployed."
+          echo "WARN: no Cloud Run agent (${_AGENT_SERVICE}) found in ${_REGION};"
+          echo "      /api/plan will return 503 until portfolio-copilot-agent is deployed."
         fi
         if [ -n "$${DOCUMENT_AI_PROCESSOR_ID}" ]; then
           echo "Deploying ${_SERVICE} with DOCUMENT_AI_PROCESSOR_ID=$${DOCUMENT_AI_PROCESSOR_ID} (location: ${_DOCUMENT_AI_LOCATION})"

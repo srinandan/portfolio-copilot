@@ -35,8 +35,8 @@ bash "$DIR/setup_firestore.sh" "$PROJECT_ID" "$REGION"
 echo "--- 4. Setting up Cloud Run ---"
 bash "$DIR/setup_cloudrun.sh" "$PROJECT_ID" "$REGION"
 
-echo "--- 5. Setting up Agent Engine ---"
-bash "$DIR/setup_agent_engine.sh" "$PROJECT_ID" "$REGION"
+echo "--- 5. Setting up MCP Service Account ---"
+bash "$DIR/setup_mcp_sa.sh" "$PROJECT_ID"
 
 echo "--- 6. Setting up Document AI ---"
 bash "$DIR/setup_documentai.sh" "$PROJECT_ID" "${DOCUMENT_AI_LOCATION:-us}"
