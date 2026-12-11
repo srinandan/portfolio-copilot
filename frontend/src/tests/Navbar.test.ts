@@ -1,7 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, cleanup } from '@testing-library/vue';
+import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/vue';
 import Navbar from '../components/layout/Navbar.vue';
 import { createRouter, createWebHistory } from 'vue-router';
+import { apiService } from '../services/api';
+import { resetUserIdentity } from '../services/userIdentity';
 
 const router = createRouter({
   history: createWebHistory(),
@@ -18,13 +20,20 @@ const router = createRouter({
 describe('Navbar.vue', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    resetUserIdentity();
+    vi.spyOn(apiService, 'getMe').mockResolvedValue({
+      first_name: 'Alex',
+      full_name: 'Alex Mercer',
+      email: 'alex@example.com',
+      source: 'profile'
+    });
   });
 
   afterEach(() => {
     cleanup();
   });
 
-  it('renders brand title and navigation links', async () => {
+  it('renders brand title, navigation links, and user identity chip with email tooltip', async () => {
     render(Navbar, {
       global: {
         plugins: [router]
@@ -37,6 +46,29 @@ describe('Navbar.vue', () => {
     expect(screen.getByText('Spending')).toBeDefined();
     expect(screen.getByText('Documents')).toBeDefined();
     expect(screen.getByText('Profile')).toBeDefined();
+
+    await waitFor(() => {
+      const chip = screen.getByTestId('navbar-user-chip');
+      expect(chip.textContent).toContain('Alex');
+      expect(chip.getAttribute('title')).toBe('Alex Mercer (alex@example.com)');
+    });
+  });
+
+  it('hides the user chip when identity is anonymous', async () => {
+    vi.spyOn(apiService, 'getMe').mockResolvedValue({
+      first_name: '',
+      source: 'anonymous'
+    });
+
+    render(Navbar, {
+      global: {
+        plugins: [router]
+      }
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('navbar-user-chip')).toBeNull();
+    });
   });
 
   it('does not display gateway status badge or profile photo', async () => {

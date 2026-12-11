@@ -5,11 +5,12 @@ This directory contains the Vue 3 TypeScript web application and the Go BFF serv
 ## Responsibilities
 
 - **Unified web and API host:** Serves the compiled Vue 3 SPA and handles `/api/*` requests in-process for Firestore CRUD, BigQuery CSV ingestion, Document AI W-2 parsing, synchronous onboarding and equity analysis, A2A v1.0 streaming to both Cloud Run agents, OAuth 3LO callback finalization, and fail-closed HITL trade execution.
-- **HITL trade governance:** Renders interactive approval cards (`<ApprovalCard />`) with itemized IPS rule checks, pass/fail status pills, and inline quantity or rationale editing before you approve an order.
+- **HITL trade governance:** Renders elevated interactive approval cards (`<ApprovalCard />`) with an expanded trade ticket, an **Independent Reviewer Verdict** header over itemized IPS rule checks, inline quantity or rationale editing before you approve an order, and a compact collapsible completed state.
 - **OAuth 3LO auto-resume:** Renders an inline authorization card when a bound MCP server requires consent, finalizes credentials through `/auth/callback`, and resumes your pending prompt automatically on return.
-- **Fiduciary Editorial Desk design system:** Uses Newsreader for titles and hero figures, Geist with `tabular-nums` for body copy and tables, and a 12-column desktop workspace pairing the Copilot desk with the financial ledger. See [`DESIGN.md`](DESIGN.md) for tokens and typography rules.
+- **Fiduciary Editorial Desk design system:** Uses Newsreader for titles and hero figures, Geist with `tabular-nums` for body copy and tables, a slim collapsible portfolio summary bar, and a centered `max-w-4xl` multi-turn Copilot canvas. See [`DESIGN.md`](DESIGN.md) and [ADR-0037](../docs/adr/0037-copilot-first-chat-workspace-and-iap-identity.md).
+- **Display identity (`/api/me`):** Resolves the caller's first name from `UserProfile.full_name` with Cloud Run IAP email fallback for personalized greetings, the Navbar user chip, and chat turn labels.
 - **Application views:**
-  - **Dashboard (`/`):** Live agent stream with stage progress (`AnalysisProgress`), net worth, asset allocation, and top holdings.
+  - **Dashboard (`/`):** Copilot-first multi-turn workspace with personalized empty state, collapsible top portfolio summary bar (`PortfolioSummaryBar`), live stage progress (`AnalysisProgress`), and elevated HITL approval cards.
   - **Portfolio (`/portfolio`):** Holdings ledger, IPS drift bands (`DriftReportCard`), and synchronous single-ticker equity analysis (`POST /api/analysis/equity`).
   - **Spending (`/spending`):** 30-day income, outflow, savings rate, reserve months, category breakdown, and anomaly alerts.
   - **Documents (`/documents`):** Upload dropzone and ingestion log for bank transaction CSVs and JSON financial snapshots.
@@ -30,6 +31,7 @@ frontend/
 │   ├── handlers.go         # Data endpoints (holdings, spending, drift, documents, W-2)
 │   ├── hitl.go             # Trusted Go HITL approve/edit/reject gate and Alpaca executor
 │   ├── main.go             # Entrypoint and router
+│   ├── me.go               # Read-only /api/me display identity (UserProfile + IAP email fallback)
 │   ├── middleware.go       # Security headers, recovery, structured logging
 │   ├── onboarding.go       # Synchronous /api/onboarding (IPS versioning + audit log)
 │   ├── reviewer.go         # Independent A2A v1.0 Reviewer client and fail-closed merge

@@ -1,5 +1,6 @@
 import type {
   HealthStatus,
+  UserIdentity,
   HoldingsSnapshot,
   DocumentItem,
   SpendingReport,
@@ -47,6 +48,18 @@ export class ApiService {
     const res = await this.tracedFetch('GET /health', `${this.baseUrl}/health`);
     if (!res.ok) {
       throw new Error(`Health check failed with status ${res.status}`);
+    }
+    return res.json();
+  }
+
+  async getMe(userId = 'demo_user'): Promise<UserIdentity> {
+    const res = await this.tracedFetch(
+      'GET /api/me',
+      `${this.baseUrl}/api/me?user_id=${encodeURIComponent(userId)}`,
+      { cache: 'no-store' }
+    );
+    if (!res.ok) {
+      throw new Error(`Get current user identity failed with status ${res.status}`);
     }
     return res.json();
   }
