@@ -1,0 +1,195 @@
+package main
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+	"google.golang.org/api/idtoken"
+)
+
+const callerIdentityContextKey = "pc_caller_identity"
+
+// CallerIdentity holds the authoritative tenant identity resolved for a request.
+// When Authenticated is true (derived from Cloud Run IAP), UserID is immutable
+// and client-supplied user_id parameters are ignored.
+type CallerIdentity struct {
+	UserID        string
+	Email         string
+	Authenticated bool
+}
+
+// IAPIdentityMiddleware extracts (and optionally cryptographically verifies)
+// Cloud Run Native IAP identity on incoming API requests. When requireIAP is
+// true, requests without a verified IAP identity fail closed with 401.
+func IAPIdentityMiddleware(requireIAP bool, jwtAudience string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		caller, err := extractCallerFromIAP(c, jwtAudience)
+		if err != nil {
+			slog.WarnContext(c.Request.Context(), "IAP JWT verification failed", "error", err)
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid IAP assertion"})
+			return
+		}
+		if requireIAP && !caller.Authenticated {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "IAP authentication required"})
+			return
+		}
+		if caller.Authenticated {
+			c.Set(callerIdentityContextKey, caller)
+		}
+		c.Next()
+	}
+}
+
+// resolveRequestUser returns the authoritative CallerIdentity for a handler.
+// Precedence:
+//  1. Verified IAP caller stored by middleware or present in IAP request headers
+//     (always overrides any client-supplied user_id).
+//  2. If Server.RequireIAP is true and no IAP identity exists -> 401 Unauthorized.
+//  3. Local dev / unit-test fallback: validates clientFallback (default "demo_user").
+func (s *Server) resolveRequestUser(c *gin.Context, clientFallback string) (CallerIdentity, int, error) {
+	if raw, exists := c.Get(callerIdentityContextKey); exists {
+		if caller, ok := raw.(CallerIdentity); ok && caller.Authenticated && caller.UserID != "" {
+			return caller, http.StatusOK, nil
+		}
+	}
+
+	caller, err := extractCallerFromIAP(c, s.IAPJWTAudience)
+	if err != nil {
+		return CallerIdentity{}, http.StatusUnauthorized, fmt.Errorf("invalid IAP assertion")
+	}
+	if caller.Authenticated {
+		c.Set(callerIdentityContextKey, caller)
+		return caller, http.StatusOK, nil
+	}
+
+	if s.RequireIAP {
+		return CallerIdentity{}, http.StatusUnauthorized, fmt.Errorf("IAP authentication required")
+	}
+
+	candidate := strings.TrimSpace(clientFallback)
+	if candidate == "" {
+		candidate = "demo_user"
+	}
+	validUID, err := validateUserID(candidate)
+	if err != nil {
+		return CallerIdentity{}, http.StatusBadRequest, fmt.Errorf("invalid user_id parameter")
+	}
+	return CallerIdentity{
+		UserID:        validUID,
+		Authenticated: false,
+	}, http.StatusOK, nil
+}
+
+func extractCallerFromIAP(c *gin.Context, jwtAudience string) (CallerIdentity, error) {
+	sub := stripIdentityPrefix(c.GetHeader("X-Goog-Authenticated-User-ID"))
+	email := strings.ToLower(stripIdentityPrefix(c.GetHeader("X-Goog-Authenticated-User-Email")))
+
+	jwtAssertion := strings.TrimSpace(c.GetHeader("X-Goog-IAP-JWT-Assertion"))
+	if jwtAssertion != "" {
+		var jwtSub, jwtEmail string
+		if strings.TrimSpace(jwtAudience) != "" {
+			payload, err := validateIAPJWT(c.Request.Context(), jwtAssertion, strings.TrimSpace(jwtAudience))
+			if err != nil {
+				return CallerIdentity{}, err
+			}
+			jwtSub = strings.TrimSpace(payload.Subject)
+			if e, ok := payload.Claims["email"].(string); ok {
+				jwtEmail = strings.ToLower(strings.TrimSpace(e))
+			}
+		} else {
+			jwtSub, jwtEmail = decodeUnverifiedIAPJWT(jwtAssertion)
+		}
+		if jwtSub != "" {
+			sub = jwtSub
+		}
+		if jwtEmail != "" {
+			email = jwtEmail
+		}
+	}
+
+	userID := canonicalUserID(sub, email)
+	if userID == "" {
+		return CallerIdentity{}, nil
+	}
+	return CallerIdentity{
+		UserID:        userID,
+		Email:         email,
+		Authenticated: true,
+	}, nil
+}
+
+// validateIAPJWT is a package-level var so unit tests can stub signature verification.
+var validateIAPJWT = func(ctx context.Context, jwtToken, audience string) (*idtoken.Payload, error) {
+	return idtoken.Validate(ctx, jwtToken, audience)
+}
+
+func stripIdentityPrefix(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if idx := strings.Index(trimmed, ":"); idx >= 0 {
+		trimmed = trimmed[idx+1:]
+	}
+	return strings.TrimSpace(trimmed)
+}
+
+func decodeUnverifiedIAPJWT(jwtAssertion string) (sub, email string) {
+	parts := strings.Split(jwtAssertion, ".")
+	if len(parts) != 3 {
+		return "", ""
+	}
+	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return "", ""
+	}
+	var claims struct {
+		Sub   string `json:"sub"`
+		Email string `json:"email"`
+	}
+	if err := json.Unmarshal(payloadBytes, &claims); err != nil {
+		return "", ""
+	}
+	return stripIdentityPrefix(claims.Sub), strings.ToLower(strings.TrimSpace(claims.Email))
+}
+
+// canonicalUserID produces a deterministic ADR-0031-compliant tenant ID
+// matching ^[a-zA-Z0-9_-]{1,64}$. Prefers Google's immutable numeric sub claim
+// (shared identically by Cloud Run IAP and Google OAuth 2.0 3LO userinfo),
+// falling back to a sanitized email slug when only an email header is present.
+func canonicalUserID(sub, email string) string {
+	sub = strings.TrimSpace(sub)
+	if sub != "" {
+		if valid, err := validateUserID(sub); err == nil {
+			return valid
+		}
+	}
+	email = strings.ToLower(strings.TrimSpace(email))
+	if email == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(email))
+	for _, r := range email {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('_')
+		}
+	}
+	slug := strings.Trim(b.String(), "_")
+	if len(slug) > 64 {
+		slug = slug[:64]
+	}
+	if valid, err := validateUserID(slug); err == nil {
+		return valid
+	}
+	return ""
+}

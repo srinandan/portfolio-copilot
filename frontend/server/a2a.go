@@ -235,17 +235,17 @@ func (s *Server) HandlePlanA2A(ctx *gin.Context, req PlanRequest) {
 		ctx.JSON(http.StatusServiceUnavailable, gin.H{"error": "AGENT_URL is not configured"})
 		return
 	}
-	if req.UserID == "" {
+	caller, statusCode, err := s.resolveRequestUser(ctx, req.UserID)
+	if err != nil {
+		ctx.JSON(statusCode, gin.H{"error": err.Error()})
+		return
+	}
+	if !caller.Authenticated && strings.TrimSpace(req.UserID) == "" {
 		ctx.JSON(http.StatusBadRequest, gin.H{"error": "user_id required"})
 		return
 	}
-	validUID, err := validateUserID(req.UserID)
-	if err != nil {
-		ctx.JSON(http.StatusBadRequest, gin.H{"error": "invalid user_id parameter"})
-		return
-	}
-	req.UserID = validUID
-	req.DisplayName = s.resolveUserIdentity(ctx, validUID).FirstName
+	req.UserID = caller.UserID
+	req.DisplayName = s.resolveUserIdentity(ctx, caller).FirstName
 
 	ctx.Writer.Header().Set("Content-Type", "text/event-stream")
 	ctx.Writer.Header().Set("Cache-Control", "no-cache")
@@ -452,6 +452,7 @@ func (s *Server) stagePendingProposal(ctx context.Context, userID, sessionID, ta
 	if action.ActionID == "" {
 		action.ActionID = uuid.NewString()
 	}
+	action.UserID = userID
 	if action.SessionID == "" {
 		action.SessionID = sessionID
 		if action.SessionID == "" {

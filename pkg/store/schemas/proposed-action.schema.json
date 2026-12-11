@@ -20,6 +20,10 @@
   ],
   "properties": {
     "action_id": { "type": "string" },
+    "user_id": {
+      "type": "string",
+      "description": "Authenticated owner user_id who initiated this proposal (enforced on HITL resume)."
+    },
     "session_id": {
       "type": "string",
       "description": "The orchestrator session/interaction this proposal was produced in."

@@ -84,7 +84,7 @@ steps:
           --iap
         )
 
-        ENV_VARS="PROJECT_ID=${PROJECT_ID},FIRESTORE_PROJECT_ID=${PROJECT_ID},GOOGLE_CLOUD_PROJECT=${PROJECT_ID},OTEL_SERVICE_NAME=portfolio-copilot-frontend"
+        ENV_VARS="PROJECT_ID=${PROJECT_ID},FIRESTORE_PROJECT_ID=${PROJECT_ID},GOOGLE_CLOUD_PROJECT=${PROJECT_ID},OTEL_SERVICE_NAME=portfolio-copilot-frontend,REQUIRE_IAP=true"
         if [ -n "$${AGENT_URL}" ]; then
           echo "Deploying ${_SERVICE} with A2A AGENT_URL=$${AGENT_URL} (AGENT_AUTH_MODE=iap)"
           ENV_VARS="$${ENV_VARS},AGENT_URL=$${AGENT_URL},AGENT_AUTH_MODE=iap"

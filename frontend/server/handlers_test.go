@@ -308,7 +308,7 @@ func setupTestRouterWithServer(srv *Server) *gin.Engine {
 }
 
 func setupTestRouter() *gin.Engine {
-	return setupTestRouterWithServer(NewServer())
+	return setupTestRouterWithServer(&Server{})
 }
 
 func createMultipartUpload(fieldName, filename, docType, targetTable, userID string, content []byte) (*http.Request, error) {

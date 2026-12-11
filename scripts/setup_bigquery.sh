@@ -22,7 +22,7 @@ else
   bq update --project_id="$PROJECT_ID" --set_label=app:portfolio-copilot "${DATASET_NAME}" 2>/dev/null || true
 fi
 
-# Create tables
+# Create tables (including user_email for BigQuery Row-Level Access Policies)
 for TABLE_NAME in "${TABLE_NAMES[@]}"; do
   if ! bq show --project_id="$PROJECT_ID" "${DATASET_NAME}.${TABLE_NAME}" &>/dev/null; then
     echo "Creating BigQuery table: ${DATASET_NAME}.${TABLE_NAME}"
@@ -31,10 +31,28 @@ for TABLE_NAME in "${TABLE_NAMES[@]}"; do
       --table \
       --label=app:portfolio-copilot \
       "${DATASET_NAME}.${TABLE_NAME}" \
-      user_id:STRING,transaction_date:DATE,amount:FLOAT64,description:STRING,raw_category:STRING,normalized_category:STRING
+      user_id:STRING,user_email:STRING,transaction_date:DATE,amount:FLOAT64,description:STRING,raw_category:STRING,normalized_category:STRING
   else
-    echo "Table ${TABLE_NAME} already exists. Ensuring labels..."
+    echo "Table ${TABLE_NAME} already exists. Ensuring labels and user_email column..."
     bq update --project_id="$PROJECT_ID" --set_label=app:portfolio-copilot "${DATASET_NAME}.${TABLE_NAME}" 2>/dev/null || true
+    bq query --project_id="$PROJECT_ID" --use_legacy_sql=false --nouse_cache \
+      "ALTER TABLE \`${PROJECT_ID}.${DATASET_NAME}.${TABLE_NAME}\` ADD COLUMN IF NOT EXISTS user_email STRING;"
+  fi
+
+  echo "Configuring BigQuery Row-Level Access Policies on ${DATASET_NAME}.${TABLE_NAME}..."
+  bq query --project_id="$PROJECT_ID" --use_legacy_sql=false --nouse_cache \
+    "CREATE OR REPLACE ROW ACCESS POLICY user_self_access
+     ON \`${PROJECT_ID}.${DATASET_NAME}.${TABLE_NAME}\`
+     GRANT TO (\"allAuthenticatedUsers\")
+     FILTER USING (LOWER(user_email) = LOWER(SESSION_USER()));"
+
+  FRONTEND_SA="portfolio-copilot-frontend-sa@${PROJECT_ID}.iam.gserviceaccount.com"
+  if gcloud iam service-accounts describe "${FRONTEND_SA}" --project="${PROJECT_ID}" &>/dev/null; then
+    bq query --project_id="$PROJECT_ID" --use_legacy_sql=false --nouse_cache \
+      "CREATE OR REPLACE ROW ACCESS POLICY bff_service_account_access
+       ON \`${PROJECT_ID}.${DATASET_NAME}.${TABLE_NAME}\`
+       GRANT TO (\"serviceAccount:${FRONTEND_SA}\")
+       FILTER USING (TRUE);"
   fi
 done
 

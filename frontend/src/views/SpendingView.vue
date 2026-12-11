@@ -31,11 +31,11 @@ import CategoryBreakdownTable from '../components/spending/CategoryBreakdownTabl
 import AnomalyAlertCard from '../components/spending/AnomalyAlertCard.vue';
 
 const report = ref<SpendingReport>({
-  user_id: 'demo_user',
-  total_income_usd: 18500.0,
-  total_outflow_usd: 13227.5,
-  savings_rate: 0.285,
-  reserve_months: 8.2,
+  user_id: '',
+  total_income_usd: 0,
+  total_outflow_usd: 0,
+  savings_rate: 0,
+  reserve_months: 0,
   category_breakdown: [],
   anomalies: [],
   narrative_summary: ''

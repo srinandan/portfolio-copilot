@@ -8,7 +8,7 @@ This directory contains the Vue 3 TypeScript web application and the Go BFF serv
 - **HITL trade governance:** Renders elevated interactive approval cards (`<ApprovalCard />`) with an expanded trade ticket, an **Independent Reviewer Verdict** header over itemized IPS rule checks, inline quantity or rationale editing before you approve an order, and a compact collapsible completed state.
 - **OAuth 3LO auto-resume:** Renders an inline authorization card when a bound MCP server requires consent, finalizes credentials through `/auth/callback`, and resumes your pending prompt automatically on return.
 - **Fiduciary Editorial Desk design system:** Uses Newsreader for titles and hero figures, Geist with `tabular-nums` for body copy and tables, a slim collapsible portfolio summary bar, and a centered `max-w-4xl` multi-turn Copilot canvas. See [`DESIGN.md`](DESIGN.md) and [ADR-0037](../docs/adr/0037-copilot-first-chat-workspace-and-iap-identity.md).
-- **Display identity (`/api/me`):** Resolves the caller's first name from `UserProfile.full_name` with Cloud Run IAP email fallback for personalized greetings, the Navbar user chip, and chat turn labels.
+- **Display identity & per-user IAP isolation (`/api/me`, `auth.go`):** Enforces Cloud Run IAP tenant isolation (`REQUIRE_IAP=true` on Cloud Run), derives the canonical `user_id` from verified IAP `sub`, ignores client-supplied `user_id` parameters, and returns honest empty states on new accounts with direct links to GitHub `testdata/` sample files on `/documents`. See [ADR-0038](../docs/adr/0038-iap-per-user-isolation-obo-mcp-and-bq-rls.md).
 - **Application views:**
   - **Dashboard (`/`):** Copilot-first multi-turn workspace with personalized empty state, collapsible top portfolio summary bar (`PortfolioSummaryBar`), live stage progress (`AnalysisProgress`), and elevated HITL approval cards.
   - **Portfolio (`/portfolio`):** Holdings ledger, IPS drift bands (`DriftReportCard`), and synchronous single-ticker equity analysis (`POST /api/analysis/equity`).
@@ -27,6 +27,7 @@ frontend/
 ├── server/                 # Go BFF server (serves /dist and /api/* in-process)
 │   ├── a2a.go              # A2A v1.0 streaming client (Cloud Run IAP) and SSE adapter
 │   ├── analysis.go         # Synchronous /api/analysis/equity (pkg/finance + pkg/market)
+│   ├── auth.go             # Cloud Run IAP identity extraction, JWT verification, and tenant isolation
 │   ├── auth_callback.go    # CSRF-protected /auth/callback proxy to /v1/auth/finalize
 │   ├── handlers.go         # Data endpoints (holdings, spending, drift, documents, W-2)
 │   ├── hitl.go             # Trusted Go HITL approve/edit/reject gate and Alpaca executor

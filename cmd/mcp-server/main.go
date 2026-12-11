@@ -85,10 +85,19 @@ func main() {
 	}
 	quotes := market.NewAlpacaQuoteClient(market.AlpacaQuoteConfig{AllowMockFallback: true})
 
+	enforceOBO := strings.EqualFold(strings.TrimSpace(os.Getenv("ENFORCE_OBO_AUTH")), "true")
+	allowHeadless := !strings.EqualFold(strings.TrimSpace(os.Getenv("ALLOW_HEADLESS_IAM_CALLERS")), "false")
+	slog.Info("configured MCP OBO identity enforcement",
+		"enforce_obo_auth", enforceOBO,
+		"allow_headless_iam_callers", allowHeadless,
+	)
+
 	srv := mcpserver.New(mcpserver.Dependencies{
-		Store:        readStore,
-		Fundamentals: fundamentals,
-		Quotes:       quotes,
+		Store:                   readStore,
+		Fundamentals:            fundamentals,
+		Quotes:                  quotes,
+		EnforceOBOAuth:          enforceOBO,
+		AllowHeadlessIAMCallers: allowHeadless,
 	})
 
 	port := os.Getenv("PORT")

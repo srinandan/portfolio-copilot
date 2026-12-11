@@ -1,0 +1,177 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/gin-gonic/gin"
+	"google.golang.org/api/idtoken"
+	"portfolio-copilot/pkg/contracts"
+)
+
+func TestIAPIdentityMiddlewareAndTenantIsolation(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("RequireIAP fails closed with 401 when IAP headers are absent", func(t *testing.T) {
+		srv := &Server{Store: newMockStore(), RequireIAP: true}
+		r := gin.New()
+		api := r.Group("/api", IAPIdentityMiddleware(true, ""))
+		api.GET("/holdings", srv.HandleGetHoldings)
+
+		req := httptest.NewRequest(http.MethodGet, "/api/holdings?user_id=demo_user", nil)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+
+		if w.Code != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want 401; body=%s", w.Code, w.Body.String())
+		}
+	})
+
+	t.Run("IAP caller identity overrides client-supplied user_id and isolates tenants", func(t *testing.T) {
+		ms := newMockStore()
+		ms.holdings["seed_sa_001"] = &contracts.HoldingsSnapshot{
+			UserID:        "seed_sa_001",
+			TotalValueUSD: ptrFloat64(999999),
+			CashUSD:       ptrFloat64(50000),
+			Positions:     []contracts.Position{{Ticker: "SECRET", Quantity: 100}},
+		}
+		ms.holdings["107691503500061507151"] = &contracts.HoldingsSnapshot{
+			UserID:        "107691503500061507151",
+			TotalValueUSD: ptrFloat64(42000),
+			CashUSD:       ptrFloat64(2000),
+			Positions:     []contracts.Position{{Ticker: "VTI", Quantity: 100}},
+		}
+
+		srv := &Server{Store: ms, RequireIAP: true}
+		r := gin.New()
+		api := r.Group("/api", IAPIdentityMiddleware(true, ""))
+		api.GET("/holdings", srv.HandleGetHoldings)
+
+		// Even when caller explicitly asks for ?user_id=seed_sa_001, IAP sub takes precedence.
+		req := httptest.NewRequest(http.MethodGet, "/api/holdings?user_id=seed_sa_001", nil)
+		req.Header.Set("X-Goog-Authenticated-User-ID", "accounts.google.com:107691503500061507151")
+		req.Header.Set("X-Goog-Authenticated-User-Email", "accounts.google.com:user-a@example.com")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
+		}
+		var got contracts.HoldingsSnapshot
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if got.UserID != "107691503500061507151" || len(got.Positions) != 1 || got.Positions[0].Ticker != "VTI" {
+			t.Fatalf("got holdings = %+v, want caller's VTI holdings only", got)
+		}
+
+		// A second IAP user with no stored data receives an honest empty state (zero leakage).
+		req2 := httptest.NewRequest(http.MethodGet, "/api/holdings?user_id=107691503500061507151", nil)
+		req2.Header.Set("X-Goog-Authenticated-User-ID", "accounts.google.com:200000000000000000002")
+		req2.Header.Set("X-Goog-Authenticated-User-Email", "accounts.google.com:user-b@example.com")
+		w2 := httptest.NewRecorder()
+		r.ServeHTTP(w2, req2)
+
+		if w2.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body=%s", w2.Code, w2.Body.String())
+		}
+		var got2 contracts.HoldingsSnapshot
+		if err := json.Unmarshal(w2.Body.Bytes(), &got2); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if got2.UserID != "200000000000000000002" || len(got2.Positions) != 0 || (got2.TotalValueUSD != nil && *got2.TotalValueUSD != 0) {
+			t.Fatalf("expected honest empty holdings for new IAP user, got %+v", got2)
+		}
+	})
+
+	t.Run("cryptographic IAP JWT validation rejects invalid assertions when IAP_JWT_AUDIENCE is set", func(t *testing.T) {
+		orig := validateIAPJWT
+		defer func() { validateIAPJWT = orig }()
+		validateIAPJWT = func(ctx context.Context, jwtToken, audience string) (*idtoken.Payload, error) {
+			if jwtToken == "good.jwt.token" && audience == "/projects/123/global/backendServices/456" {
+				return &idtoken.Payload{
+					Subject: "999888777",
+					Claims:  map[string]any{"email": "verified@example.com"},
+				}, nil
+			}
+			return nil, errors.New("invalid signature")
+		}
+
+		srv := &Server{Store: newMockStore(), RequireIAP: true, IAPJWTAudience: "/projects/123/global/backendServices/456"}
+		r := gin.New()
+		api := r.Group("/api", IAPIdentityMiddleware(true, srv.IAPJWTAudience))
+		api.GET("/me", srv.HandleGetMe)
+
+		// Invalid JWT -> 401
+		badReq := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+		badReq.Header.Set("X-Goog-IAP-JWT-Assertion", "bad.jwt.token")
+		wBad := httptest.NewRecorder()
+		r.ServeHTTP(wBad, badReq)
+		if wBad.Code != http.StatusUnauthorized {
+			t.Fatalf("invalid JWT status = %d, want 401", wBad.Code)
+		}
+
+		// Valid JWT -> 200 with verified sub & email
+		goodReq := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+		goodReq.Header.Set("X-Goog-IAP-JWT-Assertion", "good.jwt.token")
+		wGood := httptest.NewRecorder()
+		r.ServeHTTP(wGood, goodReq)
+		if wGood.Code != http.StatusOK {
+			t.Fatalf("valid JWT status = %d, want 200; body=%s", wGood.Code, wGood.Body.String())
+		}
+		var me UserIdentity
+		if err := json.Unmarshal(wGood.Body.Bytes(), &me); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if me.UserID != "999888777" || me.Email != "verified@example.com" || me.FirstName != "Verified" {
+			t.Fatalf("got /api/me = %+v", me)
+		}
+	})
+
+	t.Run("HITL resume blocks cross-tenant action approval", func(t *testing.T) {
+		ms := newMockStore()
+		ms.proposedActions["act-user-a"] = &contracts.ProposedAction{
+			ActionID:  "act-user-a",
+			UserID:    "1111111111",
+			SessionID: "sess-a",
+			Type:      contracts.ActionTypeTrade,
+			Ticker:    "VTI",
+			Side:      contracts.ActionSideBuy,
+			Quantity:  5,
+			OrderType: contracts.OrderTypeMarket,
+			Status:    contracts.ActionStatusPendingApproval,
+		}
+		srv := &Server{Store: ms, RequireIAP: true}
+		r := gin.New()
+		api := r.Group("/api", IAPIdentityMiddleware(true, ""))
+		api.POST("/plan/resume", func(c *gin.Context) {
+			var req PlanRequest
+			if err := c.ShouldBindJSON(&req); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			srv.HandlePlanResumeA2A(c, req)
+		})
+
+		body := `{"user_id":"1111111111","interrupt_id":"act-user-a","payload":{"decision":"approve"}}`
+		req := httptest.NewRequest(http.MethodPost, "/api/plan/resume", bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Goog-Authenticated-User-ID", "accounts.google.com:2222222222")
+		req.Header.Set("X-Goog-Authenticated-User-Email", "accounts.google.com:attacker@example.com")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+
+		if !strings.Contains(w.Body.String(), "does not belong to the authenticated user") {
+			t.Fatalf("expected ownership rejection SSE error, got: %s", w.Body.String())
+		}
+		if ms.proposedActions["act-user-a"].Status != contracts.ActionStatusPendingApproval {
+			t.Fatalf("action status mutated by non-owner: %s", ms.proposedActions["act-user-a"].Status)
+		}
+	})
+}

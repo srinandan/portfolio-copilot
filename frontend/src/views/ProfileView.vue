@@ -1178,6 +1178,7 @@ import type {
 } from '../types';
 import { apiService } from '../services/api';
 import { deriveRiskTolerance, getDefaultAllocationBands } from '../services/onboarding';
+import { loadUserIdentity } from '../services/userIdentity';
 
 const router = useRouter();
 
@@ -1609,6 +1610,7 @@ async function handleSave() {
       initialProfileSnapshot.value = JSON.parse(JSON.stringify(profileRes.profile));
       populateUserProfile(profileRes.profile);
     }
+    void loadUserIdentity(true);
 
     const [primaryGoal, ...additionalGoals] = goals.value;
     const ipsResult: Record<string, unknown> = {

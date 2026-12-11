@@ -57,6 +57,48 @@
       @file-selected="onFileSelected"
     />
 
+    <!-- Sample Data Reference Links (GitHub raw fixtures) -->
+    <section
+      class="bg-surface-container-lowest rounded-xl border border-outline-variant shadow-sheet p-md md:p-lg flex flex-col gap-3"
+      data-testid="sample-data-links"
+    >
+      <div class="flex flex-col sm:flex-row sm:items-baseline justify-between gap-2">
+        <div>
+          <h2 class="font-sans text-body font-semibold text-on-surface">Ready-to-use sample files</h2>
+          <p class="font-sans text-meta text-on-surface-variant max-w-[65ch]">
+            Download any canonical fixture from GitHub and upload it above. Uploaded files are scoped strictly to your signed-in account.
+          </p>
+        </div>
+        <a
+          :href="githubTestdataDirUrl"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="font-sans text-meta font-medium text-primary hover:text-primary-fixed inline-flex items-center gap-1 shrink-0 transition-colors duration-150 ease-desk"
+        >
+          <span>Browse testdata on GitHub</span>
+          <span class="material-symbols-outlined text-[15px]" aria-hidden="true">open_in_new</span>
+        </a>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+        <a
+          v-for="item in sampleDataLinks"
+          :key="item.filename"
+          :href="item.rawUrl"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="rounded-lg border border-outline-variant bg-surface-container-low/40 hover:bg-surface-container-low hover:border-primary/40 px-3.5 py-2.5 flex flex-col gap-0.5 transition-colors duration-150 ease-desk"
+          data-testid="sample-fixture-link"
+        >
+          <span class="font-sans text-meta font-semibold text-on-surface flex items-center justify-between gap-2">
+            <span class="truncate">{{ item.filename }}</span>
+            <span class="material-symbols-outlined text-[15px] text-primary shrink-0" aria-hidden="true">download</span>
+          </span>
+          <span class="font-sans text-meta text-on-surface-variant">{{ item.documentType }}</span>
+        </a>
+      </div>
+    </section>
+
     <!-- Document History Ledger -->
     <section class="bg-surface-container-lowest rounded-xl border border-outline-variant shadow-sheet overflow-hidden flex flex-col">
       <div class="px-lg py-4 border-b border-outline-variant flex items-center justify-between gap-md">
@@ -136,6 +178,10 @@ import type { DocumentItem } from '../types';
 import { apiService } from '../services/api';
 import UploadDropzone from '../components/documents/UploadDropzone.vue';
 import StatusPill from '../components/common/StatusPill.vue';
+import { SAMPLE_DATA_LINKS, GITHUB_TESTDATA_DIR_URL } from '../services/sampleData';
+
+const sampleDataLinks = SAMPLE_DATA_LINKS;
+const githubTestdataDirUrl = GITHUB_TESTDATA_DIR_URL;
 
 const documents = ref<DocumentItem[]>([]);
 const loading = ref(false);

@@ -48,6 +48,21 @@
           <p class="font-sans text-body text-on-surface-variant max-w-[60ch]">
             Ask Portfolio Copilot about portfolio drift, spending anomalies, or equity suitability, or draft an IPS-checked trade for review.
           </p>
+          <p
+            v-if="holdingsLoaded && holdings.positions.length === 0 && holdings.total_value_usd === 0"
+            class="font-sans text-meta text-on-surface-variant max-w-[65ch]"
+            data-testid="empty-account-hint"
+          >
+            Your workspace is empty. Upload your statements on
+            <a href="/documents" class="font-medium text-primary hover:text-primary-fixed underline underline-offset-2">Documents</a>,
+            or download ready-to-use sample files from
+            <a
+              :href="githubTestdataDirUrl"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="font-medium text-primary hover:text-primary-fixed underline underline-offset-2"
+            >GitHub testdata</a>.
+          </p>
         </header>
 
         <div class="flex flex-col gap-2.5">
@@ -223,7 +238,10 @@ import Button from '../components/common/Button.vue';
 import MarkdownContent from '../components/common/MarkdownContent.vue';
 import { formatAgentResponse, unwrapRationale } from '../services/agentResponse';
 import { startSpan, runWithSpan } from '../services/tracing';
+import { GITHUB_TESTDATA_DIR_URL } from '../services/sampleData';
 
+const githubTestdataDirUrl = GITHUB_TESTDATA_DIR_URL;
+const holdingsLoaded = ref(false);
 const holdings = ref<HoldingsSnapshot>({
   total_value_usd: 0,
   cash_usd: 0,
@@ -235,7 +253,7 @@ const inputPrompt = ref('');
 const lastPrompt = ref('');
 const isStreaming = ref(false);
 const currentSessionId = ref<string | undefined>(undefined);
-const currentUserId = ref('demo_user');
+const currentUserId = computed(() => (userIdentity.value?.user_id || '').trim() || 'demo_user');
 const streamEndEl = ref<HTMLElement | null>(null);
 
 const PENDING_AUTH_STORAGE_KEY = 'pc_pending_auth_resume';
@@ -325,6 +343,8 @@ onMounted(async () => {
     holdings.value = data;
   } catch {
     // Fallback initialized above
+  } finally {
+    holdingsLoaded.value = true;
   }
 
   const params = new URLSearchParams(window.location.search);
