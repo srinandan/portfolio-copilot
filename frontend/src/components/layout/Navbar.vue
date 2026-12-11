@@ -65,19 +65,40 @@
         </router-link>
       </nav>
 
-      <!-- Mobile Menu Toggle -->
-      <button
-        type="button"
-        class="md:hidden inline-flex items-center justify-center w-10 h-10 rounded-md text-on-surface hover:bg-surface-container-low transition-colors duration-200 ease-desk"
-        :aria-expanded="mobileMenuOpen"
-        aria-label="Toggle navigation menu"
-        data-testid="mobile-nav-toggle"
-        @click="mobileMenuOpen = !mobileMenuOpen"
-      >
-        <span class="material-symbols-outlined text-[22px]" aria-hidden="true">
-          {{ mobileMenuOpen ? 'close' : 'menu' }}
-        </span>
-      </button>
+      <!-- Right Slot: Subtle User Identity Chip (desktop) + Mobile Menu Toggle -->
+      <div class="flex items-center gap-2 shrink-0">
+        <router-link
+          v-if="userFirstName"
+          to="/profile"
+          :title="userTooltip"
+          class="hidden md:inline-flex items-center gap-2 pl-1.5 pr-3 py-1 rounded-full border border-outline-variant bg-surface-container-low/60 hover:bg-surface-container-low text-on-surface transition-colors duration-150 ease-desk"
+          data-testid="navbar-user-chip"
+        >
+          <span
+            class="w-6 h-6 rounded-full bg-primary text-on-primary font-sans text-meta font-semibold inline-flex items-center justify-center shrink-0"
+            aria-hidden="true"
+          >
+            {{ userInitial }}
+          </span>
+          <span class="font-sans text-meta font-medium text-on-surface max-w-[14ch] truncate">
+            {{ userFirstName }}
+          </span>
+        </router-link>
+
+        <!-- Mobile Menu Toggle -->
+        <button
+          type="button"
+          class="md:hidden inline-flex items-center justify-center w-10 h-10 rounded-md text-on-surface hover:bg-surface-container-low transition-colors duration-200 ease-desk"
+          :aria-expanded="mobileMenuOpen"
+          aria-label="Toggle navigation menu"
+          data-testid="mobile-nav-toggle"
+          @click="mobileMenuOpen = !mobileMenuOpen"
+        >
+          <span class="material-symbols-outlined text-[22px]" aria-hidden="true">
+            {{ mobileMenuOpen ? 'close' : 'menu' }}
+          </span>
+        </button>
+      </div>
     </div>
 
     <!-- Mobile Navigation Drawer -->
@@ -87,6 +108,24 @@
       class="md:hidden bg-surface-container-lowest border-t border-outline-variant px-4 py-2 flex flex-col divide-y divide-outline-variant/60"
       data-testid="mobile-nav-drawer"
     >
+      <div
+        v-if="userFirstName"
+        class="py-2.5 px-2 flex items-center gap-2.5"
+        data-testid="mobile-nav-user"
+      >
+        <span
+          class="w-6 h-6 rounded-full bg-primary text-on-primary font-sans text-meta font-semibold inline-flex items-center justify-center shrink-0"
+          aria-hidden="true"
+        >
+          {{ userInitial }}
+        </span>
+        <div class="min-w-0">
+          <p class="font-sans text-meta font-semibold text-on-surface truncate">{{ userFirstName }}</p>
+          <p v-if="userIdentity.email" class="font-sans text-meta text-on-surface-variant truncate">
+            {{ userIdentity.email }}
+          </p>
+        </div>
+      </div>
       <router-link
         v-for="item in navItems"
         :key="item.path"
@@ -111,12 +150,22 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from 'vue';
+import { ref, computed, onMounted, onUnmounted } from 'vue';
 import { useRoute } from 'vue-router';
+import { userIdentity, loadUserIdentity } from '../../services/userIdentity';
 
 const route = useRoute();
 const mobileMenuOpen = ref(false);
 const isScrolled = ref(false);
+
+const userFirstName = computed(() => (userIdentity.value?.first_name || '').trim());
+const userInitial = computed(() => (userFirstName.value ? userFirstName.value[0].toUpperCase() : ''));
+const userTooltip = computed(() => {
+  const email = userIdentity.value?.email?.trim();
+  const fullName = userIdentity.value?.full_name?.trim();
+  if (fullName && email) return `${fullName} (${email})`;
+  return email || fullName || userFirstName.value;
+});
 
 const navItems = [
   { name: 'Dashboard', path: '/' },
@@ -137,6 +186,7 @@ function onScroll() {
 onMounted(() => {
   onScroll();
   window.addEventListener('scroll', onScroll, { passive: true });
+  void loadUserIdentity();
 });
 
 onUnmounted(() => {

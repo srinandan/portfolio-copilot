@@ -105,7 +105,7 @@ spacing:
   gutter: 24px
   margin-mobile: 16px
   margin-desktop: 32px
-  panel-split: 5 cols (42%) / 7 cols (58%)
+  chat-canvas: max-w-4xl (896px) centered under collapsible summary strip
 motion:
   easing: cubic-bezier(0.22, 1, 0.36, 1)
   fast: 150ms
@@ -157,8 +157,8 @@ Below the exempt display tokens (`brand`, `page-title`, `display-figure`), the e
 
 ## Layout, Navigation & Elevation
 
-- **Top Masthead (`Navbar.vue`):** Fixed `64px` single-line header (`max-w-7xl`) featuring a bespoke inline geometric SVG shield mark and `Newsreader` brand wordmark on the left, clean underline-indicated navigation links (`Dashboard`, `Portfolio`, `Spending`, `Documents`, `Profile`) on desktop (`>= 768px`), and a toggleable single-column mobile drawer on `< 768px`. Scroll state (`window.scrollY > 8`) adds crisp bottom separation (`shadow-nav-scrolled`). On `/onboarding`, the global navbar yields to the dedicated fixed onboarding header.
-- **Dashboard Workbench (`/`):** 12-column responsive grid on desktop (`>= 1024px`) split **5 columns (~42%)** for the Copilot Command & Governance Desk on the left and **7 columns (~58%)** for the Financial Ledger Canvas on the right. Stacks cleanly into a single column on tablet and mobile without horizontal overflow.
+- **Top Masthead (`Navbar.vue`):** Fixed `64px` single-line header (`max-w-7xl`) featuring a bespoke inline geometric SVG shield mark and `Newsreader` brand wordmark on the left, clean underline-indicated navigation links (`Dashboard`, `Portfolio`, `Spending`, `Documents`, `Profile`) on desktop (`>= 768px`), a subtle right-side first-name user chip (linking to `/profile`, showing the resolved IAP email on hover, hidden when anonymous), and a toggleable single-column mobile drawer on `< 768px`. Scroll state (`window.scrollY > 8`) adds crisp bottom separation (`shadow-nav-scrolled`). On `/onboarding`, the global navbar yields to the dedicated fixed onboarding header.
+- **Dashboard Workbench (`/`):** Copilot-first single-column layout. A slim, full-width collapsible `PortfolioSummaryBar` sits at the top of the workspace, leaving a generous centered `max-w-4xl` (`896px`) reading column for multi-turn agent responses, Markdown tables, 3LO OAuth cards, and HITL trade approval cards. The full holdings ledger, drift audit, and equity research suite remain on `/portfolio`.
 - **Elevation:** Primary sheets use `1px solid #D5DDE6` borders and a quiet hairline shadow (`0 1px 2px rgba(11, 19, 32, 0.04)`). Interactive elements expose a `2px` Cobalt (`#1E40AF`) `focus-visible` outline with `2px` offset.
 
 ## Motion & Accessibility
@@ -178,14 +178,15 @@ Below the exempt display tokens (`brand`, `page-title`, `display-figure`), the e
 ### Status Indicators (`StatusPill.vue`)
 - Compact rounded-md (`6px`) hairline-bordered semantic indicators used only for genuine governance, drift, and ingestion statuses (`PASS`, `APPROVED`, `SUCCESS`, `PENDING`, `DRIFTED`, `VIOLATION`, `REJECTED`, `FAILED`).
 
-### Copilot Desk & Prompt Directory (`DashboardView.vue`)
-- Single elevated sheet combining the prompt composer (`Enter` to run, `Shift+Enter` for newline, single primary `Run` button) above a hairline-divided **Suggested inquiries** list of clickable prompt rows with subtle arrow motion (replacing clustered pill chips).
-- Streaming responses appear in clean single-level turns below; active runs render `AnalysisProgress` and clear it once the final reply or `ApprovalCard` arrives.
+### Copilot Desk & Multi-Turn Canvas (`DashboardView.vue`)
+- **Empty state:** Opens directly into a personalized `Newsreader` greeting (`Welcome back, <FirstName>`, falling back to `Welcome back`), a one-line scope summary, and a 2-column grid of clickable **Suggested inquiries** cards.
+- **Multi-turn stream:** Appends user turns (labeled with the resolved first name or `You`) and full-width `Portfolio Copilot` response sheets across the `max-w-4xl` column. Preserves streamed agent Markdown rationale above attached HITL approval cards and renders `AnalysisProgress` while a turn is active. A top toolbar provides a **New chat** reset action.
+- **Docked composer:** Sticks cleanly to the bottom of the viewport with a compact one-line follow-up suggestions strip once a conversation is active, `Enter` to run, `Shift+Enter` for a newline, and a single primary `Run` button.
 
-### Unified Balance & Allocation Sheet (`NetWorthCard.vue`, `AssetAllocationCard.vue`)
-- On the Dashboard, `NetWorthCard` and `AssetAllocationCard` compose inside one hairline-divided white sheet (`embedded` mode) so balances and allocation read as one ledger.
-- `NetWorthCard` sets the balance in `Newsreader` `text-display-figure` with `tabular-nums`, optional cash summary, and updated timestamp.
-- `AssetAllocationCard` dynamically computes the mix from live `holdings` when available (falling back to baseline weights when empty), pairing a segmented proportion bar with a hairline-divided tabular breakdown.
+### Collapsible Portfolio Summary Bar (`PortfolioSummaryBar.vue`)
+- Slim horizontal top sheet on `/` pairing **Total Net Worth** (`Newsreader` with `tabular-nums`), **Cash**, and an inline segmented **Asset Allocation** proportion bar with top-4 legend percentages.
+- Includes a `Holdings (N)` toggle button that expands a quick-peek holdings table drawer on demand (collapsed by default) alongside a direct `Full portfolio →` link to `/portfolio`.
+- `NetWorthCard.vue` and `AssetAllocationCard.vue` remain available as reusable standalone/embedded ledger sheets.
 
 ### Top Holdings Ledger (`TopHoldingsTable.vue`)
 - Institutional HTML `<table>` inside a single hairline-bordered sheet with square ticker monograms, sentence-case column headers (`Holding`, `Asset class`, `Shares`, `Market value`), and right-aligned tabular figures.
@@ -197,7 +198,9 @@ Below the exempt display tokens (`brand`, `page-title`, `display-figure`), the e
 - Single-ticker lookup panel integrated with an embedded hairline-separated recommendation sheet showing direction indicator, 3-column hairline-divided DCF valuation strip (`Price`, `Intrinsic (DCF)`, `Upside`), rationale prose (`<= 65ch`), side-by-side Suitability and Key risks columns, and advisory disclaimers.
 
 ### Human-in-the-Loop Approval Card (`ApprovalCard.vue`)
-- Elevated governance sheet accented with a `4px` Maritime Navy left border (`border-l-primary`), displaying Action ID, status indicator, a 3-column hairline-divided trade ticket (`Ticker`, `Side`, `Quantity`), rationale, hairline-divided Policy safety checklist (`PASS`/`FAIL`), inline Edit form, and Approve / Reject / Edit footer controls.
+- Elevated governance sheet accented with a `4px` semantic left border (`border-l-primary` while pending and compliant, `border-l-error` when the Reviewer flags a violation or the trade is rejected, `border-l-tertiary` once approved/executed).
+- Displays a clear state title, Action ID, status indicator, a hairline-divided hero trade ticket (`Ticker`, `Side`, `Quantity`, plus `Order type` and `Estimated value` when present), trade rationale, a dedicated **Independent Reviewer Verdict** section header (with pass/fail count, IPS version, overall verdict pill, and itemized rule results with optional detail text), an inline Edit form, and Approve Trade / Reject / Edit footer controls.
+- Once approved or rejected, completed cards collapse by default to a compact one-line trade summary plus completed banner, with a **Details** toggle to inspect the full ticket and Reviewer verdict without crowding later conversation turns.
 
 ### Analysis Progress Stepper (`AnalysisProgress.vue`)
 - Live pipeline list rendered inside an active agent turn with a Cobalt spinning indicator, tabular elapsed timer, and per-stage rows (`running`, `done`, `skipped`, `failed`, `pending`). Clears automatically when the turn completes or pauses for approval.

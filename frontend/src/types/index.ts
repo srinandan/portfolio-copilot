@@ -2,6 +2,13 @@ export interface HealthStatus {
   status: string;
 }
 
+export interface UserIdentity {
+  first_name: string;
+  full_name?: string;
+  email?: string;
+  source: 'profile' | 'iap' | 'default' | 'anonymous' | string;
+}
+
 export interface Position {
   ticker: string;
   name?: string;
@@ -39,6 +46,7 @@ export interface RuleResult {
   rule_id: string;
   description: string;
   passed: boolean;
+  detail?: string;
 }
 
 export interface ReviewerVerdict {
@@ -47,6 +55,15 @@ export interface ReviewerVerdict {
   rule_results: RuleResult[];
   overall_pass: boolean;
   requires_human_approval: boolean;
+  ips_version_checked_against?: {
+    ips_id: string;
+    version: number;
+  };
+  reviewer_skill_version?: {
+    skill_name: string;
+    skill_version: string;
+  };
+  reviewed_at?: string;
 }
 
 export type ActionType = 'trade' | 'transfer' | 'rebalance' | 'TRADE' | 'TRANSFER' | 'REBALANCE';
@@ -78,6 +95,7 @@ export interface ProposedAction {
   side?: ActionSide;
   quantity?: number;
   order_type?: string;
+  account_type?: string;
   estimated_price_usd?: number;
   estimated_value_usd?: number;
   rationale: string;

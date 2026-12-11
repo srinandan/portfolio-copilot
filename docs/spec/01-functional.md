@@ -56,7 +56,8 @@ Validates drafted trade proposals against the active IPS and concentration limit
 
 ## Human Approval Gate
 
-- The Go BFF stages drafted actions in Firestore as `pending_approval` and renders a structured `<ApprovalCard />` with itemized rule checks for approve, edit, or reject actions.
+- The main `/` workspace provides a Copilot-first, multi-turn conversation canvas under a slim collapsible portfolio summary strip (with full holdings, drift bands, and equity analysis on `/portfolio`) and personalizes greetings, chat labels, and navigation chrome via `GET /api/me` (`UserProfile.full_name` with Cloud Run IAP email fallback; see [ADR-0037](../adr/0037-copilot-first-chat-workspace-and-iap-identity.md)).
+- The Go BFF stages drafted actions in Firestore as `pending_approval` and renders an elevated `<ApprovalCard />` with an expanded trade ticket, an **Independent Reviewer Verdict** summary over itemized IPS rule checks, and approve, edit, or reject actions (collapsing to a compact summary once completed).
 - Only after explicit human confirmation does `frontend/server/hitl.go` re-verify IPS rules and submit an order to Alpaca's paper trading API. Neither agent service holds write permissions or brokerage secrets.
 
 ## Skills and Governance

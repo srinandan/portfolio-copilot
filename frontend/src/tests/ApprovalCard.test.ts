@@ -162,4 +162,66 @@ describe('ApprovalCard.vue', () => {
     expect(banner.textContent).toContain('REJECTED: Trade Aborted');
     expect(screen.queryByTestId('action-buttons')).toBeNull();
   });
+
+  it('renders expanded trade ticket details and Independent Reviewer Verdict metadata when provided', () => {
+    const richAction: ProposedAction = {
+      ...mockAction,
+      order_type: 'market',
+      estimated_price_usd: 185.5,
+      estimated_value_usd: 1855
+    };
+    const richVerdict: ReviewerVerdict = {
+      ...mockVerdict,
+      overall_pass: false,
+      ips_version_checked_against: { ips_id: 'ips-1', version: 3 },
+      rule_results: [
+        {
+          rule_id: 'concentration_limit',
+          description: 'Single-position concentration cap',
+          passed: false,
+          detail: 'Post-trade AAPL weight 18.2% exceeds 15% IPS cap.'
+        }
+      ]
+    };
+
+    render(ApprovalCard, {
+      props: { action: richAction, verdict: richVerdict }
+    });
+
+    expect(screen.getByText('Market')).toBeDefined();
+    expect(screen.getByText('$1,855.00')).toBeDefined();
+    expect(screen.getByText('@ $185.50')).toBeDefined();
+    expect(screen.getByText('Independent Reviewer Verdict')).toBeDefined();
+    expect(screen.getByText(/1 of 1 IPS policy checks failed/)).toBeDefined();
+    expect(screen.getByText(/IPS v3/)).toBeDefined();
+    expect(screen.getByText('Post-trade AAPL weight 18.2% exceeds 15% IPS cap.')).toBeDefined();
+    expect(screen.getByTestId('approval-card').className).toContain('border-l-error');
+  });
+
+  it('collapses completed cards to a compact summary and toggles full details on demand', async () => {
+    const approvedAction: ProposedAction = {
+      ...mockAction,
+      order_type: 'limit',
+      estimated_value_usd: 2500,
+      status: 'approved'
+    };
+
+    render(ApprovalCard, {
+      props: { action: approvedAction, verdict: mockVerdict }
+    });
+
+    expect(screen.getByTestId('completed-compact-summary')).toBeDefined();
+    expect(screen.queryByTestId('reviewer-verdict-section')).toBeNull();
+
+    const toggle = screen.getByTestId('btn-toggle-completed-details');
+    await fireEvent.click(toggle);
+
+    expect(screen.queryByTestId('completed-compact-summary')).toBeNull();
+    expect(screen.getByTestId('reviewer-verdict-section')).toBeDefined();
+    expect(screen.getByTestId('trade-ticket-grid')).toBeDefined();
+
+    await fireEvent.click(toggle);
+    expect(screen.getByTestId('completed-compact-summary')).toBeDefined();
+    expect(screen.queryByTestId('reviewer-verdict-section')).toBeNull();
+  });
 });

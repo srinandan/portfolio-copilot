@@ -22,7 +22,7 @@ When you submit a goal, the copilot agent discovers authorized skills from Agent
 - **Dynamic skill discovery:** All 8 runtime skills live in Agent Registry. Adding, updating, or revoking a skill takes effect on the next turn without redeploying containers.
 - **Read-only MCP server:** The dedicated Cloud Run MCP service exposes 7 deterministic portfolio math and inspection tools under a viewer-only service account with no write access or brokerage secrets.
 - **Delegated OAuth 3LO bindings:** The copilot agent discovers bound MCP servers through Agent Registry Bindings backed by a PKCE S256 Auth Manager provider, pairing Cloud Run IAM with per-user OBO credentials.
-- **Two-agent segregation of duties:** An independent read-only reviewer agent and a fail-closed Go IPS rule engine audit drafted trades before they reach the human approval card. Only the trusted Go BFF holds Alpaca paper secrets and Firestore write permissions.
+- **Two-agent segregation of duties:** An independent read-only reviewer agent and a fail-closed Go IPS rule engine audit drafted trades before they reach the human approval card, surfaced in a Copilot-first multi-turn workspace with an explicit Independent Reviewer Verdict and a collapsible portfolio summary bar. Only the trusted Go BFF holds Alpaca paper secrets and Firestore write permissions.
 - **Document and data ingestion:** The backend streams bank transaction CSVs into BigQuery with deduplication, stores versioned IPS and portfolio snapshots in Firestore, and parses Form W-2 PDFs with Document AI using automatic SSN masking.
 - **Advisory equity research:** A synchronous Go endpoint computes DCF valuations from SEC EDGAR fundamentals and evaluates suitability against the active IPS.
 

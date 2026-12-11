@@ -4,10 +4,18 @@ import DashboardView from '../views/DashboardView.vue';
 import PortfolioView from '../views/PortfolioView.vue';
 import DocumentsView from '../views/DocumentsView.vue';
 import { apiService } from '../services/api';
+import { resetUserIdentity } from '../services/userIdentity';
 
 describe('Frontend Views', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    resetUserIdentity();
+    vi.spyOn(apiService, 'getMe').mockResolvedValue({
+      first_name: 'Alex',
+      full_name: 'Alex Mercer',
+      email: 'alex@example.com',
+      source: 'profile'
+    });
     vi.spyOn(apiService, 'getDocuments').mockResolvedValue([
       {
         id: 'doc-1',
@@ -147,18 +155,22 @@ describe('Frontend Views', () => {
     expect(window.location.search).toBe('');
   });
 
-  it('DashboardView renders prompt trigger, empty state, and financial canvas', async () => {
+  it('DashboardView renders prompt trigger, personalized empty state, and compact portfolio summary bar', async () => {
     render(DashboardView);
     expect(screen.getByTestId('btn-trigger-plan')).toBeDefined();
+    expect(screen.getByTestId('portfolio-summary-bar')).toBeDefined();
     expect(screen.getByText('Total Net Worth')).toBeDefined();
     expect(screen.getByText('Asset Allocation')).toBeDefined();
 
-    // Before any turn runs, the dashboard shows a real empty state — no fake
-    // demo message. The approval card only appears when a real HITL event
-    // arrives.
+    // Before any turn runs, the dashboard shows a personalized empty state — no fake
+    // demo message. The approval card only appears when a real HITL event arrives.
     expect(screen.getByTestId('dashboard-empty-state')).toBeDefined();
     expect(screen.queryByTestId('approval-card')).toBeNull();
     expect(screen.getAllByTestId('example-prompt').length).toBeGreaterThan(0);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('welcome-heading').textContent).toContain('Welcome back, Alex');
+    });
   });
 
   it('DashboardView triggers live plan, streams SSE events, and renders new HITL approval card', async () => {
@@ -285,11 +297,12 @@ describe('Frontend Views', () => {
     });
   });
 
-  it('DashboardView clears previous agent responses when the user starts a new interaction', async () => {
+  it('DashboardView preserves multi-turn history and resets cleanly on New chat', async () => {
     let callCount = 0;
     vi.spyOn(apiService, 'streamPlan').mockImplementation(async (_req, onEvent) => {
       callCount += 1;
       onEvent({
+        session_id: 'sess-multi-1',
         author: 'portfolio_copilot_planner',
         output: [`Turn ${callCount} response`]
       });
@@ -304,11 +317,64 @@ describe('Frontend Views', () => {
       expect(screen.getByText(/Turn 1 response/)).toBeDefined();
     });
 
-    // Turn 2: should clear Turn 1 message and show Turn 2 message
-    await fireEvent.click(prompts[1]);
+    // User turn label uses resolved first name
+    const senders = screen.getAllByTestId('message-sender');
+    expect(senders[0].textContent?.trim()).toBe('Alex');
+
+    // Turn 2: appends alongside Turn 1 in a multi-turn thread
+    const followUpPrompts = screen.getAllByTestId('example-prompt');
+    await fireEvent.click(followUpPrompts[1]);
     await waitFor(() => {
+      expect(screen.getByText(/Turn 1 response/)).toBeDefined();
       expect(screen.getByText(/Turn 2 response/)).toBeDefined();
+    });
+
+    // Clicking New chat resets back to the empty state
+    await fireEvent.click(screen.getByTestId('btn-new-chat'));
+    await waitFor(() => {
+      expect(screen.getByTestId('dashboard-empty-state')).toBeDefined();
       expect(screen.queryByText(/Turn 1 response/)).toBeNull();
+    });
+  });
+
+  it('DashboardView preserves streamed agent prose above an HITL approval card', async () => {
+    vi.spyOn(apiService, 'streamPlan').mockImplementation(async (_req, onEvent) => {
+      onEvent({
+        session_id: 'sess_prose_hitl',
+        content: { parts: [{ text: 'Your US equities are 6.4% underweight relative to your IPS band.' }] }
+      });
+      onEvent({
+        id: 'int_prose_1',
+        invocation_id: 'inv_prose_1',
+        session_id: 'sess_prose_hitl',
+        kind: 'hitl_approval_request',
+        action: {
+          action_id: 'act_prose_1',
+          session_id: 'sess_prose_hitl',
+          type: 'trade',
+          ticker: 'VTI',
+          side: 'buy',
+          quantity: 15,
+          rationale: 'Rebalance US equities toward 55% IPS target',
+          status: 'pending_approval'
+        },
+        reviewer_verdict: {
+          verdict_id: 'verd_prose_1',
+          action_id: 'act_prose_1',
+          overall_pass: true,
+          requires_human_approval: true,
+          rule_results: [{ rule_id: 'ips_band', description: 'Moves closer to IPS target', passed: true }]
+        }
+      });
+    });
+
+    render(DashboardView);
+    await fireEvent.click(screen.getAllByTestId('example-prompt')[2]);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Your US equities are 6\.4% underweight/)).toBeDefined();
+      expect(screen.getByTestId('approval-card')).toBeDefined();
+      expect(screen.getByText('Independent Reviewer Verdict')).toBeDefined();
     });
   });
 

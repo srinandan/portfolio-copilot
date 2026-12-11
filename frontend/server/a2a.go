@@ -35,6 +35,9 @@ type PlanRequest struct {
 	InterruptID  string            `json:"interrupt_id,omitempty"`
 	Payload      json.RawMessage   `json:"payload,omitempty"`
 	TraceContext map[string]string `json:"trace_context,omitempty"`
+	// DisplayName is populated server-side from UserProfile / IAP identity so
+	// the agent addresses the user naturally without echoing internal user_id.
+	DisplayName string `json:"-"`
 }
 
 func logAndWriteSSEError(ctx *gin.Context, msg string, kv ...any) {
@@ -160,7 +163,17 @@ func (c *A2AClient) targetAudience() string {
 func (c *A2AClient) sendStreamingMessage(ctx context.Context, req PlanRequest) (*http.Response, error) {
 	promptText := req.Message
 	if req.UserID != "" && !strings.Contains(promptText, req.UserID) {
-		promptText = fmt.Sprintf("[Context: user_id=%s]\n%s", req.UserID, req.Message)
+		if req.DisplayName != "" {
+			promptText = fmt.Sprintf(
+				"[Context: user_id=%s (internal storage key for MCP/SQL tool calls only; never mention user_id in your response); user_name=%s]\n%s",
+				req.UserID, req.DisplayName, req.Message,
+			)
+		} else {
+			promptText = fmt.Sprintf(
+				"[Context: user_id=%s (internal storage key for MCP/SQL tool calls only; never mention user_id in your response)]\n%s",
+				req.UserID, req.Message,
+			)
+		}
 	}
 	msg := map[string]any{
 		"messageId": uuid.NewString(),
@@ -232,6 +245,7 @@ func (s *Server) HandlePlanA2A(ctx *gin.Context, req PlanRequest) {
 		return
 	}
 	req.UserID = validUID
+	req.DisplayName = s.resolveUserIdentity(ctx, validUID).FirstName
 
 	ctx.Writer.Header().Set("Content-Type", "text/event-stream")
 	ctx.Writer.Header().Set("Cache-Control", "no-cache")

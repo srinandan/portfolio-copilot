@@ -39,6 +39,30 @@ describe('ApiService', () => {
     await expect(service.checkHealth()).rejects.toThrow('Health check failed with status 500');
   });
 
+  it('getMe calls /api/me with no-store and returns UserIdentity', async () => {
+    const mockMe = { first_name: 'Alex', full_name: 'Alex Mercer', email: 'alex@example.com', source: 'profile' };
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: () => Promise.resolve(mockMe)
+    });
+
+    const result = await service.getMe();
+    expect(globalThis.fetch).toHaveBeenCalledWith(
+      'http://localhost:8080/api/me?user_id=demo_user',
+      withTraceparent({ cache: 'no-store' })
+    );
+    expect(result).toEqual(mockMe);
+  });
+
+  it('getMe throws error when response is not ok', async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 502
+    });
+
+    await expect(service.getMe()).rejects.toThrow('Get current user identity failed with status 502');
+  });
+
   it('getHoldings fetches holdings data', async () => {
     const mockHoldings = {
       user_id: 'usr_test',

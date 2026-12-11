@@ -58,6 +58,7 @@ func main() {
 	})
 
 	// Data endpoints for frontend
+	r.GET("/api/me", srv.HandleGetMe)
 	r.GET("/api/holdings", srv.HandleGetHoldings)
 	r.GET("/api/spending_report", srv.HandleGetSpendingReport)
 	r.GET("/api/drift_report", srv.HandleGetDriftReport)

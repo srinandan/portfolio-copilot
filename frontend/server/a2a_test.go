@@ -118,7 +118,7 @@ func TestHandlePlanA2A_Validation(t *testing.T) {
 
 func TestHandlePlanA2A_StreamingNarrativeAndToolProgress(t *testing.T) {
 	var gotAuthHeader, gotA2AVersion string
-	var gotRPCMethod string
+	var gotRPCMethod, gotPromptText string
 	fakeAgent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/a2a" {
 			t.Errorf("unexpected path %q", r.URL.Path)
@@ -131,6 +131,15 @@ func TestHandlePlanA2A_StreamingNarrativeAndToolProgress(t *testing.T) {
 			t.Errorf("decode RPC body: %v", err)
 		}
 		gotRPCMethod, _ = rpc["method"].(string)
+		if params, ok := rpc["params"].(map[string]any); ok {
+			if msg, ok := params["message"].(map[string]any); ok {
+				if parts, ok := msg["parts"].([]any); ok && len(parts) > 0 {
+					if p0, ok := parts[0].(map[string]any); ok {
+						gotPromptText, _ = p0["text"].(string)
+					}
+				}
+			}
+		}
 
 		w.Header().Set("Content-Type", "text/event-stream")
 		flusher, _ := w.(http.Flusher)
@@ -150,8 +159,10 @@ func TestHandlePlanA2A_StreamingNarrativeAndToolProgress(t *testing.T) {
 	}))
 	defer fakeAgent.Close()
 
+	ms := newMockStore()
+	ms.profiles["demo_user"] = &contracts.UserProfile{UserID: "demo_user", FullName: "Alex Mercer"}
 	srv := &Server{
-		Store: newMockStore(),
+		Store: ms,
 		Agent: &A2AClient{
 			baseURL:     fakeAgent.URL,
 			iapAudience: "aud-123",
@@ -183,6 +194,11 @@ func TestHandlePlanA2A_StreamingNarrativeAndToolProgress(t *testing.T) {
 	}
 	if gotRPCMethod != "SendStreamingMessage" {
 		t.Errorf("RPC method = %q, want SendStreamingMessage", gotRPCMethod)
+	}
+	if !strings.Contains(gotPromptText, "user_id=demo_user") ||
+		!strings.Contains(gotPromptText, "never mention user_id") ||
+		!strings.Contains(gotPromptText, "user_name=Alex") {
+		t.Errorf("prompt text = %q, want internal user_id framing and user_name=Alex", gotPromptText)
 	}
 
 	events := parseSSEEvents(t, w.Body.String())
