@@ -36,7 +36,10 @@ func (s *Server) HandleGetMe(c *gin.Context) {
 	}
 
 	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, s.resolveUserIdentity(c, userID))
+}
 
+func (s *Server) resolveUserIdentity(c *gin.Context, userID string) UserIdentity {
 	iapEmail := extractIAPEmail(c)
 	var profileFullName, profileEmail string
 
@@ -65,29 +68,27 @@ func (s *Server) HandleGetMe(c *gin.Context) {
 		if s.Store == nil {
 			source = "default"
 		}
-		c.JSON(http.StatusOK, UserIdentity{
+		return UserIdentity{
 			FirstName: first,
 			FullName:  profileFullName,
 			Email:     email,
 			Source:    source,
-		})
-		return
+		}
 	}
 
 	if first := extractFirstNameFromEmail(iapEmail); first != "" {
-		c.JSON(http.StatusOK, UserIdentity{
+		return UserIdentity{
 			FirstName: first,
 			Email:     iapEmail,
 			Source:    "iap",
-		})
-		return
+		}
 	}
 
-	c.JSON(http.StatusOK, UserIdentity{
+	return UserIdentity{
 		FirstName: "",
 		Email:     email,
 		Source:    "anonymous",
-	})
+	}
 }
 
 // extractIAPEmail extracts the authenticated caller email forwarded by Cloud Run
