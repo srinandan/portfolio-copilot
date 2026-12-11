@@ -36,11 +36,12 @@ func (s *Server) HandleAnalyzeEquity(ctx *gin.Context) {
 	if userID == "" {
 		userID = ctx.DefaultQuery("user_id", "demo_user")
 	}
-	validUID, err := validateUserID(userID)
+	caller, statusCode, err := s.resolveRequestUser(ctx, userID)
 	if err != nil {
-		ctx.JSON(http.StatusBadRequest, gin.H{"error": "invalid user_id parameter"})
+		ctx.JSON(statusCode, gin.H{"error": err.Error()})
 		return
 	}
+	validUID := caller.UserID
 
 	if s.Store == nil {
 		ctx.JSON(http.StatusServiceUnavailable, gin.H{"error": "Firestore store is not configured"})

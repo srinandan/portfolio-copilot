@@ -54,19 +54,25 @@ type ToolSpec struct {
 
 // Dependencies holds the read-only data and market providers for the MCP server.
 type Dependencies struct {
-	Store        ReadStore
-	Fundamentals market.FundamentalsProvider
-	Quotes       market.QuoteProvider
-	Now          func() time.Time
+	Store                   ReadStore
+	Fundamentals            market.FundamentalsProvider
+	Quotes                  market.QuoteProvider
+	Now                     func() time.Time
+	EnforceOBOAuth          bool
+	AllowHeadlessIAMCallers bool
+	TokenVerifier           TokenVerifier
 }
 
 // Server serves Portfolio Copilot's read-only domain tools over MCP Streamable HTTP (JSON-RPC 2.0).
 type Server struct {
-	store        ReadStore
-	fundamentals market.FundamentalsProvider
-	quotes       market.QuoteProvider
-	nowFn        func() time.Time
-	tools        []ToolDefinition
+	store                   ReadStore
+	fundamentals            market.FundamentalsProvider
+	quotes                  market.QuoteProvider
+	nowFn                   func() time.Time
+	tools                   []ToolDefinition
+	enforceOBOAuth          bool
+	allowHeadlessIAMCallers bool
+	tokenVerifier           TokenVerifier
 }
 
 // New constructs a read-only MCP Server.
@@ -83,12 +89,19 @@ func New(deps Dependencies) *Server {
 	if nowFn == nil {
 		nowFn = func() time.Time { return time.Now().UTC() }
 	}
+	verifier := deps.TokenVerifier
+	if deps.EnforceOBOAuth && verifier == nil {
+		verifier = NewGoogleUserInfoVerifier(nil)
+	}
 	return &Server{
-		store:        deps.Store,
-		fundamentals: fundamentals,
-		quotes:       quotes,
-		nowFn:        nowFn,
-		tools:        buildToolDefinitions(),
+		store:                   deps.Store,
+		fundamentals:            fundamentals,
+		quotes:                  quotes,
+		nowFn:                   nowFn,
+		tools:                   buildToolDefinitions(),
+		enforceOBOAuth:          deps.EnforceOBOAuth,
+		allowHeadlessIAMCallers: deps.AllowHeadlessIAMCallers,
+		tokenVerifier:           verifier,
 	}
 }
 
@@ -165,7 +178,36 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp := s.dispatch(r.Context(), req)
+	ctx := r.Context()
+	if s.enforceOBOAuth && req.Method == "tools/call" {
+		token := extractBearerToken(r)
+		if token != "" {
+			principal, err := s.tokenVerifier.VerifyAccessToken(ctx, token)
+			if err != nil {
+				slog.WarnContext(ctx, "MCP 3LO OBO token verification failed", "error", err)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusUnauthorized)
+				_ = json.NewEncoder(w).Encode(rpcResponse{
+					JSONRPC: "2.0",
+					ID:      req.ID,
+					Error:   &rpcError{Code: -32001, Message: "unauthorized: invalid 3LO bearer token"},
+				})
+				return
+			}
+			ctx = withCallerPrincipal(ctx, principal)
+		} else if !s.allowHeadlessIAMCallers {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_ = json.NewEncoder(w).Encode(rpcResponse{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Error:   &rpcError{Code: -32001, Message: "unauthorized: bearer token required"},
+			})
+			return
+		}
+	}
+
+	resp := s.dispatch(ctx, req)
 	writeRPC(w, resp)
 }
 
@@ -246,6 +288,17 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 	}
 }
 
+func resolveToolUserID(ctx context.Context, raw string) (string, error) {
+	requested := strings.TrimSpace(raw)
+	if principal, ok := callerPrincipalFromContext(ctx); ok {
+		if requested != "" && requested != principal.Sub {
+			return "", fmt.Errorf("access denied: requested user_id %q does not match authenticated caller", requested)
+		}
+		return principal.Sub, nil
+	}
+	return parseUserID(raw)
+}
+
 func parseUserID(raw string) (string, error) {
 	uid := strings.TrimSpace(raw)
 	if uid == "" {
@@ -294,7 +347,7 @@ func (s *Server) toolGetPortfolioSnapshot(ctx context.Context, rawArgs json.RawM
 			return errToolResult(fmt.Errorf("invalid arguments: %w", err))
 		}
 	}
-	uid, err := parseUserID(args.UserID)
+	uid, err := resolveToolUserID(ctx, args.UserID)
 	if err != nil {
 		return errToolResult(err)
 	}
@@ -335,7 +388,7 @@ func (s *Server) toolCalculatePortfolioDrift(ctx context.Context, rawArgs json.R
 			return errToolResult(fmt.Errorf("invalid arguments: %w", err))
 		}
 	}
-	uid, err := parseUserID(args.UserID)
+	uid, err := resolveToolUserID(ctx, args.UserID)
 	if err != nil {
 		return errToolResult(err)
 	}
@@ -359,7 +412,7 @@ func (s *Server) toolDraftRebalanceAction(ctx context.Context, rawArgs json.RawM
 			return errToolResult(fmt.Errorf("invalid arguments: %w", err))
 		}
 	}
-	uid, err := parseUserID(args.UserID)
+	uid, err := resolveToolUserID(ctx, args.UserID)
 	if err != nil {
 		return errToolResult(err)
 	}
@@ -472,7 +525,7 @@ func (s *Server) toolAssessSuitability(ctx context.Context, rawArgs json.RawMess
 	if err := json.Unmarshal(rawArgs, &args); err != nil {
 		return errToolResult(fmt.Errorf("invalid arguments: %w", err))
 	}
-	uid, err := parseUserID(args.UserID)
+	uid, err := resolveToolUserID(ctx, args.UserID)
 	if err != nil {
 		return errToolResult(err)
 	}
@@ -531,7 +584,7 @@ func (s *Server) toolEvaluateIPSRules(ctx context.Context, rawArgs json.RawMessa
 	if err := json.Unmarshal(rawArgs, &args); err != nil {
 		return errToolResult(fmt.Errorf("invalid arguments: %w", err))
 	}
-	uid, err := parseUserID(args.UserID)
+	uid, err := resolveToolUserID(ctx, args.UserID)
 	if err != nil {
 		return errToolResult(err)
 	}

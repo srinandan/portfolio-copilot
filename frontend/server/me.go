@@ -1,8 +1,6 @@
 package main
 
 import (
-	"encoding/base64"
-	"encoding/json"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -12,35 +10,36 @@ import (
 	"portfolio-copilot/pkg/store"
 )
 
-// UserIdentity is the read-only display identity returned by GET /api/me for
-// UI greetings, navigation chrome, and chat turn labels. It is never used for
-// authorization decisions.
+// UserIdentity is the read-only identity returned by GET /api/me for UI
+// greetings, navigation chrome, and chat turn labels.
 type UserIdentity struct {
+	UserID    string `json:"user_id"`
 	FirstName string `json:"first_name"`
 	FullName  string `json:"full_name,omitempty"`
 	Email     string `json:"email,omitempty"`
 	Source    string `json:"source"`
 }
 
-// HandleGetMe returns the active user's display name and IAP email.
-// Resolution order:
+// HandleGetMe returns the active user's canonical user_id, display name, and IAP email.
+// Resolution order for FirstName:
 //  1. First name from Firestore UserProfile.FullName (skipping placeholder values)
 //  2. Cleaned local-part from verified Cloud Run IAP email headers
 //  3. Local fallback default profile when running without Firestore or IAP
-//  4. Anonymous empty identity when no name source is available
+//  4. Anonymous empty display name when no name source is available
 func (s *Server) HandleGetMe(c *gin.Context) {
-	userID, err := validateUserID(c.DefaultQuery("user_id", "demo_user"))
+	caller, statusCode, err := s.resolveRequestUser(c, c.DefaultQuery("user_id", "demo_user"))
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid user_id parameter"})
+		c.JSON(statusCode, gin.H{"error": err.Error()})
 		return
 	}
 
 	c.Header("Cache-Control", "no-store")
-	c.JSON(http.StatusOK, s.resolveUserIdentity(c, userID))
+	c.JSON(http.StatusOK, s.resolveUserIdentity(c, caller))
 }
 
-func (s *Server) resolveUserIdentity(c *gin.Context, userID string) UserIdentity {
-	iapEmail := extractIAPEmail(c)
+func (s *Server) resolveUserIdentity(c *gin.Context, caller CallerIdentity) UserIdentity {
+	userID := caller.UserID
+	iapEmail := caller.Email
 	var profileFullName, profileEmail string
 
 	if s.Store != nil {
@@ -52,7 +51,7 @@ func (s *Server) resolveUserIdentity(c *gin.Context, userID string) UserIdentity
 			profileFullName = strings.TrimSpace(profile.FullName)
 			profileEmail = strings.TrimSpace(profile.Email)
 		}
-	} else if iapEmail == "" {
+	} else if !caller.Authenticated && iapEmail == "" {
 		def := defaultUserProfile()
 		profileFullName = strings.TrimSpace(def.FullName)
 		profileEmail = strings.TrimSpace(def.Email)
@@ -69,6 +68,7 @@ func (s *Server) resolveUserIdentity(c *gin.Context, userID string) UserIdentity
 			source = "default"
 		}
 		return UserIdentity{
+			UserID:    userID,
 			FirstName: first,
 			FullName:  profileFullName,
 			Email:     email,
@@ -78,6 +78,7 @@ func (s *Server) resolveUserIdentity(c *gin.Context, userID string) UserIdentity
 
 	if first := extractFirstNameFromEmail(iapEmail); first != "" {
 		return UserIdentity{
+			UserID:    userID,
 			FirstName: first,
 			Email:     iapEmail,
 			Source:    "iap",
@@ -85,42 +86,11 @@ func (s *Server) resolveUserIdentity(c *gin.Context, userID string) UserIdentity
 	}
 
 	return UserIdentity{
+		UserID:    userID,
 		FirstName: "",
 		Email:     email,
 		Source:    "anonymous",
 	}
-}
-
-// extractIAPEmail extracts the authenticated caller email forwarded by Cloud Run
-// Native IAP via X-Goog-Authenticated-User-Email or the X-Goog-IAP-JWT-Assertion
-// payload. IAP validates the JWT at ingress before forwarding these headers.
-func extractIAPEmail(c *gin.Context) string {
-	if raw := strings.TrimSpace(c.GetHeader("X-Goog-Authenticated-User-Email")); raw != "" {
-		if idx := strings.Index(raw, ":"); idx >= 0 {
-			raw = raw[idx+1:]
-		}
-		return strings.TrimSpace(raw)
-	}
-
-	jwtAssertion := strings.TrimSpace(c.GetHeader("X-Goog-IAP-JWT-Assertion"))
-	if jwtAssertion == "" {
-		return ""
-	}
-	parts := strings.Split(jwtAssertion, ".")
-	if len(parts) != 3 {
-		return ""
-	}
-	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return ""
-	}
-	var claims struct {
-		Email string `json:"email"`
-	}
-	if err := json.Unmarshal(payloadBytes, &claims); err != nil {
-		return ""
-	}
-	return strings.TrimSpace(claims.Email)
 }
 
 func extractFirstNameFromFullName(fullName string) string {

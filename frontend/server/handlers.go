@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"portfolio-copilot/pkg/bigquery"
 	"portfolio-copilot/pkg/contracts"
 	"portfolio-copilot/pkg/documentai"
+	"portfolio-copilot/pkg/finance"
 	"portfolio-copilot/pkg/market"
 	"portfolio-copilot/pkg/store"
 )
@@ -37,14 +39,16 @@ func validateUserID(userID string) (string, error) {
 
 // Server holds dependencies for HTTP handlers, using interfaces for testability.
 type Server struct {
-	Store        store.Store
-	BQRunner     bigquery.Runner
-	DocAIParser  documentai.Parser
-	Fundamentals market.FundamentalsProvider
-	Quotes       market.QuoteProvider
-	Alpaca       alpaca.Executor
-	Agent        *A2AClient
-	Reviewer     *A2AClient
+	Store          store.Store
+	BQRunner       bigquery.Runner
+	DocAIParser    documentai.Parser
+	Fundamentals   market.FundamentalsProvider
+	Quotes         market.QuoteProvider
+	Alpaca         alpaca.Executor
+	Agent          *A2AClient
+	Reviewer       *A2AClient
+	RequireIAP     bool
+	IAPJWTAudience string
 }
 
 // NewServer initializes a Server, attempting to connect to Firestore, BigQuery, and Document AI if configured.
@@ -134,14 +138,16 @@ func NewServer() *Server {
 	}
 
 	return &Server{
-		Store:        storeClient,
-		BQRunner:     bqRunner,
-		DocAIParser:  docAIParser,
-		Fundamentals: fundamentalsProvider,
-		Quotes:       quoteProvider,
-		Alpaca:       alpacaExec,
-		Agent:        agentClient,
-		Reviewer:     reviewerClient,
+		Store:          storeClient,
+		BQRunner:       bqRunner,
+		DocAIParser:    docAIParser,
+		Fundamentals:   fundamentalsProvider,
+		Quotes:         quoteProvider,
+		Alpaca:         alpacaExec,
+		Agent:          agentClient,
+		Reviewer:       reviewerClient,
+		RequireIAP:     strings.EqualFold(strings.TrimSpace(os.Getenv("REQUIRE_IAP")), "true"),
+		IAPJWTAudience: strings.TrimSpace(os.Getenv("IAP_JWT_AUDIENCE")),
 	}
 }
 
@@ -165,11 +171,12 @@ func (s *Server) Close() error {
 }
 
 func (s *Server) HandleGetHoldings(c *gin.Context) {
-	userID, err := validateUserID(c.DefaultQuery("user_id", "demo_user"))
+	caller, statusCode, err := s.resolveRequestUser(c, c.DefaultQuery("user_id", "demo_user"))
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid user_id parameter"})
+		c.JSON(statusCode, gin.H{"error": err.Error()})
 		return
 	}
+	userID := caller.UserID
 	if s.Store == nil {
 		c.JSON(http.StatusOK, defaultHoldings())
 		return
@@ -179,7 +186,12 @@ func (s *Server) HandleGetHoldings(c *gin.Context) {
 	case err == nil && snapshot != nil:
 		c.JSON(http.StatusOK, snapshot)
 	case store.IsNotFound(err):
-		c.JSON(http.StatusOK, defaultHoldings())
+		c.JSON(http.StatusOK, &contracts.HoldingsSnapshot{
+			UserID:        userID,
+			TotalValueUSD: ptrFloat64(0),
+			CashUSD:       ptrFloat64(0),
+			Positions:     []contracts.Position{},
+		})
 	default:
 		slog.ErrorContext(c.Request.Context(), "Error reading holdings from Firestore", "user_id", userID, "error", err)
 		c.JSON(http.StatusBadGateway, gin.H{"error": "upstream data unavailable"})
@@ -187,11 +199,12 @@ func (s *Server) HandleGetHoldings(c *gin.Context) {
 }
 
 func (s *Server) HandleGetSpendingReport(c *gin.Context) {
-	userID, err := validateUserID(c.DefaultQuery("user_id", "demo_user"))
+	caller, statusCode, err := s.resolveRequestUser(c, c.DefaultQuery("user_id", "demo_user"))
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid user_id parameter"})
+		c.JSON(statusCode, gin.H{"error": err.Error()})
 		return
 	}
+	userID := caller.UserID
 	if s.Store == nil {
 		c.JSON(http.StatusOK, defaultSpendingReport())
 		return
@@ -201,19 +214,131 @@ func (s *Server) HandleGetSpendingReport(c *gin.Context) {
 	case err == nil && report != nil:
 		c.JSON(http.StatusOK, report)
 	case store.IsNotFound(err):
-		c.JSON(http.StatusOK, defaultSpendingReport())
+		if computed := s.computeSpendingReportFromBQ(c.Request.Context(), userID); computed != nil {
+			c.JSON(http.StatusOK, computed)
+			return
+		}
+		c.JSON(http.StatusOK, &contracts.SpendingReport{
+			UserID:            userID,
+			CategoryBreakdown: []contracts.CategorySpending{},
+			Anomalies:         []contracts.SpendingAnomaly{},
+		})
 	default:
 		slog.ErrorContext(c.Request.Context(), "Error reading spending report from Firestore", "user_id", userID, "error", err)
 		c.JSON(http.StatusBadGateway, gin.H{"error": "upstream data unavailable"})
 	}
 }
 
-func (s *Server) HandleGetDriftReport(c *gin.Context) {
-	userID, err := validateUserID(c.DefaultQuery("user_id", "demo_user"))
+func (s *Server) computeSpendingReportFromBQ(ctx context.Context, userID string) *contracts.SpendingReport {
+	if s.BQRunner == nil {
+		return nil
+	}
+	rows, err := s.BQRunner.RunSecureQuery(ctx, "SELECT transaction_date, amount, description, normalized_category FROM checking_transactions ORDER BY transaction_date DESC LIMIT 500", userID)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid user_id parameter"})
+		slog.WarnContext(ctx, "Failed to compute live spending report from BigQuery", "user_id", userID, "error", err)
+		return nil
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+
+	var totalIncome, totalOutflow float64
+	catTotals := make(map[string]float64)
+	months := make(map[string]struct{})
+
+	for _, row := range rows {
+		amt := toFloat64(row["amount"])
+		cat := strings.ToLower(strings.TrimSpace(fmt.Sprint(row["normalized_category"])))
+		if dateStr := fmt.Sprint(row["transaction_date"]); len(dateStr) >= 7 {
+			months[dateStr[:7]] = struct{}{}
+		}
+		if amt > 0 || cat == "income" {
+			if amt > 0 {
+				totalIncome += amt
+			}
+		} else if amt < 0 {
+			spend := -amt
+			totalOutflow += spend
+			if cat == "" || cat == "<nil>" {
+				cat = "other"
+			}
+			catTotals[cat] += spend
+		}
+	}
+
+	monthCount := float64(len(months))
+	if monthCount < 1 {
+		monthCount = 1
+	}
+
+	var cashUSD float64
+	if s.Store != nil {
+		if h, hErr := s.Store.GetHoldings(ctx, userID); hErr == nil && h != nil && h.CashUSD != nil {
+			cashUSD = *h.CashUSD
+		}
+	}
+
+	avgMonthlyExpense := totalOutflow / monthCount
+	breakdown := make([]contracts.CategorySpending, 0, len(catTotals))
+	for cat, amt := range catTotals {
+		pct := 0.0
+		if totalOutflow > 0 {
+			pct = (amt / totalOutflow) * 100
+		}
+		monthlyAvg := amt / monthCount
+		breakdown = append(breakdown, contracts.CategorySpending{
+			Category:          cat,
+			AmountUSD:         amt,
+			PercentOfTotal:    pct,
+			MonthlyAverageUSD: &monthlyAvg,
+		})
+	}
+	sort.Slice(breakdown, func(i, j int) bool {
+		return breakdown[i].AmountUSD > breakdown[j].AmountUSD
+	})
+
+	reserveMonths := finance.CalculateReserveMonths(cashUSD, avgMonthlyExpense)
+	if avgMonthlyExpense <= 0 {
+		reserveMonths = 0
+	}
+
+	return &contracts.SpendingReport{
+		UserID:            userID,
+		TotalIncomeUSD:    totalIncome,
+		TotalOutflowUSD:   totalOutflow,
+		SavingsRate:       finance.CalculateSavingsRate(totalIncome, totalOutflow),
+		ReserveMonths:     reserveMonths,
+		CategoryBreakdown: breakdown,
+		Anomalies:         []contracts.SpendingAnomaly{},
+	}
+}
+
+func toFloat64(v any) float64 {
+	switch n := v.(type) {
+	case float64:
+		return n
+	case float32:
+		return float64(n)
+	case int64:
+		return float64(n)
+	case int:
+		return float64(n)
+	case json.Number:
+		f, _ := n.Float64()
+		return f
+	default:
+		f, _ := strconv.ParseFloat(strings.TrimSpace(fmt.Sprint(v)), 64)
+		return f
+	}
+}
+
+func (s *Server) HandleGetDriftReport(c *gin.Context) {
+	caller, statusCode, err := s.resolveRequestUser(c, c.DefaultQuery("user_id", "demo_user"))
+	if err != nil {
+		c.JSON(statusCode, gin.H{"error": err.Error()})
 		return
 	}
+	userID := caller.UserID
 	if s.Store == nil {
 		c.JSON(http.StatusOK, defaultDriftReport())
 		return
@@ -223,7 +348,17 @@ func (s *Server) HandleGetDriftReport(c *gin.Context) {
 	case err == nil && report != nil:
 		c.JSON(http.StatusOK, report)
 	case store.IsNotFound(err):
-		c.JSON(http.StatusOK, defaultDriftReport())
+		ips, ipsErr := s.Store.GetActiveIPS(c.Request.Context(), userID)
+		holdings, hErr := s.Store.GetHoldings(c.Request.Context(), userID)
+		if ipsErr == nil && ips != nil && hErr == nil && holdings != nil {
+			live := finance.CalculateDrift(holdings, ips)
+			c.JSON(http.StatusOK, &live)
+			return
+		}
+		c.JSON(http.StatusOK, &contracts.DriftReport{
+			HasActiveIPS: ipsErr == nil && ips != nil,
+			Bands:        []contracts.DriftBandItem{},
+		})
 	default:
 		slog.ErrorContext(c.Request.Context(), "Error reading drift report from Firestore", "user_id", userID, "error", err)
 		c.JSON(http.StatusBadGateway, gin.H{"error": "upstream data unavailable"})
@@ -231,11 +366,12 @@ func (s *Server) HandleGetDriftReport(c *gin.Context) {
 }
 
 func (s *Server) HandleGetDocuments(c *gin.Context) {
-	userID, err := validateUserID(c.DefaultQuery("user_id", "demo_user"))
+	caller, statusCode, err := s.resolveRequestUser(c, c.DefaultQuery("user_id", "demo_user"))
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid user_id parameter"})
+		c.JSON(statusCode, gin.H{"error": err.Error()})
 		return
 	}
+	userID := caller.UserID
 	if s.Store == nil {
 		c.JSON(http.StatusOK, defaultDocuments())
 		return
@@ -243,13 +379,12 @@ func (s *Server) HandleGetDocuments(c *gin.Context) {
 	items, err := s.Store.GetDocuments(c.Request.Context(), userID)
 	switch {
 	case err == nil:
-		if len(items) == 0 {
-			c.JSON(http.StatusOK, defaultDocuments())
-		} else {
-			c.JSON(http.StatusOK, items)
+		if items == nil {
+			items = []contracts.DocumentItem{}
 		}
+		c.JSON(http.StatusOK, items)
 	case store.IsNotFound(err):
-		c.JSON(http.StatusOK, defaultDocuments())
+		c.JSON(http.StatusOK, []contracts.DocumentItem{})
 	default:
 		slog.ErrorContext(c.Request.Context(), "Error reading documents from Firestore", "user_id", userID, "error", err)
 		c.JSON(http.StatusBadGateway, gin.H{"error": "upstream data unavailable"})
@@ -257,11 +392,12 @@ func (s *Server) HandleGetDocuments(c *gin.Context) {
 }
 
 func (s *Server) HandleGetUserProfile(c *gin.Context) {
-	userID, err := validateUserID(c.DefaultQuery("user_id", "demo_user"))
+	caller, statusCode, err := s.resolveRequestUser(c, c.DefaultQuery("user_id", "demo_user"))
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid user_id parameter"})
+		c.JSON(statusCode, gin.H{"error": err.Error()})
 		return
 	}
+	userID := caller.UserID
 	if s.Store == nil {
 		c.JSON(http.StatusOK, defaultUserProfile())
 		return
@@ -271,7 +407,10 @@ func (s *Server) HandleGetUserProfile(c *gin.Context) {
 	case err == nil && profile != nil:
 		c.JSON(http.StatusOK, profile)
 	case store.IsNotFound(err):
-		c.JSON(http.StatusOK, defaultUserProfile())
+		c.JSON(http.StatusOK, &contracts.UserProfile{
+			UserID: userID,
+			Email:  caller.Email,
+		})
 	default:
 		slog.ErrorContext(c.Request.Context(), "Error reading user profile from Firestore", "user_id", userID, "error", err)
 		c.JSON(http.StatusBadGateway, gin.H{"error": "upstream data unavailable"})
@@ -284,12 +423,14 @@ func (s *Server) HandleSetUserProfile(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("invalid payload: %v", err)})
 		return
 	}
-	if profile.UserID == "" {
-		profile.UserID = "demo_user"
-	}
-	if _, err := validateUserID(profile.UserID); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid user_id parameter"})
+	caller, statusCode, err := s.resolveRequestUser(c, profile.UserID)
+	if err != nil {
+		c.JSON(statusCode, gin.H{"error": err.Error()})
 		return
+	}
+	profile.UserID = caller.UserID
+	if profile.Email == "" && caller.Email != "" {
+		profile.Email = caller.Email
 	}
 	profile.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 
@@ -308,11 +449,12 @@ func (s *Server) HandleSetUserProfile(c *gin.Context) {
 }
 
 func (s *Server) HandleGetOnboarding(c *gin.Context) {
-	userID, err := validateUserID(c.DefaultQuery("user_id", "demo_user"))
+	caller, statusCode, err := s.resolveRequestUser(c, c.DefaultQuery("user_id", "demo_user"))
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid user_id parameter"})
+		c.JSON(statusCode, gin.H{"error": err.Error()})
 		return
 	}
+	userID := caller.UserID
 	if s.Store == nil {
 		c.JSON(http.StatusOK, contracts.OnboardingProfile{
 			HasActiveIPS: false,
@@ -389,11 +531,12 @@ func (s *Server) HandleGetOnboarding(c *gin.Context) {
 }
 
 func (s *Server) HandleUploadDocument(c *gin.Context) {
-	userID, err := validateUserID(c.DefaultPostForm("user_id", "demo_user"))
+	caller, statusCode, err := s.resolveRequestUser(c, c.DefaultPostForm("user_id", "demo_user"))
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid user_id parameter"})
+		c.JSON(statusCode, gin.H{"error": err.Error()})
 		return
 	}
+	userID := caller.UserID
 	documentType := strings.ToLower(strings.TrimSpace(c.PostForm("document_type")))
 	targetTable := strings.TrimSpace(c.PostForm("target_table"))
 
@@ -578,7 +721,8 @@ func (s *Server) HandleUploadDocument(c *gin.Context) {
 			}
 
 			txRecords = append(txRecords, bigquery.TransactionRecord{
-				UserID:             userID, // Force scope to authenticated request identity
+				UserID:             userID,       // Force scope to authenticated request identity
+				UserEmail:          caller.Email, // Stamp verified email for BigQuery Row-Level Security
 				TransactionDate:    txDate,
 				Amount:             amt,
 				Description:        strings.TrimSpace(row[3]),
@@ -656,8 +800,20 @@ func (s *Server) HandleUploadDocument(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": errMsg, "document": docItem})
 			return
 		}
-		// Force request identity
+		// Force request identity and namespace ips_id per tenant so two users
+		// uploading the same sample ips.json never collide on ips/ips_demo_001_v1.
 		ips.UserID = userID
+		if ips.IPSID == "" || !strings.HasPrefix(ips.IPSID, "ips_"+userID) {
+			ips.IPSID = fmt.Sprintf("ips_%s", userID)
+		}
+		if ips.Version < 1 {
+			ips.Version = 1
+		}
+		if existing, gErr := s.Store.GetActiveIPS(ctx, userID); gErr == nil && existing != nil {
+			if existing.IPSID == ips.IPSID && ips.Version <= existing.Version {
+				ips.Version = existing.Version + 1
+			}
+		}
 		// Integrity floor (SEC-04, #355): reject a defanged-but-schema-valid IPS
 		// here too, so a direct upload can't install a policy that neuters the
 		// deterministic reviewer. Mirrors the orchestrator's Pydantic validators.
@@ -689,11 +845,12 @@ func (s *Server) HandleUploadDocument(c *gin.Context) {
 }
 
 func (s *Server) HandleUploadW2(c *gin.Context) {
-	userID, err := validateUserID(c.DefaultPostForm("user_id", "demo_user"))
+	caller, statusCode, err := s.resolveRequestUser(c, c.DefaultPostForm("user_id", "demo_user"))
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid user_id parameter"})
+		c.JSON(statusCode, gin.H{"error": err.Error()})
 		return
 	}
+	userID := caller.UserID
 
 	if s.DocAIParser == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Document AI parsing is unavailable"})
@@ -774,11 +931,12 @@ func (s *Server) HandleUploadW2(c *gin.Context) {
 }
 
 func (s *Server) HandleGetW2Documents(c *gin.Context) {
-	userID, err := validateUserID(c.DefaultQuery("user_id", "demo_user"))
+	caller, statusCode, err := s.resolveRequestUser(c, c.DefaultQuery("user_id", "demo_user"))
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid user_id parameter"})
+		c.JSON(statusCode, gin.H{"error": err.Error()})
 		return
 	}
+	userID := caller.UserID
 	if s.Store == nil {
 		c.JSON(http.StatusOK, []contracts.W2Document{})
 		return
@@ -796,11 +954,12 @@ func (s *Server) HandleGetW2Documents(c *gin.Context) {
 }
 
 func (s *Server) HandleDeleteW2Document(c *gin.Context) {
-	userID, err := validateUserID(c.DefaultQuery("user_id", "demo_user"))
+	caller, statusCode, err := s.resolveRequestUser(c, c.DefaultQuery("user_id", "demo_user"))
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid user_id parameter"})
+		c.JSON(statusCode, gin.H{"error": err.Error()})
 		return
 	}
+	userID := caller.UserID
 	docID := c.Param("id")
 	if docID == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "id parameter is required"})
@@ -830,11 +989,12 @@ func (s *Server) HandleDeleteW2Document(c *gin.Context) {
 }
 
 func (s *Server) HandleApplyW2ToProfile(c *gin.Context) {
-	userID, err := validateUserID(c.DefaultQuery("user_id", "demo_user"))
+	caller, statusCode, err := s.resolveRequestUser(c, c.DefaultQuery("user_id", "demo_user"))
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid user_id parameter"})
+		c.JSON(statusCode, gin.H{"error": err.Error()})
 		return
 	}
+	userID := caller.UserID
 	docID := c.Param("id")
 	if docID == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "id parameter is required"})

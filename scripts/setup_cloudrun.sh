@@ -30,7 +30,7 @@ fi
 
 # 2. Grant least-privilege IAM roles to portfolio-copilot-frontend-sa
 echo "Configuring IAM policy bindings for portfolio-copilot-frontend-sa..."
-for ROLE in roles/datastore.user roles/bigquery.dataViewer roles/cloudtrace.agent roles/documentai.apiUser; do
+for ROLE in roles/datastore.user roles/bigquery.dataEditor roles/bigquery.jobUser roles/cloudtrace.agent roles/documentai.apiUser; do
   gcloud projects add-iam-policy-binding "$PROJECT_ID" \
     --member="serviceAccount:$FRONTEND_SA" \
     --role="$ROLE" \

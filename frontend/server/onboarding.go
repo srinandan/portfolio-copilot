@@ -45,15 +45,16 @@ func (s *Server) HandleApplyOnboarding(ctx *gin.Context) {
 	if userID == "" {
 		userID = result.UserID
 	}
-	validUID, err := validateUserID(userID)
+	caller, statusCode, err := s.resolveRequestUser(ctx, userID)
 	if err != nil {
-		ctx.JSON(http.StatusBadRequest, gin.H{"error": "invalid user_id parameter"})
+		ctx.JSON(statusCode, gin.H{"error": err.Error()})
 		return
 	}
-	if result.UserID != "" && result.UserID != validUID {
+	if !caller.Authenticated && result.UserID != "" && result.UserID != caller.UserID {
 		ctx.JSON(http.StatusBadRequest, gin.H{"error": "user_id mismatch between request and result"})
 		return
 	}
+	validUID := caller.UserID
 	result.UserID = validUID
 
 	if s.Store == nil {

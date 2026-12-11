@@ -37,15 +37,16 @@ type hitlResumePayload struct {
 // HandlePlanResumeA2A processes human approve / edit / reject decisions strictly in trusted Go
 // code, executing approved paper trades via pkg/alpaca and recording immutable audit entries.
 func (s *Server) HandlePlanResumeA2A(ctx *gin.Context, req PlanRequest) {
-	if req.UserID == "" {
+	caller, statusCode, err := s.resolveRequestUser(ctx, req.UserID)
+	if err != nil {
+		ctx.JSON(statusCode, gin.H{"error": err.Error()})
+		return
+	}
+	if !caller.Authenticated && strings.TrimSpace(req.UserID) == "" {
 		ctx.JSON(http.StatusBadRequest, gin.H{"error": "user_id required"})
 		return
 	}
-	validUID, err := validateUserID(req.UserID)
-	if err != nil {
-		ctx.JSON(http.StatusBadRequest, gin.H{"error": "invalid user_id parameter"})
-		return
-	}
+	validUID := caller.UserID
 	if s.Store == nil {
 		ctx.JSON(http.StatusServiceUnavailable, gin.H{"error": "Firestore store is not configured"})
 		return
@@ -78,6 +79,12 @@ func (s *Server) HandlePlanResumeA2A(ctx *gin.Context, req PlanRequest) {
 			return
 		}
 		logAndWriteSSEError(ctx, fmt.Sprintf("failed to load proposed action: %v", err), "action_id", req.InterruptID, "error", err)
+		return
+	}
+
+	if action.UserID != "" && action.UserID != validUID {
+		logAndWriteSSEError(ctx, fmt.Sprintf("proposed action %q does not belong to the authenticated user", action.ActionID),
+			"action_id", action.ActionID, "user_id", validUID)
 		return
 	}
 

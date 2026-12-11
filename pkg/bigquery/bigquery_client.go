@@ -20,6 +20,7 @@ var tracer = otel.Tracer("portfolio-copilot/pkg/bigquery")
 // TransactionRecord represents a single row in a transactions table (e.g. checking_transactions).
 type TransactionRecord struct {
 	UserID             string  `bigquery:"user_id" json:"user_id"`
+	UserEmail          string  `bigquery:"user_email" json:"user_email,omitempty"`
 	TransactionDate    string  `bigquery:"transaction_date" json:"transaction_date"` // YYYY-MM-DD
 	Amount             float64 `bigquery:"amount" json:"amount"`
 	Description        string  `bigquery:"description" json:"description"`

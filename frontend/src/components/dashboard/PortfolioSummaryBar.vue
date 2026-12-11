@@ -39,7 +39,7 @@
           <div class="flex items-baseline justify-between gap-sm">
             <span class="font-sans text-meta text-on-surface-variant">Asset Allocation</span>
             <span class="font-sans text-meta text-on-surface-variant tabular-nums">
-              {{ hasLiveHoldings ? 'Current mix' : 'Baseline model' }}
+              {{ hasLiveHoldings ? 'Current mix' : 'No holdings yet' }}
             </span>
           </div>
           <div
@@ -55,7 +55,7 @@
               :title="`${item.label}: ${item.percent}%`"
             ></div>
           </div>
-          <div class="flex flex-wrap items-center gap-x-3 gap-y-0.5 tabular-nums">
+          <div v-if="allocations.length > 0" class="flex flex-wrap items-center gap-x-3 gap-y-0.5 tabular-nums">
             <span
               v-for="item in allocations.slice(0, 4)"
               :key="item.label"
@@ -66,6 +66,15 @@
               <span class="font-medium text-on-surface">{{ item.percent }}%</span>
             </span>
           </div>
+          <p v-else class="font-sans text-meta text-on-surface-variant">
+            Upload holdings on
+            <a
+              href="/documents"
+              class="font-medium text-primary hover:text-primary-fixed underline underline-offset-2"
+              @click="navigateTo($event, '/documents')"
+            >Documents</a>
+            to populate your portfolio.
+          </p>
         </div>
       </div>
 
@@ -149,8 +158,22 @@
           </tbody>
         </table>
       </div>
-      <div v-else class="px-md py-4 font-sans text-meta text-on-surface-variant">
-        No holdings loaded yet. Upload a holdings snapshot in Documents or view the full portfolio page.
+      <div v-else class="px-md py-4 font-sans text-meta text-on-surface-variant flex flex-col gap-1.5">
+        <p>
+          No holdings loaded yet for your account. Upload a holdings snapshot on
+          <a
+            href="/documents"
+            class="font-medium text-primary hover:text-primary-fixed underline underline-offset-2"
+            @click="navigateTo($event, '/documents')"
+          >Documents</a>
+          or grab ready-to-use sample files from
+          <a
+            :href="githubTestdataDirUrl"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="font-medium text-primary hover:text-primary-fixed underline underline-offset-2"
+          >GitHub testdata</a>.
+        </p>
       </div>
       <div class="px-md py-2 border-t border-outline-variant/60 flex items-center justify-between gap-sm font-sans text-meta text-on-surface-variant">
         <span class="tabular-nums">{{ formattedAsOf || 'Live snapshot' }}</span>
@@ -170,6 +193,7 @@
 import { ref, computed, inject } from 'vue';
 import { routerKey } from 'vue-router';
 import type { HoldingsSnapshot, Position } from '../../types';
+import { GITHUB_TESTDATA_DIR_URL } from '../../services/sampleData';
 
 const props = defineProps<{
   holdings: HoldingsSnapshot;
@@ -177,6 +201,7 @@ const props = defineProps<{
 
 const router = inject(routerKey, null);
 const isExpanded = ref(false);
+const githubTestdataDirUrl = GITHUB_TESTDATA_DIR_URL;
 
 const seriesColors = [
   'bg-primary',
@@ -184,13 +209,6 @@ const seriesColors = [
   'bg-on-tertiary-container',
   'bg-outline',
   'bg-secondary'
-];
-
-const fallbackAllocations = [
-  { label: 'Equities (US)', percent: 55, colorClass: 'bg-primary' },
-  { label: 'Equities (Intl)', percent: 25, colorClass: 'bg-primary-fixed' },
-  { label: 'Fixed Income', percent: 15, colorClass: 'bg-on-tertiary-container' },
-  { label: 'Cash/Equiv', percent: 5, colorClass: 'bg-outline' }
 ];
 
 function positionValue(pos: Position): number {
@@ -226,7 +244,7 @@ const hasLiveHoldings = computed(() => {
 
 const allocations = computed(() => {
   if (!hasLiveHoldings.value) {
-    return fallbackAllocations;
+    return [];
   }
 
   const buckets: Record<string, number> = {};
@@ -239,7 +257,7 @@ const allocations = computed(() => {
   }
 
   const total = Object.values(buckets).reduce((sum, v) => sum + v, 0);
-  if (total <= 0) return fallbackAllocations;
+  if (total <= 0) return [];
 
   return Object.entries(buckets)
     .sort((a, b) => b[1] - a[1])
@@ -250,10 +268,14 @@ const allocations = computed(() => {
     }));
 });
 
-function navigateToPortfolio(event: MouseEvent) {
+function navigateTo(event: MouseEvent, path: string) {
   if (router) {
     event.preventDefault();
-    void router.push('/portfolio');
+    void router.push(path);
   }
+}
+
+function navigateToPortfolio(event: MouseEvent) {
+  navigateTo(event, '/portfolio');
 }
 </script>

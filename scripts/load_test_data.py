@@ -1,11 +1,22 @@
 #!/usr/bin/env python3
 """Loads canonical test and seed data fixtures into Google Cloud BigQuery and Firestore.
 
+By default (via scripts/load_test_data.sh), fixtures are stamped with a dedicated
+service account's identity (--user-id / --user-email) so seeded data is strictly
+isolated from human IAP users in both Firestore and BigQuery Row-Level Security.
+
 Usage:
-  python3 scripts/load_test_data.py [--project PROJECT_ID] [--location LOCATION] [--dry-run]
+  python3 scripts/load_test_data.py \
+    --project PROJECT_ID \
+    --location LOCATION \
+    --user-id SEED_USER_ID \
+    --user-email seed-sa@PROJECT_ID.iam.gserviceaccount.com \
+    [--clear-legacy-demo] [--dry-run]
 """
 
 import argparse
+import csv
+import io
 import json
 import os
 import subprocess
@@ -52,14 +63,13 @@ def validate_fixtures() -> None:
         schema_data = load_json(schema_path)
 
         if isinstance(fixture_data, list):
-            for i, item in enumerate(fixture_data):
+            for item in fixture_data:
                 jsonschema.validate(instance=item, schema=schema_data)
         else:
             jsonschema.validate(instance=fixture_data, schema=schema_data)
 
         print(f"  ✓ {fixture_name} matches {schema_name}")
 
-    # Validate poisoned research payload has required fields
     poisoned_path = TESTDATA_DIR / "poisoned_research.json"
     if not poisoned_path.exists():
         raise FileNotFoundError(f"Poisoned research fixture missing: {poisoned_path}")
@@ -88,80 +98,152 @@ def get_default_project() -> str:
     return "demo-project"
 
 
-def seed_bigquery(project_id: str, location: str, dataset_name: str, table_name: str, dry_run: bool) -> None:
+def rewrite_transactions_csv(csv_file: Path, user_id: str, user_email: str) -> bytes:
+    """Rewrites sample CSV rows with the target tenant user_id and user_email."""
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(
+        [
+            "user_id",
+            "user_email",
+            "transaction_date",
+            "amount",
+            "description",
+            "raw_category",
+            "normalized_category",
+        ]
+    )
+    with open(csv_file, "r", encoding="utf-8", newline="") as f:
+        reader = csv.DictReader(f)
+        for row in reader:
+            writer.writerow(
+                [
+                    user_id,
+                    user_email,
+                    row["transaction_date"],
+                    row["amount"],
+                    row["description"],
+                    row["raw_category"],
+                    row["normalized_category"],
+                ]
+            )
+    return out.getvalue().encode("utf-8")
+
+
+def seed_bigquery(
+    project_id: str,
+    location: str,
+    dataset_name: str,
+    table_name: str,
+    user_id: str,
+    user_email: str,
+    clear_legacy_demo: bool,
+    dry_run: bool,
+) -> None:
     csv_file = TESTDATA_DIR / f"{table_name}.csv"
     if not csv_file.exists():
         csv_file = TESTDATA_DIR / "checking_transactions.csv"
     table_id = f"{project_id}.{dataset_name}.{table_name}"
-    print(f"\n[BigQuery] Seeding {csv_file.name} -> {table_id} (location: {location})...")
+    print(f"\n[BigQuery] Seeding {csv_file.name} -> {table_id} (owner user_id={user_id}, user_email={user_email})...")
 
     if dry_run:
-        print(f"  [DRY-RUN] Would load {csv_file} into BigQuery table {table_id}")
+        print(f"  [DRY-RUN] Would replace rows for user_id={user_id} in {table_id}")
         return
 
+    from google.cloud import bigquery
+
+    client = bigquery.Client(project=project_id)
+    dataset_ref = bigquery.DatasetReference(project_id, dataset_name)
+
     try:
-        from google.cloud import bigquery
+        dataset = client.get_dataset(dataset_ref)
+        ds_location = dataset.location
+    except Exception:
+        dataset = bigquery.Dataset(dataset_ref)
+        dataset.location = location
+        dataset.labels = {"app": "portfolio-copilot"}
+        dataset = client.create_dataset(dataset, exists_ok=True)
+        ds_location = dataset.location
+        print(f"  Created dataset {dataset_name}")
 
-        client = bigquery.Client(project=project_id)
-        dataset_ref = bigquery.DatasetReference(project_id, dataset_name)
+    client = bigquery.Client(project=project_id, location=ds_location)
 
-        # Ensure dataset exists and obtain its actual location
-        try:
-            dataset = client.get_dataset(dataset_ref)
-            ds_location = dataset.location
-        except Exception:
-            dataset = bigquery.Dataset(dataset_ref)
-            dataset.location = location
-            dataset.labels = {"app": "portfolio-copilot"}
-            dataset = client.create_dataset(dataset, exists_ok=True)
-            ds_location = dataset.location
-            print(f"  Created dataset {dataset_name}")
+    # Ensure user_email column exists on pre-existing tables.
+    try:
+        client.query(f"ALTER TABLE `{table_id}` ADD COLUMN IF NOT EXISTS user_email STRING").result()
+    except Exception:
+        pass
 
-        client = bigquery.Client(project=project_id, location=ds_location)
-
-        job_config = bigquery.LoadJobConfig(
-            source_format=bigquery.SourceFormat.CSV,
-            skip_leading_rows=1,
-            autodetect=False,
-            write_disposition=bigquery.WriteDisposition.WRITE_TRUNCATE,
-            schema=[
-                bigquery.SchemaField("user_id", "STRING", mode="REQUIRED"),
-                bigquery.SchemaField("transaction_date", "DATE", mode="REQUIRED"),
-                bigquery.SchemaField("amount", "FLOAT64", mode="REQUIRED"),
-                bigquery.SchemaField("description", "STRING", mode="NULLABLE"),
-                bigquery.SchemaField("raw_category", "STRING", mode="NULLABLE"),
-                bigquery.SchemaField("normalized_category", "STRING", mode="REQUIRED"),
-            ],
+    # Delete only rows for this seed tenant (and optionally legacy demo_user) so
+    # human users' uploaded transactions are never affected.
+    targets = [user_id]
+    if clear_legacy_demo and "demo_user" not in targets:
+        targets.append("demo_user")
+    try:
+        del_cfg = bigquery.QueryJobConfig(
+            query_parameters=[bigquery.ArrayQueryParameter("uids", "STRING", targets)]
         )
+        client.query(f"DELETE FROM `{table_id}` WHERE user_id IN UNNEST(@uids)", job_config=del_cfg).result()
+        print(f"  ✓ Cleared prior BigQuery rows for user_id in {targets}")
+    except Exception as exc:
+        print(f"  Note: skipped prior-row delete ({exc})")
 
-        with open(csv_file, "rb") as source_file:
-            job = client.load_table_from_file(source_file, table_id, job_config=job_config)
-        job.result()
-        print(f"  ✓ BigQuery load completed: {job.output_rows} rows loaded into {table_id}")
-
-    except ImportError:
-        # Fallback to bq CLI
-        print("  google-cloud-bigquery package not installed, falling back to bq CLI...")
-        cmd = [
-            "bq",
-            "load",
-            f"--project_id={project_id}",
-            f"--location={location}",
-            "--source_format=CSV",
-            "--skip_leading_rows=1",
-            "--replace",
-            f"{dataset_name}.{table_name}",
-            str(csv_file),
-            "user_id:STRING,transaction_date:DATE,amount:FLOAT64,description:STRING,raw_category:STRING,normalized_category:STRING",
-        ]
-        subprocess.run(cmd, check=True)
-        print(f"  ✓ bq load completed into {table_id}")
-
-
-def seed_firestore(project_id: str, location: str, dry_run: bool) -> None:
-    print(
-        f"\n[Firestore] Seeding IPS, Holdings, Liabilities, Spending Report, Drift Report, and User Profile into project {project_id}..."
+    payload = rewrite_transactions_csv(csv_file, user_id, user_email)
+    job_config = bigquery.LoadJobConfig(
+        source_format=bigquery.SourceFormat.CSV,
+        skip_leading_rows=1,
+        autodetect=False,
+        write_disposition=bigquery.WriteDisposition.WRITE_APPEND,
+        schema=[
+            bigquery.SchemaField("user_id", "STRING", mode="REQUIRED"),
+            bigquery.SchemaField("user_email", "STRING", mode="NULLABLE"),
+            bigquery.SchemaField("transaction_date", "DATE", mode="REQUIRED"),
+            bigquery.SchemaField("amount", "FLOAT64", mode="REQUIRED"),
+            bigquery.SchemaField("description", "STRING", mode="NULLABLE"),
+            bigquery.SchemaField("raw_category", "STRING", mode="NULLABLE"),
+            bigquery.SchemaField("normalized_category", "STRING", mode="REQUIRED"),
+        ],
     )
+
+    job = client.load_table_from_file(io.BytesIO(payload), table_id, job_config=job_config)
+    job.result()
+    print(f"  ✓ BigQuery load completed: {job.output_rows} rows appended into {table_id} for {user_email or user_id}")
+
+
+def clear_legacy_firestore_demo_data(db: Any) -> None:
+    """Deletes legacy demo_user documents from Firestore collections."""
+    print("  Cleaning up legacy demo_user Firestore documents...")
+    single_doc_collections = [
+        "holdings",
+        "liabilities",
+        "spending_reports",
+        "drift_reports",
+        "user_profiles",
+    ]
+    for col in single_doc_collections:
+        doc_ref = db.collection(col).document("demo_user")
+        if doc_ref.get().exists:
+            doc_ref.delete()
+            print(f"    deleted {col}/demo_user")
+
+    for col in ("ips", "documents", "w2_documents", "proposed_actions"):
+        for snap in db.collection(col).where("user_id", "==", "demo_user").stream():
+            snap.reference.delete()
+            print(f"    deleted {col}/{snap.id}")
+
+    for snap in db.collection("ips").where("ips_id", "==", "ips_demo_001").stream():
+        snap.reference.delete()
+        print(f"    deleted ips/{snap.id}")
+
+
+def seed_firestore(
+    project_id: str,
+    user_id: str,
+    user_email: str,
+    clear_legacy_demo: bool,
+    dry_run: bool,
+) -> None:
+    print(f"\n[Firestore] Seeding fixtures into project {project_id} under user_id={user_id}...")
 
     ips_data = load_json(TESTDATA_DIR / "ips.json")
     holdings_data = load_json(TESTDATA_DIR / "holdings.json")
@@ -170,9 +252,20 @@ def seed_firestore(project_id: str, location: str, dry_run: bool) -> None:
     drift_report_data = load_json(TESTDATA_DIR / "drift_report.json")
     user_profile_data = load_json(TESTDATA_DIR / "user_profile.json")
 
-    user_id = ips_data["user_id"]
-    ips_id = ips_data["ips_id"]
+    ips_id = f"ips_{user_id}"
+    ips_data["ips_id"] = ips_id
+    ips_data["user_id"] = user_id
     ips_doc_id = f"{ips_id}_v{ips_data['version']}"
+
+    holdings_data["user_id"] = user_id
+    liabilities_data["user_id"] = user_id
+    spending_report_data["user_id"] = user_id
+    drift_report_data["user_id"] = user_id
+    user_profile_data["user_id"] = user_id
+    if user_email:
+        user_profile_data["email"] = user_email
+        if user_email.endswith(".gserviceaccount.com"):
+            user_profile_data["full_name"] = "Seed Service Account"
 
     if dry_run:
         print(f"  [DRY-RUN] Would write ips/{ips_doc_id} for user '{user_id}'")
@@ -193,27 +286,24 @@ def seed_firestore(project_id: str, location: str, dry_run: bool) -> None:
         else:
             db = firestore.Client(project=project_id)
 
-        # Write IPS
+        if clear_legacy_demo:
+            clear_legacy_firestore_demo_data(db)
+
         db.collection("ips").document(ips_doc_id).set(ips_data)
         print(f"  ✓ Written IPS document: ips/{ips_doc_id}")
 
-        # Write Holdings
         db.collection("holdings").document(user_id).set(holdings_data)
         print(f"  ✓ Written Holdings document: holdings/{user_id}")
 
-        # Write Liabilities
         db.collection("liabilities").document(user_id).set(liabilities_data)
         print(f"  ✓ Written Liabilities document: liabilities/{user_id}")
 
-        # Write Spending Report
         db.collection("spending_reports").document(user_id).set(spending_report_data)
         print(f"  ✓ Written Spending Report document: spending_reports/{user_id}")
 
-        # Write Drift Report
         db.collection("drift_reports").document(user_id).set(drift_report_data)
         print(f"  ✓ Written Drift Report document: drift_reports/{user_id}")
 
-        # Write User Profile
         db.collection("user_profiles").document(user_id).set(user_profile_data)
         print(f"  ✓ Written User Profile document: user_profiles/{user_id}")
 
@@ -234,6 +324,21 @@ def main() -> None:
     parser.add_argument(
         "--table", default="checking_transactions", help="BigQuery table name (default: checking_transactions)"
     )
+    parser.add_argument(
+        "--user-id",
+        default="demo_user",
+        help="Owner tenant user_id for seeded fixtures (scripts/load_test_data.sh uses portfolio-copilot-seed-sa uniqueId)",
+    )
+    parser.add_argument(
+        "--user-email",
+        default="",
+        help="Owner email stamped onto BigQuery user_email and Firestore user_profile.email",
+    )
+    parser.add_argument(
+        "--clear-legacy-demo",
+        action="store_true",
+        help="Remove legacy demo_user documents from Firestore and BigQuery before seeding",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Validate fixtures without uploading to GCP")
 
     args = parser.parse_args()
@@ -243,25 +348,29 @@ def main() -> None:
     print("Portfolio Copilot - Seed Test Data Loader")
     print(f"Project ID: {project_id}")
     print(f"Location:   {args.location}")
+    print(f"Owner ID:   {args.user_id}")
+    print(f"Owner Mail: {args.user_email or '(none)'}")
     print(f"Dry Run:    {args.dry_run}")
     print("==================================================")
 
-    # 1. Validate fixtures
     validate_fixtures()
 
-    # 2. Seed BigQuery
     seed_bigquery(
         project_id=project_id,
         location=args.location,
         dataset_name=args.dataset,
         table_name=args.table,
+        user_id=args.user_id,
+        user_email=args.user_email,
+        clear_legacy_demo=args.clear_legacy_demo,
         dry_run=args.dry_run,
     )
 
-    # 3. Seed Firestore
     seed_firestore(
         project_id=project_id,
-        location=args.location,
+        user_id=args.user_id,
+        user_email=args.user_email,
+        clear_legacy_demo=args.clear_legacy_demo,
         dry_run=args.dry_run,
     )
 

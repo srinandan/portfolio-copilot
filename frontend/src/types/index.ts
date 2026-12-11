@@ -3,6 +3,7 @@ export interface HealthStatus {
 }
 
 export interface UserIdentity {
+  user_id?: string;
   first_name: string;
   full_name?: string;
   email?: string;

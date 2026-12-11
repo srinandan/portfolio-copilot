@@ -39,24 +39,48 @@ func TestHandleGetMe(t *testing.T) {
 		wantSource     string
 	}{
 		{
-			name: "prefers profile full_name while surfacing IAP email",
+			name: "prefers caller's own profile full_name while surfacing IAP email",
 			headers: map[string]string{
-				"X-Goog-Authenticated-User-Email": "accounts.google.com:srinandans@google.com",
+				"X-Goog-Authenticated-User-ID":    "accounts.google.com:1000000000001",
+				"X-Goog-Authenticated-User-Email": "accounts.google.com:nandan@example.com",
+			},
+			store: &mockStore{
+				profiles: map[string]*contracts.UserProfile{
+					"1000000000001": {
+						UserID:   "1000000000001",
+						FullName: "Nandan Sridhar",
+						Email:    "nandan@example.com",
+					},
+					"demo_user": {
+						UserID:   "demo_user",
+						FullName: "Alex Mercer",
+					},
+				},
+			},
+			wantStatus:    http.StatusOK,
+			wantFirstName: "Nandan",
+			wantFullName:  "Nandan Sridhar",
+			wantEmail:     "nandan@example.com",
+			wantSource:    "profile",
+		},
+		{
+			name: "IAP user never inherits demo_user profile and falls back to IAP email",
+			headers: map[string]string{
+				"X-Goog-Authenticated-User-ID":    "accounts.google.com:1000000000002",
+				"X-Goog-Authenticated-User-Email": "accounts.google.com:jane.doe@example.com",
 			},
 			store: &mockStore{
 				profiles: map[string]*contracts.UserProfile{
 					"demo_user": {
 						UserID:   "demo_user",
 						FullName: "Alex Mercer",
-						Email:    "alex@example.com",
 					},
 				},
 			},
 			wantStatus:    http.StatusOK,
-			wantFirstName: "Alex",
-			wantFullName:  "Alex Mercer",
-			wantEmail:     "srinandans@google.com",
-			wantSource:    "profile",
+			wantFirstName: "Jane",
+			wantEmail:     "jane.doe@example.com",
+			wantSource:    "iap",
 		},
 		{
 			name: "falls back to IAP email when profile is missing",
@@ -72,19 +96,19 @@ func TestHandleGetMe(t *testing.T) {
 		{
 			name: "skips placeholder demo_user profile name and falls back to IAP email",
 			headers: map[string]string{
-				"X-Goog-Authenticated-User-Email": "accounts.google.com:srinandans@google.com",
+				"X-Goog-Authenticated-User-Email": "accounts.google.com:taylor@example.com",
 			},
 			store: &mockStore{
 				profiles: map[string]*contracts.UserProfile{
-					"demo_user": {
-						UserID:   "demo_user",
+					"taylor_example_com": {
+						UserID:   "taylor_example_com",
 						FullName: "demo_user",
 					},
 				},
 			},
 			wantStatus:    http.StatusOK,
-			wantFirstName: "Srinandans",
-			wantEmail:     "srinandans@google.com",
+			wantFirstName: "Taylor",
+			wantEmail:     "taylor@example.com",
 			wantSource:    "iap",
 		},
 		{

@@ -57,7 +57,7 @@ describe('PortfolioSummaryBar.vue', () => {
     expect(screen.queryByTestId('holdings-drawer')).toBeNull();
   });
 
-  it('shows baseline model and empty drawer message when no holdings exist', async () => {
+  it('shows honest empty state and sample data links when no holdings exist', async () => {
     render(PortfolioSummaryBar, {
       props: {
         holdings: {
@@ -69,8 +69,9 @@ describe('PortfolioSummaryBar.vue', () => {
       }
     });
 
-    expect(screen.getByText('Baseline model')).toBeDefined();
+    expect(screen.getByText('No holdings yet')).toBeDefined();
     await fireEvent.click(screen.getByTestId('btn-toggle-holdings'));
-    expect(screen.getByText(/No holdings loaded yet/i)).toBeDefined();
+    expect(screen.getByText(/No holdings loaded yet for your account/i)).toBeDefined();
+    expect(screen.getByText('GitHub testdata')).toBeDefined();
   });
 });

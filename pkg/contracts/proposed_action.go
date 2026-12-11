@@ -58,6 +58,7 @@ type SkillVersionRef struct {
 // What Action Drafting produces, the Reviewer validates, and a human approves/rejects.
 type ProposedAction struct {
 	ActionID               string          `json:"action_id" firestore:"action_id"`
+	UserID                 string          `json:"user_id,omitempty" firestore:"user_id,omitempty"`
 	SessionID              string          `json:"session_id" firestore:"session_id"`
 	Type                   ActionType      `json:"type" firestore:"type"` // trade
 	Ticker                 string          `json:"ticker" firestore:"ticker"`

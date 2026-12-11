@@ -211,7 +211,7 @@ Below the exempt display tokens (`brand`, `page-title`, `display-figure`), the e
 - **Category breakdown:** Horizontal Maritime Navy progress bars (`transition-[width]`) paired with right-aligned shares and currency totals.
 
 ### Document Ingestion (`UploadDropzone.vue`, `DocumentsView.vue`)
-- Dropzone with bespoke inline geometric SVG upload emblem, document type & BigQuery table selectors, sentence-case primary CTA (`Browse files` / `Change file`), and a flat hairline-separated privacy footer, paired with a full-width ingestion history table.
+- Dropzone with bespoke inline geometric SVG upload emblem, document type & BigQuery table selectors, sentence-case primary CTA (`Browse files` / `Change file`), and a flat hairline-separated privacy footer, paired with a **Ready-to-use sample files** card linking to canonical raw fixtures in GitHub `testdata/` and a full-width ingestion history table. Every uploaded file is automatically scoped to the signed-in IAP user.
 
 ### Unified Profile & Policy Hub (`/profile`)
 - Direct `Newsreader` page header with IPS version indicator and `Run Guided Setup` trigger, a unified 4-column hairline summary strip, and an underline tab bar switching across 6 tabs: **Personal & Family**, **Goals & Timeline**, **Risk & Allocation**, **Liabilities & Debt**, **Policy Guardrails**, and **Income & Tax (W-2 Document AI)**.
