@@ -38,22 +38,22 @@ export function getDefaultAllocationBands(tier: RiskToleranceTier): AllocationBa
   switch (tier) {
     case 'conservative':
       return [
-        { asset_class: 'Equities (US & Global)', target_percent: 30, min_percent: 20, max_percent: 40 },
-        { asset_class: 'Fixed Income (Bonds)', target_percent: 60, min_percent: 50, max_percent: 70 },
-        { asset_class: 'Cash & Equivalents', target_percent: 10, min_percent: 5, max_percent: 15 }
+        { asset_class: 'Equity', target_percent: 30, min_percent: 20, max_percent: 40 },
+        { asset_class: 'Bonds', target_percent: 60, min_percent: 50, max_percent: 70 },
+        { asset_class: 'Cash', target_percent: 10, min_percent: 5, max_percent: 15 }
       ];
     case 'aggressive':
       return [
-        { asset_class: 'Equities (US & Global)', target_percent: 85, min_percent: 75, max_percent: 95 },
-        { asset_class: 'Fixed Income (Bonds)', target_percent: 10, min_percent: 0, max_percent: 20 },
-        { asset_class: 'Cash & Equivalents', target_percent: 5, min_percent: 0, max_percent: 10 }
+        { asset_class: 'Equity', target_percent: 85, min_percent: 75, max_percent: 95 },
+        { asset_class: 'Bonds', target_percent: 10, min_percent: 0, max_percent: 20 },
+        { asset_class: 'Cash', target_percent: 5, min_percent: 0, max_percent: 10 }
       ];
     case 'moderate':
     default:
       return [
-        { asset_class: 'Equities (US & Global)', target_percent: 60, min_percent: 50, max_percent: 70 },
-        { asset_class: 'Fixed Income (Bonds)', target_percent: 30, min_percent: 20, max_percent: 40 },
-        { asset_class: 'Cash & Equivalents', target_percent: 10, min_percent: 5, max_percent: 15 }
+        { asset_class: 'Equity', target_percent: 60, min_percent: 50, max_percent: 70 },
+        { asset_class: 'Bonds', target_percent: 30, min_percent: 20, max_percent: 40 },
+        { asset_class: 'Cash', target_percent: 10, min_percent: 5, max_percent: 15 }
       ];
   }
 }

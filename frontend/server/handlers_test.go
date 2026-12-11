@@ -719,6 +719,44 @@ func TestUploadDocumentEndpoint_JSONIPS_OverridesBodyUserID(t *testing.T) {
 	}
 }
 
+func TestUploadDocumentEndpoint_JSONIPS_SupersedesExistingUUIDIPS(t *testing.T) {
+	mock := newMockStore()
+	mock.ips["user_sub_1"] = &contracts.InvestmentPolicyStatement{
+		IPSID:            "550e8400-e29b-41d4-a716-446655440000",
+		UserID:           "user_sub_1",
+		Version:          1,
+		Status:           contracts.IPSStatusActive,
+		RiskTolerance:    contracts.RiskToleranceAggressive,
+		TimeHorizonYears: 15,
+	}
+	srv := &Server{Store: mock}
+	r := setupTestRouterWithServer(srv)
+
+	jsonData := []byte(`{"user_id":"other","ips_id":"ips_demo_001","version":1,` +
+		`"target_allocation":[{"asset_class":"Equity","target_percent":60,"min_percent":50,"max_percent":70},` +
+		`{"asset_class":"Bonds","target_percent":30,"min_percent":20,"max_percent":40},` +
+		`{"asset_class":"Cash","target_percent":10,"min_percent":5,"max_percent":15}],` +
+		`"constraints":{"concentration_limit_percent":15}}`)
+	req, _ := createMultipartUpload("file", "ips.json", "ips", "", "user_sub_1", jsonData)
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d: %s", w.Code, w.Body.String())
+	}
+	saved := mock.ips["user_sub_1"]
+	if saved == nil {
+		t.Fatalf("expected IPS saved for user_sub_1")
+	}
+	if saved.IPSID != "550e8400-e29b-41d4-a716-446655440000" {
+		t.Errorf("expected upload to reuse existing IPSID, got %q", saved.IPSID)
+	}
+	if saved.Version != 2 {
+		t.Errorf("expected upload to increment IPS version to 2, got %d", saved.Version)
+	}
+}
+
 func TestUploadDocumentEndpoint_JSONIPS_RejectsDefangedPolicy(t *testing.T) {
 	// SEC-04 / #355: a direct upload must not be able to install an IPS whose
 	// permissive constraints (here, concentration_limit_percent=100) would neuter

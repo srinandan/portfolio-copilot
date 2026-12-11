@@ -1284,6 +1284,27 @@ const approvalAbovePct = ref(5);
 
 const initialProfileSnapshot = ref<UserProfile | null>(null);
 const initialOnboardingSnapshot = ref<OnboardingProfile | null>(null);
+const initialPolicySnapshot = ref<string>('');
+
+function serializePolicyState(): string {
+  return JSON.stringify({
+    goals: goals.value,
+    timeHorizonYears: timeHorizonYears.value,
+    upcomingExpenses: upcomingExpenses.value,
+    reserveMonths: reserveMonths.value,
+    riskTolerance: riskTolerance.value,
+    bands: bands.value,
+    concentrationLimit: Number(concentrationLimit.value),
+    accountType: accountType.value,
+    taxLossHarvesting: taxLossHarvesting.value,
+    excludedTickersStr: excludedTickersStr.value.trim(),
+    excludedSectorsStr: excludedSectorsStr.value.trim(),
+    approvalAboveUsd: Number(approvalAboveUsd.value),
+    approvalAbovePct: Number(approvalAbovePct.value),
+    hasNoDebt: hasNoDebt.value,
+    liabilities: hasNoDebt.value ? [] : liabilities.value
+  });
+}
 
 const totalLiabilities = computed(() => {
   if (hasNoDebt.value) return 0;
@@ -1491,6 +1512,7 @@ async function loadData() {
       initialOnboardingSnapshot.value = JSON.parse(JSON.stringify(onboardingData));
       populateOnboardingProfile(onboardingData);
     }
+    initialPolicySnapshot.value = serializePolicyState();
     await loadW2Documents();
   } catch {
     saveError.value = 'Failed to load initial settings.';
@@ -1612,53 +1634,57 @@ async function handleSave() {
     }
     void loadUserIdentity(true);
 
-    const [primaryGoal, ...additionalGoals] = goals.value;
-    const ipsResult: Record<string, unknown> = {
-      user_id: userProfile.user_id || 'demo_user',
-      primary_goal: primaryGoal ?? {
-        name: 'Retirement Compounding & Growth',
-        target_amount_usd: 1500000,
-        target_date: '2039-12-31'
-      },
-      additional_goals: additionalGoals ?? [],
-      risk_tolerance: riskTolerance.value,
-      time_horizon_years: timeHorizonYears.value,
-      target_allocation: bands.value,
-      constraints: {
-        excluded_tickers: excludedTickersStr.value.split(',').map(s => s.trim().toUpperCase()).filter(Boolean),
-        excluded_sectors: excludedSectorsStr.value.split(',').map(s => s.trim().toLowerCase()).filter(Boolean),
-        concentration_limit_percent: Number(concentrationLimit.value) || 15,
-        tax_loss_harvesting_enabled: taxLossHarvesting.value,
-        account_type: accountType.value
-      },
-      liquidity_needs: {
-        reserve_months: Number(reserveMonths.value) || 6,
-        known_upcoming_expenses_usd: Number(upcomingExpenses.value) || 0
-      },
-      identified_liabilities: hasNoDebt.value
-        ? []
-        : liabilities.value.map(l => ({
-            liability_id: l.liability_id || `liab_${Date.now()}`,
-            type: l.type,
-            description: l.description,
-            balance_usd: Number(l.balance_usd) || 0,
-            interest_rate_percent: Number(l.interest_rate_percent) || 0,
-            minimum_payment_usd: Number(l.minimum_payment_usd) || 0
-          })),
-      interview_summary: `Profile & Policy settings update: ${riskTolerance.value} risk, ${timeHorizonYears.value}y horizon, ${hasNoDebt.value ? 0 : liabilities.value.length} liabilities.`
-    };
+    const policyChanged = serializePolicyState() !== initialPolicySnapshot.value;
+    if (policyChanged) {
+      const [primaryGoal, ...additionalGoals] = goals.value;
+      const ipsResult: Record<string, unknown> = {
+        user_id: userProfile.user_id || 'demo_user',
+        primary_goal: primaryGoal ?? {
+          name: 'Retirement Compounding & Growth',
+          target_amount_usd: 1500000,
+          target_date: '2039-12-31'
+        },
+        additional_goals: additionalGoals ?? [],
+        risk_tolerance: riskTolerance.value,
+        time_horizon_years: timeHorizonYears.value,
+        target_allocation: bands.value,
+        constraints: {
+          excluded_tickers: excludedTickersStr.value.split(',').map(s => s.trim().toUpperCase()).filter(Boolean),
+          excluded_sectors: excludedSectorsStr.value.split(',').map(s => s.trim().toLowerCase()).filter(Boolean),
+          concentration_limit_percent: Number(concentrationLimit.value) || 15,
+          tax_loss_harvesting_enabled: taxLossHarvesting.value,
+          account_type: accountType.value
+        },
+        liquidity_needs: {
+          reserve_months: Number(reserveMonths.value) || 6,
+          known_upcoming_expenses_usd: Number(upcomingExpenses.value) || 0
+        },
+        identified_liabilities: hasNoDebt.value
+          ? []
+          : liabilities.value.map(l => ({
+              liability_id: l.liability_id || `liab_${Date.now()}`,
+              type: l.type,
+              description: l.description,
+              balance_usd: Number(l.balance_usd) || 0,
+              interest_rate_percent: Number(l.interest_rate_percent) || 0,
+              minimum_payment_usd: Number(l.minimum_payment_usd) || 0
+            })),
+        interview_summary: `Profile & Policy settings update: ${riskTolerance.value} risk, ${timeHorizonYears.value}y horizon, ${hasNoDebt.value ? 0 : liabilities.value.length} liabilities.`
+      };
 
-    const onboardingRes = await apiService.applyOnboarding({
-      user_id: userProfile.user_id || 'demo_user',
-      result: ipsResult,
-      trigger: hasActiveIPS.value ? 'update' : 'initial',
-      approval_required_above_usd: Number(approvalAboveUsd.value) || 1000,
-      approval_required_above_percent: Number(approvalAbovePct.value) || 5
-    });
+      const onboardingRes = await apiService.applyOnboarding({
+        user_id: userProfile.user_id || 'demo_user',
+        result: ipsResult,
+        trigger: hasActiveIPS.value ? 'update' : 'initial',
+        approval_required_above_usd: Number(approvalAboveUsd.value) || 1000,
+        approval_required_above_percent: Number(approvalAbovePct.value) || 5
+      });
 
-    if (onboardingRes?.version) {
-      ipsVersion.value = onboardingRes.version;
-      hasActiveIPS.value = true;
+      if (onboardingRes?.version) {
+        ipsVersion.value = onboardingRes.version;
+        hasActiveIPS.value = true;
+      }
+      initialPolicySnapshot.value = serializePolicyState();
     }
 
     saveSuccess.value = true;

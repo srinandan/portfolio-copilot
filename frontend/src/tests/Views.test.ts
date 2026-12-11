@@ -711,6 +711,53 @@ describe('Frontend Views', () => {
     });
   });
 
+  it('ProfileView skips applyOnboarding when only personal details are edited', async () => {
+    const ProfileView = (await import('../views/ProfileView.vue')).default;
+    const { router } = await import('../router');
+    const mockProfile = {
+      user_id: 'user_123',
+      full_name: '',
+      email: 'investor@example.com',
+      updated_at: '2026-08-01T00:00:00Z'
+    };
+
+    vi.spyOn(apiService, 'getUserProfile').mockResolvedValue(mockProfile);
+    vi.spyOn(apiService, 'getOnboarding').mockResolvedValue({
+      has_active_ips: false,
+      user_id: 'user_123'
+    });
+    vi.spyOn(apiService, 'getW2Documents').mockResolvedValue([]);
+
+    const updateProfileSpy = vi.spyOn(apiService, 'updateUserProfile').mockResolvedValue({
+      status: 'ok',
+      profile: { ...mockProfile, full_name: 'Jordan Lee' }
+    });
+    const applyOnboardingSpy = vi.spyOn(apiService, 'applyOnboarding').mockResolvedValue({
+      status: 'applied',
+      ips_id: 'should_not_be_created',
+      version: 1,
+      liabilities_count: 0
+    });
+
+    render(ProfileView, {
+      global: {
+        plugins: [router]
+      }
+    });
+
+    const nameInput = await screen.findByTestId('input-full-name');
+    await fireEvent.update(nameInput, 'Jordan Lee');
+
+    const saveBtn = screen.getByTestId('btn-save-profile');
+    await fireEvent.click(saveBtn);
+
+    await waitFor(() => {
+      expect(updateProfileSpy).toHaveBeenCalled();
+      expect(screen.getByTestId('profile-save-success')).toBeDefined();
+    });
+    expect(applyOnboardingSpy).not.toHaveBeenCalled();
+  });
+
   it('ProfileView handles Income & Tax (W-2) tab with Document AI upload and 1-click sync', async () => {
     const ProfileView = (await import('../views/ProfileView.vue')).default;
     const { router } = await import('../router');
