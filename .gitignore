@@ -7,13 +7,10 @@ bin/
 *.out
 coverage.out
 coverage.html
-# --- Python (orchestrator/, scripts/) ---
+# --- Python (scripts/) ---
 __pycache__/
 *.py[cod]
 *$py.class
-.pytest_cache/
-.coverage
-htmlcov/
 .venv/
 
 # --- Node / Vue (frontend/) ---

@@ -816,7 +816,7 @@ func (s *Server) HandleUploadDocument(c *gin.Context) {
 		}
 		// Integrity floor (SEC-04, #355): reject a defanged-but-schema-valid IPS
 		// here too, so a direct upload can't install a policy that neuters the
-		// deterministic reviewer. Mirrors the orchestrator's Pydantic validators.
+		// deterministic reviewer.
 		if err := ips.ValidateIntegrity(); err != nil {
 			errMsg := fmt.Sprintf("IPS integrity validation failed: %v", err)
 			docItem.Status = "FAILED"

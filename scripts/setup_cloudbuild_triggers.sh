@@ -2,7 +2,7 @@
 set -e
 
 # Provision Developer Connect + Cloud Build tag-triggered build triggers
-# for the orchestrator and frontend services.
+# for the MCP, Copilot agent, Reviewer agent, and frontend services.
 #
 # Usage:
 #   ./setup_cloudbuild_triggers.sh [PROJECT_ID] [REGION]
@@ -23,9 +23,9 @@ set -e
 #   6. Creates a tag-triggered build trigger per service that fires on any
 #      pushed git tag matching ^v.* (e.g. v1.2.3, v0.1.0-rc1).
 #
-# Manual builds outside a tag push are still available via the per-service
-# Makefiles (`make -C orchestrator deploy`, etc.), which call
-# `gcloud builds submit --config=<service>/cloudbuild.yaml`.
+# Manual builds outside a tag push are still available via the root Makefile
+# (`make deploy-mcp`, `make deploy-copilot-agent`, `make deploy-reviewer-agent`,
+# `make deploy-frontend`).
 
 PROJECT_ID=${1:-$PROJECT_ID}
 REGION=${2:-${REGION:-us-central1}}
@@ -125,11 +125,10 @@ else
 fi
 
 echo "--- 5. Grant Cloud Build SA the roles it needs ---"
-# roles/run.admin so frontend can `gcloud run deploy`; roles/aiplatform.user
-# so orchestrator can create/update its Agent Platform Agent Runtime (Agent Engine);
+# roles/run.admin so Cloud Build can run `gcloud run deploy`;
 # roles/iam.serviceAccountUser so the pipeline can act as per-service SAs on deploy;
 # roles/artifactregistry.writer so it can push images.
-for ROLE in roles/run.admin roles/aiplatform.user roles/iam.serviceAccountUser roles/artifactregistry.writer; do
+for ROLE in roles/run.admin roles/iam.serviceAccountUser roles/artifactregistry.writer; do
   gcloud projects add-iam-policy-binding "$PROJECT_ID" \
     --member="serviceAccount:${CB_SA}" \
     --role="$ROLE" \
@@ -141,6 +140,7 @@ echo "--- 6. Create tag-triggered build triggers ---"
 declare -A SERVICES=(
   ["mcp"]="deploy/cloudbuild.mcp.yaml"
   ["copilot"]="deploy/cloudbuild.copilot.yaml"
+  ["reviewer"]="deploy/cloudbuild.reviewer.yaml"
   ["frontend"]="frontend/cloudbuild.yaml"
 )
 
@@ -169,10 +169,11 @@ echo ""
 echo "========================================"
 echo "Cloud Build triggers ready."
 echo "Push a tag (e.g. 'git tag v0.1.0 && git push origin v0.1.0')"
-echo "to build and deploy both services."
+echo "to build and deploy all services."
 echo ""
 echo "For manual builds without a tag, use the Makefile:"
 echo "  make deploy-mcp"
 echo "  make deploy-copilot-agent"
+echo "  make deploy-reviewer-agent"
 echo "  make deploy-frontend"
 echo "========================================"
