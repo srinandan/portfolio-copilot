@@ -21,10 +21,32 @@ export type MarkdownBlock =
   | { type: 'list'; ordered: boolean; items: MarkdownListItem[] }
   | { type: 'table'; headers: InlineToken[][]; alignments: TableAlign[]; rows: InlineToken[][][] };
 
+const ALLOWED_LINK_HOSTS = new Set([
+  'sec.gov',
+  'www.sec.gov',
+  'efts.sec.gov',
+  'investor.gov',
+  'www.investor.gov',
+  'finra.org',
+  'www.finra.org',
+  'irs.gov',
+  'www.irs.gov',
+  'federalreserve.gov',
+  'www.federalreserve.gov',
+  'github.com',
+  'raw.githubusercontent.com',
+  'finance.yahoo.com',
+  'alpaca.markets',
+  'docs.alpaca.markets'
+]);
+
 export function isSafeHttpUrl(raw: string): boolean {
   try {
     const parsed = new URL(raw.trim());
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+    if (parsed.protocol !== 'https:') {
+      return false;
+    }
+    return ALLOWED_LINK_HOSTS.has(parsed.hostname.toLowerCase());
   } catch {
     return false;
   }

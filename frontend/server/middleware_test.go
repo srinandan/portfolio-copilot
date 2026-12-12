@@ -61,6 +61,10 @@ func TestSecurityHeadersMiddleware_DefaultHeaders(t *testing.T) {
 	assert.Equal(t, "strict-origin-when-cross-origin", w.Header().Get("Referrer-Policy"))
 	csp := w.Header().Get("Content-Security-Policy")
 	assert.Contains(t, csp, "default-src 'self'")
+	assert.Contains(t, csp, "script-src 'self';")
+	assert.NotContains(t, csp, "script-src 'self' 'unsafe-inline'")
+	assert.Contains(t, csp, "connect-src 'self';")
+	assert.Contains(t, csp, "frame-ancestors 'none'")
 	// Google Fonts must be reachable or the Geist/JetBrains Mono text and the
 	// Material Symbols icon font fail to load (icons render as raw ligature text).
 	assert.Contains(t, csp, "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com")
