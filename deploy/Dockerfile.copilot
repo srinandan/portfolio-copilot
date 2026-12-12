@@ -1,6 +1,6 @@
 # Thin domain image layered on unmodified agent-harness-brain-base (zero Go code forked).
-# See srinandan/agent-harness#105 (v0.8.1), #110 (v0.8.2), #113 (v0.8.3), and agent-harness/docs/forking.md Option A.
-# Pass BRAIN_BASE_IMAGE via --build-arg (e.g. us-central1-docker.pkg.dev/$PROJECT_ID/agent-harness/agent-harness-brain-base:v0.8.3).
+# See srinandan/agent-harness#105 (v0.8.1), #110 (v0.8.2), #113 (v0.8.3), #118/#119 (v0.8.4), and agent-harness/docs/forking.md Option A.
+# Pass BRAIN_BASE_IMAGE via --build-arg (e.g. us-central1-docker.pkg.dev/$PROJECT_ID/agent-harness/agent-harness-brain-base:v0.8.4).
 ARG BRAIN_BASE_IMAGE
 
 FROM alpine:3.21 AS mcp-config
