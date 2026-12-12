@@ -117,6 +117,16 @@ func TestIAPIdentityMiddlewareAndTenantIsolation(t *testing.T) {
 			t.Fatalf("invalid JWT status = %d, want 401", wBad.Code)
 		}
 
+		// Raw X-Goog-Authenticated-User-ID without JWT fails closed when IAP_JWT_AUDIENCE is configured
+		rawOnlyReq := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+		rawOnlyReq.Header.Set("X-Goog-Authenticated-User-ID", "accounts.google.com:spoofed-user")
+		rawOnlyReq.Header.Set("X-Goog-Authenticated-User-Email", "accounts.google.com:spoofed@example.com")
+		wRaw := httptest.NewRecorder()
+		r.ServeHTTP(wRaw, rawOnlyReq)
+		if wRaw.Code != http.StatusUnauthorized {
+			t.Fatalf("raw header without JWT status = %d, want 401", wRaw.Code)
+		}
+
 		// Valid JWT -> 200 with verified sub & email
 		goodReq := httptest.NewRequest(http.MethodGet, "/api/me", nil)
 		goodReq.Header.Set("X-Goog-IAP-JWT-Assertion", "good.jwt.token")

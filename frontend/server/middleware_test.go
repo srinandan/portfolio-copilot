@@ -112,3 +112,49 @@ func TestMaxBodySizeMiddleware_EnforcesLimit(t *testing.T) {
 	assert.Equal(t, http.StatusRequestEntityTooLarge, wLarge.Code)
 }
 
+func TestSameOriginMiddleware_AndRequireJSON(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	api := r.Group("/api", SameOriginMiddleware())
+	api.GET("/read", func(c *gin.Context) { c.String(http.StatusOK, "ok") })
+	api.POST("/mutate", RequireJSONContentTypeMiddleware(), func(c *gin.Context) { c.String(http.StatusOK, "ok") })
+
+	tests := []struct {
+		name        string
+		method      string
+		path        string
+		host        string
+		fetchSite   string
+		origin      string
+		contentType string
+		wantStatus  int
+	}{
+		{"GET allows cross-site", http.MethodGet, "/api/read", "app.example.com", "cross-site", "https://evil.com", "", http.StatusOK},
+		{"POST same-origin with JSON passes", http.MethodPost, "/api/mutate", "app.example.com", "same-origin", "https://app.example.com", "application/json", http.StatusOK},
+		{"POST same-origin with charset JSON passes", http.MethodPost, "/api/mutate", "app.example.com", "same-origin", "https://app.example.com", "application/json; charset=utf-8", http.StatusOK},
+		{"POST cross-site Sec-Fetch-Site blocked", http.MethodPost, "/api/mutate", "app.example.com", "cross-site", "https://evil.com", "application/json", http.StatusForbidden},
+		{"POST mismatched Origin blocked", http.MethodPost, "/api/mutate", "app.example.com", "", "https://evil.com", "application/json", http.StatusForbidden},
+		{"POST null Origin blocked", http.MethodPost, "/api/mutate", "app.example.com", "", "null", "application/json", http.StatusForbidden},
+		{"POST text/plain simple-request bypass blocked", http.MethodPost, "/api/mutate", "app.example.com", "same-origin", "https://app.example.com", "text/plain", http.StatusUnsupportedMediaType},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(`{}`))
+			req.Host = tc.host
+			if tc.fetchSite != "" {
+				req.Header.Set("Sec-Fetch-Site", tc.fetchSite)
+			}
+			if tc.origin != "" {
+				req.Header.Set("Origin", tc.origin)
+			}
+			if tc.contentType != "" {
+				req.Header.Set("Content-Type", tc.contentType)
+			}
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			assert.Equal(t, tc.wantStatus, w.Code)
+		})
+	}
+}
+

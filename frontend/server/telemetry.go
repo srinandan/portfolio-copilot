@@ -220,6 +220,21 @@ func (seededIDGenerator) NewSpanID(ctx context.Context, _ oteltrace.TraceID) ote
 var hex16 = regexp.MustCompile(`^[0-9a-f]{16}$`)
 var hex32 = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
+const (
+	maxBrowserSpansPerBatch = 50
+	maxBrowserSpanNameLen   = 128
+	maxBrowserSpanAttrs     = 16
+	maxBrowserAttrKeyLen    = 64
+	maxBrowserAttrValLen    = 256
+)
+
+func truncateStr(s string, maxLen int) string {
+	if len(s) <= maxLen {
+		return s
+	}
+	return s[:maxLen]
+}
+
 // browserSpan is one span emitted by the SPA tracer (frontend/src/services/tracing.ts).
 type browserSpan struct {
 	TraceID         string                 `json:"traceId"`
@@ -288,17 +303,25 @@ func browserAttributes(m map[string]interface{}) []attribute.KeyValue {
 	if len(m) == 0 {
 		return nil
 	}
-	attrs := make([]attribute.KeyValue, 0, len(m))
+	limit := len(m)
+	if limit > maxBrowserSpanAttrs {
+		limit = maxBrowserSpanAttrs
+	}
+	attrs := make([]attribute.KeyValue, 0, limit)
 	for k, v := range m {
+		if len(attrs) >= maxBrowserSpanAttrs {
+			break
+		}
+		key := truncateStr(k, maxBrowserAttrKeyLen)
 		switch val := v.(type) {
 		case string:
-			attrs = append(attrs, attribute.String(k, val))
+			attrs = append(attrs, attribute.String(key, truncateStr(val, maxBrowserAttrValLen)))
 		case bool:
-			attrs = append(attrs, attribute.Bool(k, val))
+			attrs = append(attrs, attribute.Bool(key, val))
 		case float64:
-			attrs = append(attrs, attribute.Float64(k, val))
+			attrs = append(attrs, attribute.Float64(key, val))
 		default:
-			attrs = append(attrs, attribute.String(k, fmt.Sprintf("%v", val)))
+			attrs = append(attrs, attribute.String(key, truncateStr(fmt.Sprintf("%v", val), maxBrowserAttrValLen)))
 		}
 	}
 	return attrs
@@ -382,12 +405,17 @@ func (t *TelemetryIngest) HandleIngestTraces(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid telemetry payload"})
 		return
 	}
+	if len(batch.Spans) > maxBrowserSpansPerBatch {
+		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("telemetry batch exceeds maximum of %d spans", maxBrowserSpansPerBatch)})
+		return
+	}
 
 	accepted := 0
 	for _, s := range batch.Spans {
 		if !hex32.MatchString(s.TraceID) || !hex16.MatchString(s.SpanID) {
 			continue
 		}
+		s.Name = truncateStr(strings.TrimSpace(s.Name), maxBrowserSpanNameLen)
 		if t.tracer != nil {
 			t.replaySpan(s)
 		} else {

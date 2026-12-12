@@ -29,6 +29,11 @@ import (
 
 var validUserIDRegex = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 
+const (
+	maxCSVTransactionRows = 5000
+	maxCSVTextFieldLen    = 256
+)
+
 func validateUserID(userID string) (string, error) {
 	trimmed := strings.TrimSpace(userID)
 	if trimmed == "" || !validUserIDRegex.MatchString(trimmed) {
@@ -661,6 +666,15 @@ func (s *Server) HandleUploadDocument(c *gin.Context) {
 			return
 		}
 
+		if len(records)-1 > maxCSVTransactionRows {
+			errMsg := fmt.Sprintf("CSV exceeds maximum allowed %d transaction rows (got %d)", maxCSVTransactionRows, len(records)-1)
+			docItem.Status = "FAILED"
+			docItem.ErrorMessage = &errMsg
+			_ = s.Store.SetDocument(ctx, &docItem)
+			c.JSON(http.StatusBadRequest, gin.H{"error": errMsg, "document": docItem})
+			return
+		}
+
 		// Validate header columns and order against canonical schema
 		expectedHeaders := []string{"user_id", "transaction_date", "amount", "description", "raw_category", "normalized_category"}
 		header := records[0]
@@ -727,13 +741,24 @@ func (s *Server) HandleUploadDocument(c *gin.Context) {
 				return
 			}
 
+			desc := strings.TrimSpace(row[3])
+			rawCat := strings.TrimSpace(row[4])
+			if len(desc) > maxCSVTextFieldLen || len(rawCat) > maxCSVTextFieldLen || len(normCat) > maxCSVTextFieldLen {
+				errMsg := fmt.Sprintf("row %d: text field exceeds maximum length of %d characters", rowNum, maxCSVTextFieldLen)
+				docItem.Status = "FAILED"
+				docItem.ErrorMessage = &errMsg
+				_ = s.Store.SetDocument(ctx, &docItem)
+				c.JSON(http.StatusBadRequest, gin.H{"error": errMsg, "document": docItem})
+				return
+			}
+
 			txRecords = append(txRecords, bigquery.TransactionRecord{
 				UserID:             userID,       // Force scope to authenticated request identity
 				UserEmail:          caller.Email, // Stamp verified email for BigQuery Row-Level Security
 				TransactionDate:    txDate,
 				Amount:             amt,
-				Description:        strings.TrimSpace(row[3]),
-				RawCategory:        strings.TrimSpace(row[4]),
+				Description:        desc,
+				RawCategory:        rawCat,
 				NormalizedCategory: normCat,
 			})
 		}

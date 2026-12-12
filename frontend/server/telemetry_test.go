@@ -208,6 +208,22 @@ func TestHandleIngestTraces_BadJSONReturns400(t *testing.T) {
 	}
 }
 
+func TestHandleIngestTraces_RejectsExcessiveSpanBatch(t *testing.T) {
+	spans := make([]browserSpan, maxBrowserSpansPerBatch+1)
+	for i := range spans {
+		spans[i] = browserSpan{
+			TraceID: "0af7651916cd43dd8448eb211c80319c",
+			SpanID:  "b7ad6b7169203331",
+			Name:    "flood",
+		}
+	}
+	raw, _ := json.Marshal(browserTraceBatch{Spans: spans})
+	w := postIngest(string(raw))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for oversized span batch, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
 // TestHandlePlan_PropagatesTraceparentToOrchestrator is the end-to-end propagation
 // check: an incoming browser `traceparent` on /api/plan must continue to the
 // orchestrator under the same trace id (otelgin extracts it, otelhttp re-injects it).
