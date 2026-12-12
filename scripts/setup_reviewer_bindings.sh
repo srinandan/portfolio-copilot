@@ -195,4 +195,21 @@ if [[ -n "${ACTIVE_ACCOUNT}" && "${ACTIVE_ACCOUNT}" != *".gserviceaccount.com" ]
   echo "    granted IAP access to user:${ACTIVE_ACCOUNT}"
 fi
 
+echo "==> Ensuring REVIEWER_SCOPE_HMAC_KEY secret access for frontend and MCP service accounts (ADR-0039)"
+MCP_SA="${MCP_SA:-portfolio-copilot-mcp-sa@${PROJECT_ID}.iam.gserviceaccount.com}"
+if gcloud secrets describe REVIEWER_SCOPE_HMAC_KEY --project="${PROJECT_ID}" >/dev/null 2>&1; then
+  for sa_email in "${FRONTEND_SA}" "${MCP_SA}"; do
+    if gcloud iam service-accounts describe "${sa_email}" --project="${PROJECT_ID}" >/dev/null 2>&1; then
+      gcloud secrets add-iam-policy-binding REVIEWER_SCOPE_HMAC_KEY \
+        --project="${PROJECT_ID}" \
+        --member="serviceAccount:${sa_email}" \
+        --role="roles/secretmanager.secretAccessor" \
+        --quiet >/dev/null
+      echo "    granted secretAccessor on REVIEWER_SCOPE_HMAC_KEY to ${sa_email}"
+    fi
+  done
+else
+  echo "    NOTE: Secret REVIEWER_SCOPE_HMAC_KEY not found; run ./scripts/setup_secrets.sh ${PROJECT_ID} to enable scoped headless Reviewer enforcement."
+fi
+
 echo "==> Reviewer IAM and IAP setup complete for ${SERVICE_NAME}"

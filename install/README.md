@@ -15,7 +15,7 @@ This guide walks through deploying the four Cloud Run services (`portfolio-copil
 
 ## 1. Base Infrastructure Setup
 
-Provision Secret Manager placeholders, BigQuery, Firestore, service accounts, Document AI, Model Armor, and Agent Registry skills:
+Provision Secret Manager secrets (Alpaca placeholders plus an auto-generated 256-bit `REVIEWER_SCOPE_HMAC_KEY` used to cryptographically scope headless Reviewer MCP calls to a single user per [ADR-0039](../docs/adr/0039-adversarial-logged-in-user-hardening-and-reviewer-scope-tokens.md)), BigQuery, Firestore, service accounts, Document AI, Model Armor, and Agent Registry skills:
 
 ```bash
 export PROJECT_ID="$(gcloud config get-value project)"
@@ -36,14 +36,14 @@ make load-testdata
 
 ## 2. Read-Only MCP Server
 
-`portfolio-copilot-mcp` runs under `portfolio-copilot-mcp-sa` (`roles/datastore.viewer` and `roles/cloudtrace.agent`) with `--no-allow-unauthenticated`:
+`portfolio-copilot-mcp` runs under `portfolio-copilot-mcp-sa` (`roles/datastore.viewer`, `roles/cloudtrace.agent`, and `secretAccessor` on `REVIEWER_SCOPE_HMAC_KEY`) with `--no-allow-unauthenticated`:
 
 ```bash
-# Deploy private Cloud Run MCP server
+# Deploy private Cloud Run MCP server (automatically mounts REVIEWER_SCOPE_HMAC_KEY when present)
 DOCUMENT_AI_PROCESSOR_ID=none make deploy-mcp
 
 # Register in Agent Registry with explicit --mcp-server-spec-type=tool-spec
-# (Cloud Run --functional-type=MCP_SERVER does not introspect tool schemas)
+# (re-run whenever tool schemas change, e.g. adding the scope_token parameter)
 DOCUMENT_AI_PROCESSOR_ID=none make register-mcp
 ```
 
@@ -63,7 +63,7 @@ DOCUMENT_AI_PROCESSOR_ID=none make deploy-reviewer-agent
 
 ## 4. Frontend and Go BFF
 
-Deploy `portfolio-copilot-frontend` first so its Cloud Run URL is available for the Auth Manager 3LO continue URI in step 5. `frontend/cloudbuild.yaml` enables Native Cloud Run IAP (`--iap --no-allow-unauthenticated`), discovers `AGENT_URL`, `REVIEWER_AGENT_URL`, `AGENT_IAP_AUDIENCE`, and `DOCUMENT_AI_PROCESSOR_ID`, and mounts Alpaca paper secrets from Secret Manager:
+Deploy `portfolio-copilot-frontend` first so its Cloud Run URL is available for the Auth Manager 3LO continue URI in step 5. `frontend/cloudbuild.yaml` enables Native Cloud Run IAP (`--iap --no-allow-unauthenticated`), configures `REQUIRE_IAP=true` and `IAP_JWT_AUDIENCE`, discovers `AGENT_URL`, `REVIEWER_AGENT_URL`, `AGENT_IAP_AUDIENCE`, and `DOCUMENT_AI_PROCESSOR_ID`, and mounts Alpaca paper keys and `REVIEWER_SCOPE_HMAC_KEY` from Secret Manager:
 
 ```bash
 make deploy-frontend
@@ -138,7 +138,7 @@ rm -f "${FLAGS_FILE}"; trap - EXIT
 
 ## 6. IAM and Registry Bindings
 
-Run the binding scripts for both agents. They grant the 7 SPIFFE Agent Identity project roles, scoped `roles/aiplatform.agentContextEditor` on the passive GEAP engine, `roles/run.invoker` on `portfolio-copilot-mcp`, Native Cloud Run IAP `programmaticClients` access for `portfolio-copilot-frontend-sa`, Alpaca secret access on the frontend SA, and the Agent Registry MCP binding using canonical Google OAuth scopes (`openid,https://www.googleapis.com/auth/userinfo.email`).
+Run the binding scripts for both agents. They grant the 7 SPIFFE Agent Identity project roles, scoped `roles/aiplatform.agentContextEditor` on the passive GEAP engine, `roles/run.invoker` on `portfolio-copilot-mcp`, Native Cloud Run IAP `programmaticClients` access for `portfolio-copilot-frontend-sa`, Alpaca and `REVIEWER_SCOPE_HMAC_KEY` secret access on the trusted Go service accounts, and the Agent Registry MCP binding using canonical Google OAuth scopes (`openid,https://www.googleapis.com/auth/userinfo.email`; BigQuery OneMCP uses `bigquery.readonly`).
 
 ```bash
 # Bind custom MCP (add BQ_AUTH_PROVIDER=portfolio-copilot-google-3lo if your org allows BigQuery OAuth)

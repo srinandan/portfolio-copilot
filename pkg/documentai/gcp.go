@@ -123,7 +123,7 @@ func (p *GCPW2Parser) ParseW2(ctx context.Context, fileBytes []byte, mimeType st
 
 		slog.InfoContext(ctx, "Document AI entity extracted",
 			"type", entityType,
-			"mention_text", textVal,
+			"has_value", textVal != "",
 			"confidence", confidence,
 		)
 
@@ -283,12 +283,6 @@ func (p *GCPW2Parser) ParseW2(ctx context.Context, fileBytes []byte, mimeType st
 
 	slog.InfoContext(ctx, "W-2 normalization complete",
 		"doc_id", w2.ID,
-		"employer_name", w2.Employer.Name,
-		"employer_ein", w2.Employer.EIN,
-		"employer_address", w2.Employer.Address,
-		"employee_name", w2.Employee.Name,
-		"employee_address", w2.Employee.Address,
-		"wages_box1_usd", w2.WagesAndCompensation.Box1WagesTipsOtherCompUSD,
 		"tax_year", w2.TaxYear,
 		"box12_items_count", len(w2.Box12Items),
 		"state_taxes_count", len(w2.StateTaxes),

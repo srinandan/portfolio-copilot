@@ -43,8 +43,8 @@ describe('MarkdownContent', () => {
     expect(container.querySelectorAll('tbody tr').length).toBe(2);
   });
 
-  it('renders safe https links and blocks unsafe javascript: links and raw HTML tags', () => {
-    const md = `See [SEC Filing](https://www.sec.gov) and [Bad](javascript:alert(1)) <script>alert("xss")</script>`;
+  it('renders allowlisted https reference links and blocks arbitrary external exfil, javascript:, and raw HTML tags', () => {
+    const md = `See [SEC Filing](https://www.sec.gov) and [Exfil](https://evil.example/leak?d=secret) and [Bad](javascript:alert(1)) <script>alert("xss")</script>`;
 
     const { container } = render(MarkdownContent, { props: { source: md } });
 
@@ -53,6 +53,7 @@ describe('MarkdownContent', () => {
     expect(links[0].getAttribute('href')).toBe('https://www.sec.gov');
     expect(container.querySelector('script')).toBeNull();
     expect(container.textContent).toContain('<script>alert("xss")</script>');
+    expect(container.textContent).toContain('[Exfil](https://evil.example/leak?d=secret)');
   });
 
   it('parses fenced code blocks and blockquotes', () => {
