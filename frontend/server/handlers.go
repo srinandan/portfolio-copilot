@@ -45,10 +45,11 @@ type Server struct {
 	Fundamentals   market.FundamentalsProvider
 	Quotes         market.QuoteProvider
 	Alpaca         alpaca.Executor
-	Agent          *A2AClient
-	Reviewer       *A2AClient
-	RequireIAP     bool
-	IAPJWTAudience string
+	Agent            *A2AClient
+	Reviewer         *A2AClient
+	ReviewerScopeKey []byte
+	RequireIAP       bool
+	IAPJWTAudience   string
 }
 
 // NewServer initializes a Server, attempting to connect to Firestore, BigQuery, and Document AI if configured.
@@ -137,17 +138,23 @@ func NewServer() *Server {
 		slog.Info("Configured independent A2A v1.0 reviewer client", "reviewer_url", reviewerClient.baseURL, "auth_mode", reviewerClient.authMode)
 	}
 
+	var reviewerScopeKey []byte
+	if rawKey := strings.TrimSpace(os.Getenv("REVIEWER_SCOPE_HMAC_KEY")); rawKey != "" {
+		reviewerScopeKey = []byte(rawKey)
+	}
+
 	return &Server{
-		Store:          storeClient,
-		BQRunner:       bqRunner,
-		DocAIParser:    docAIParser,
-		Fundamentals:   fundamentalsProvider,
-		Quotes:         quoteProvider,
-		Alpaca:         alpacaExec,
-		Agent:          agentClient,
-		Reviewer:       reviewerClient,
-		RequireIAP:     strings.EqualFold(strings.TrimSpace(os.Getenv("REQUIRE_IAP")), "true"),
-		IAPJWTAudience: strings.TrimSpace(os.Getenv("IAP_JWT_AUDIENCE")),
+		Store:            storeClient,
+		BQRunner:         bqRunner,
+		DocAIParser:      docAIParser,
+		Fundamentals:     fundamentalsProvider,
+		Quotes:           quoteProvider,
+		Alpaca:           alpacaExec,
+		Agent:            agentClient,
+		Reviewer:         reviewerClient,
+		ReviewerScopeKey: reviewerScopeKey,
+		RequireIAP:       strings.EqualFold(strings.TrimSpace(os.Getenv("REQUIRE_IAP")), "true"),
+		IAPJWTAudience:   strings.TrimSpace(os.Getenv("IAP_JWT_AUDIENCE")),
 	}
 }
 

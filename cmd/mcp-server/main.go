@@ -87,9 +87,24 @@ func main() {
 
 	enforceOBO := strings.EqualFold(strings.TrimSpace(os.Getenv("ENFORCE_OBO_AUTH")), "true")
 	allowHeadless := !strings.EqualFold(strings.TrimSpace(os.Getenv("ALLOW_HEADLESS_IAM_CALLERS")), "false")
+	scopeSecret := []byte(strings.TrimSpace(os.Getenv("REVIEWER_SCOPE_HMAC_KEY")))
+	var allowedHeadless []string
+	if rawSubjects := strings.TrimSpace(os.Getenv("ALLOWED_HEADLESS_IAM_SUBJECTS")); rawSubjects != "" {
+		for _, part := range strings.Split(rawSubjects, ",") {
+			if s := strings.TrimSpace(part); s != "" {
+				allowedHeadless = append(allowedHeadless, s)
+			}
+		}
+	}
+	var headlessVerifier mcpserver.HeadlessCallerVerifier
+	if len(allowedHeadless) > 0 {
+		headlessVerifier = mcpserver.NewGoogleOIDCVerifier(os.Getenv("MCP_OIDC_AUDIENCE"))
+	}
 	slog.Info("configured MCP OBO identity enforcement",
 		"enforce_obo_auth", enforceOBO,
 		"allow_headless_iam_callers", allowHeadless,
+		"reviewer_scope_enforced", len(scopeSecret) > 0,
+		"allowed_headless_subjects_count", len(allowedHeadless),
 	)
 
 	srv := mcpserver.New(mcpserver.Dependencies{
@@ -98,6 +113,9 @@ func main() {
 		Quotes:                  quotes,
 		EnforceOBOAuth:          enforceOBO,
 		AllowHeadlessIAMCallers: allowHeadless,
+		ReviewerScopeSecret:     scopeSecret,
+		AllowedHeadlessSubjects: allowedHeadless,
+		HeadlessVerifier:        headlessVerifier,
 	})
 
 	port := os.Getenv("PORT")

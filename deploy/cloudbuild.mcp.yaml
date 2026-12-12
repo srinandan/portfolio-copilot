@@ -51,17 +51,24 @@ steps:
         if [[ -n "${_SEC_EDGAR_USER_AGENT}" ]]; then
           ENV_VARS="$${ENV_VARS},SEC_EDGAR_USER_AGENT=${_SEC_EDGAR_USER_AGENT}"
         fi
-        gcloud run deploy "${_SERVICE}" \
-          --image="${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPO}/${_SERVICE}:${_COMMIT_SHA}" \
-          --region="${_REGION}" \
-          --service-account="portfolio-copilot-mcp-sa@${PROJECT_ID}.iam.gserviceaccount.com" \
-          --labels="app=portfolio-copilot,component=mcp,commit=${_COMMIT_SHA}" \
-          --no-allow-unauthenticated \
-          --min-instances=0 \
-          --max-instances=1 \
-          --timeout=60 \
-          --set-env-vars="$${ENV_VARS}" \
+        DEPLOY_ARGS=(
+          run deploy "${_SERVICE}"
+          --image="${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPO}/${_SERVICE}:${_COMMIT_SHA}"
+          --region="${_REGION}"
+          --service-account="portfolio-copilot-mcp-sa@${PROJECT_ID}.iam.gserviceaccount.com"
+          --labels="app=portfolio-copilot,component=mcp,commit=${_COMMIT_SHA}"
+          --no-allow-unauthenticated
+          --min-instances=0
+          --max-instances=1
+          --timeout=60
+          --set-env-vars="$${ENV_VARS}"
           --quiet
+        )
+        if gcloud secrets describe REVIEWER_SCOPE_HMAC_KEY --project="${PROJECT_ID}" >/dev/null 2>&1; then
+          echo "Mounting REVIEWER_SCOPE_HMAC_KEY from Secret Manager for scoped headless Reviewer calls"
+          DEPLOY_ARGS+=(--set-secrets="REVIEWER_SCOPE_HMAC_KEY=REVIEWER_SCOPE_HMAC_KEY:latest")
+        fi
+        gcloud "$${DEPLOY_ARGS[@]}"
 
 images:
   - '${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPO}/${_SERVICE}:${_COMMIT_SHA}'

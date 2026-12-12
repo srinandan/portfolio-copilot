@@ -161,3 +161,131 @@ func TestServer_EnforceOBOAuth(t *testing.T) {
 		}
 	})
 }
+
+type stubHeadlessVerifier struct {
+	subjects map[string]string
+}
+
+func (s stubHeadlessVerifier) VerifyCallerIDToken(_ context.Context, rawToken string) (string, error) {
+	sub, ok := s.subjects[rawToken]
+	if !ok {
+		return "", errors.New("invalid OIDC token")
+	}
+	return sub, nil
+}
+
+func TestServer_HeadlessReviewerScopeAndCallerAllowlist(t *testing.T) {
+	now := time.Date(2026, 12, 12, 3, 0, 0, 0, time.UTC)
+	secret := []byte("super-secret-reviewer-hmac-key-for-tests")
+	fakeStore := newFakeReadStore()
+	fakeStore.holdings["user_a"] = &contracts.HoldingsSnapshot{
+		UserID:    "user_a",
+		Positions: []contracts.Position{{Ticker: "VTI", Quantity: 10}},
+	}
+	fakeStore.holdings["user_b"] = &contracts.HoldingsSnapshot{
+		UserID:    "user_b",
+		Positions: []contracts.Position{{Ticker: "SECRET_B", Quantity: 99}},
+	}
+
+	srv := New(Dependencies{
+		Store:                   fakeStore,
+		Now:                     func() time.Time { return now },
+		EnforceOBOAuth:          true,
+		AllowHeadlessIAMCallers: true,
+		TokenVerifier:           stubVerifier{},
+		ReviewerScopeSecret:     secret,
+		AllowedHeadlessSubjects: []string{"reviewer-agent@system.id.goog"},
+		HeadlessVerifier: stubHeadlessVerifier{
+			subjects: map[string]string{
+				"reviewer-oidc": "reviewer-agent@system.id.goog",
+				"copilot-oidc":  "copilot-agent@system.id.goog",
+			},
+		},
+	})
+	h := srv.Handler()
+
+	userAToken, err := MintScopeToken(secret, "user_a", 5*time.Minute, now)
+	if err != nil {
+		t.Fatalf("MintScopeToken: %v", err)
+	}
+	expiredToken, err := MintScopeToken(secret, "user_a", time.Minute, now.Add(-10*time.Minute))
+	if err != nil {
+		t.Fatalf("MintScopeToken expired: %v", err)
+	}
+
+	callTool := func(serverlessAuth, headerScope, argScope, requestedUID string) *httptest.ResponseRecorder {
+		args := map[string]any{}
+		if requestedUID != "" {
+			args["user_id"] = requestedUID
+		}
+		if argScope != "" {
+			args["scope_token"] = argScope
+		}
+		body, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      1,
+			"method":  "tools/call",
+			"params": map[string]any{
+				"name":      "get_portfolio_snapshot",
+				"arguments": args,
+			},
+		})
+		req := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewReader(body))
+		if serverlessAuth != "" {
+			req.Header.Set("X-Serverless-Authorization", serverlessAuth)
+		}
+		if headerScope != "" {
+			req.Header.Set(ReviewerScopeTokenHeader, headerScope)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		return w
+	}
+
+	t.Run("allows allowlisted headless reviewer reading scoped user via argument scope_token", func(t *testing.T) {
+		w := callTool("Bearer reviewer-oidc", "", userAToken, "user_a")
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "VTI") || strings.Contains(w.Body.String(), "SECRET_B") {
+			t.Fatalf("unexpected response: status=%d body=%s", w.Code, w.Body.String())
+		}
+	})
+
+	t.Run("allows header scope_token and blocks cross-tenant read even if prompt-injected", func(t *testing.T) {
+		w := callTool("Bearer reviewer-oidc", userAToken, "", "user_b")
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200 JSON-RPC tool error; body=%s", w.Code, w.Body.String())
+		}
+		if !strings.Contains(w.Body.String(), "access denied") || strings.Contains(w.Body.String(), "SECRET_B") {
+			t.Fatalf("expected access denied without leaking user_b data, got: %s", w.Body.String())
+		}
+	})
+
+	t.Run("rejects missing or tampered or expired scope_token with 401", func(t *testing.T) {
+		for _, tok := range []string{"", userAToken + "x", expiredToken, "not-a-token"} {
+			w := callTool("Bearer reviewer-oidc", "", tok, "user_a")
+			if w.Code != http.StatusUnauthorized {
+				t.Fatalf("token %q: status = %d, want 401; body=%s", tok, w.Code, w.Body.String())
+			}
+		}
+	})
+
+	t.Run("rejects missing X-Serverless-Authorization with 401 and non-allowlisted caller with 403", func(t *testing.T) {
+		wMissing := callTool("", "", userAToken, "user_a")
+		if wMissing.Code != http.StatusUnauthorized {
+			t.Fatalf("missing serverless auth status = %d, want 401", wMissing.Code)
+		}
+		wCopilot := callTool("Bearer copilot-oidc", "", userAToken, "user_a")
+		if wCopilot.Code != http.StatusForbidden {
+			t.Fatalf("non-allowlisted caller status = %d, want 403; body=%s", wCopilot.Code, wCopilot.Body.String())
+		}
+	})
+
+	t.Run("tool spec remains under Agent Registry 10KB cap", func(t *testing.T) {
+		raw, err := json.Marshal(srv.ToolSpec())
+		if err != nil {
+			t.Fatalf("marshal ToolSpec: %v", err)
+		}
+		if len(raw) >= MaxAgentRegistrySpecBytes {
+			t.Fatalf("ToolSpec size = %d bytes, exceeds cap %d", len(raw), MaxAgentRegistrySpecBytes)
+		}
+	})
+}

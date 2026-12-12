@@ -301,13 +301,18 @@ function startNewChat() {
   lastPrompt.value = '';
 }
 
+const ALLOWED_CONSENT_HOSTS = new Set([
+  'accounts.google.com',
+  'agentidentitycredentials.googleapis.com'
+]);
+
 function isSafeConsentUrl(raw: string): boolean {
   try {
     const parsed = new URL(raw);
-    return (
-      parsed.protocol === 'https:' ||
-      (parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1'))
-    );
+    if (parsed.protocol === 'https:') {
+      return ALLOWED_CONSENT_HOSTS.has(parsed.hostname.toLowerCase());
+    }
+    return parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
   } catch {
     return false;
   }

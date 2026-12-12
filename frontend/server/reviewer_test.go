@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"portfolio-copilot/pkg/contracts"
+	"portfolio-copilot/pkg/mcpserver"
 )
 
 func TestNewReviewerClientFromEnv(t *testing.T) {
@@ -231,5 +234,66 @@ func TestHandlePlanA2A_IndependentReviewerVerdictAndFailClosed(t *testing.T) {
 			}
 		}
 		t.Fatalf("missing hitl_approval_request event")
+	})
+
+	t.Run("mints and forwards signed scope_token when ReviewerScopeKey is configured", func(t *testing.T) {
+		copilotSrv := newFakeCopilot(proposalText)
+		defer copilotSrv.Close()
+
+		var gotReviewerPrompt string
+		reviewerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var rpc map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&rpc)
+			params, _ := rpc["params"].(map[string]any)
+			msg, _ := params["message"].(map[string]any)
+			parts, _ := msg["parts"].([]any)
+			if len(parts) > 0 {
+				gotReviewerPrompt, _ = parts[0].(map[string]any)["text"].(string)
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			verdictText := "```reviewer_verdict\n" +
+				`{"verdict_id":"v-scope","action_id":"act_rev_1","overall_pass":true,"requires_human_approval":true,"rule_results":[]}` +
+				"\n```"
+			payload, _ := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      "r3",
+				"result": map[string]any{
+					"statusUpdate": map[string]any{
+						"taskId": "task-reviewer-3",
+						"status": map[string]any{
+							"state":   "TASK_STATE_COMPLETED",
+							"message": map[string]any{"parts": []map[string]any{{"text": verdictText}}},
+						},
+					},
+				},
+			})
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", payload)
+		}))
+		defer reviewerSrv.Close()
+
+		scopeKey := []byte("test-reviewer-scope-key-0123456789")
+		ms := newMockStore()
+		seedComplianceStore(ms)
+		srv := &Server{
+			Store:            ms,
+			Quotes:           defaultTestQuotes(),
+			ReviewerScopeKey: scopeKey,
+			Agent:            &A2AClient{baseURL: copilotSrv.URL, authMode: "none", httpClient: copilotSrv.Client()},
+			Reviewer:         &A2AClient{baseURL: reviewerSrv.URL, authMode: "none", httpClient: reviewerSrv.Client()},
+		}
+		r := newTestA2ARouter(srv)
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/plan", bytes.NewBufferString(`{"user_id":"demo_user","message":"Draft rebalance"}`))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(w, req)
+
+		m := regexp.MustCompile(`scope_token="([^"]+)"`).FindStringSubmatch(gotReviewerPrompt)
+		if len(m) != 2 {
+			t.Fatalf("expected scope_token in reviewer prompt, got: %s", gotReviewerPrompt)
+		}
+		principal, err := mcpserver.VerifyScopeToken(scopeKey, m[1], time.Now().UTC())
+		if err != nil || principal.Sub != "demo_user" {
+			t.Fatalf("VerifyScopeToken failed: principal=%+v err=%v", principal, err)
+		}
 	})
 }

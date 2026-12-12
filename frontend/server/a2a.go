@@ -51,6 +51,24 @@ func writeSSEError(ctx *gin.Context, msg string) {
 	ctx.Writer.Flush()
 }
 
+const (
+	sessionOwnerTTL        = 2 * time.Hour
+	maxTrackedSessionCount = 2000
+)
+
+type sessionOwnerEntry struct {
+	userID    string
+	expiresAt time.Time
+}
+
+type sessionOwnership int
+
+const (
+	sessionOwnerUnknown sessionOwnership = iota
+	sessionOwnerMatches
+	sessionOwnerMismatch
+)
+
 // A2AClient calls an unmodified agent-harness Cloud Run service over A2A v1.0 JSON-RPC streaming.
 type A2AClient struct {
 	baseURL         string
@@ -60,6 +78,62 @@ type A2AClient struct {
 	tokenFn         func(ctx context.Context, audience string) (string, error)
 	consentMu       sync.Mutex
 	pendingConsents map[string]pendingConsent
+	sessionMu       sync.Mutex
+	sessionOwners   map[string]sessionOwnerEntry
+}
+
+func (c *A2AClient) bindSessionOwner(sessionID, userID string) {
+	sid := strings.TrimSpace(sessionID)
+	uid := strings.TrimSpace(userID)
+	if sid == "" || uid == "" {
+		return
+	}
+	now := time.Now().UTC()
+	c.sessionMu.Lock()
+	defer c.sessionMu.Unlock()
+	if c.sessionOwners == nil {
+		c.sessionOwners = make(map[string]sessionOwnerEntry)
+	}
+	if len(c.sessionOwners) >= maxTrackedSessionCount {
+		for k, entry := range c.sessionOwners {
+			if now.After(entry.expiresAt) {
+				delete(c.sessionOwners, k)
+			}
+		}
+		if len(c.sessionOwners) >= maxTrackedSessionCount {
+			c.sessionOwners = make(map[string]sessionOwnerEntry)
+		}
+	}
+	if existing, ok := c.sessionOwners[sid]; ok && now.Before(existing.expiresAt) && existing.userID != uid {
+		return
+	}
+	c.sessionOwners[sid] = sessionOwnerEntry{
+		userID:    uid,
+		expiresAt: now.Add(sessionOwnerTTL),
+	}
+}
+
+func (c *A2AClient) checkSessionOwner(sessionID, userID string) sessionOwnership {
+	sid := strings.TrimSpace(sessionID)
+	uid := strings.TrimSpace(userID)
+	if sid == "" || uid == "" {
+		return sessionOwnerUnknown
+	}
+	now := time.Now().UTC()
+	c.sessionMu.Lock()
+	defer c.sessionMu.Unlock()
+	entry, ok := c.sessionOwners[sid]
+	if !ok {
+		return sessionOwnerUnknown
+	}
+	if now.After(entry.expiresAt) {
+		delete(c.sessionOwners, sid)
+		return sessionOwnerUnknown
+	}
+	if entry.userID == uid {
+		return sessionOwnerMatches
+	}
+	return sessionOwnerMismatch
 }
 
 // NewA2AClientFromEnv initializes an A2AClient when AGENT_URL is configured; returns nil otherwise.
@@ -247,6 +321,22 @@ func (s *Server) HandlePlanA2A(ctx *gin.Context, req PlanRequest) {
 	req.UserID = caller.UserID
 	req.DisplayName = s.resolveUserIdentity(ctx, caller).FirstName
 
+	if strings.TrimSpace(req.SessionID) != "" {
+		switch s.Agent.checkSessionOwner(req.SessionID, req.UserID) {
+		case sessionOwnerMismatch:
+			slog.WarnContext(ctx.Request.Context(), "blocked cross-tenant A2A session_id reuse",
+				"user_id", req.UserID, "session_id", req.SessionID)
+			ctx.JSON(http.StatusForbidden, gin.H{"error": "session does not belong to the authenticated user"})
+			return
+		case sessionOwnerUnknown:
+			if caller.Authenticated {
+				slog.WarnContext(ctx.Request.Context(), "dropping unissued client session_id for authenticated caller; starting fresh session",
+					"user_id", req.UserID)
+				req.SessionID = ""
+			}
+		}
+	}
+
 	ctx.Writer.Header().Set("Content-Type", "text/event-stream")
 	ctx.Writer.Header().Set("Cache-Control", "no-cache")
 	ctx.Writer.Header().Set("Connection", "keep-alive")
@@ -311,6 +401,7 @@ func (s *Server) HandlePlanA2A(ctx *gin.Context, req PlanRequest) {
 			}
 			if t.ContextID != "" {
 				contextID = t.ContextID
+				s.Agent.bindSessionOwner(contextID, req.UserID)
 			}
 			writeSSEData(ctx, gin.H{
 				"kind":   "progress",
@@ -326,6 +417,7 @@ func (s *Server) HandlePlanA2A(ctx *gin.Context, req PlanRequest) {
 			}
 			if au.ContextID != "" {
 				contextID = au.ContextID
+				s.Agent.bindSessionOwner(contextID, req.UserID)
 			}
 			for _, p := range au.Artifact.Parts {
 				if p.Text != "" {
@@ -343,6 +435,7 @@ func (s *Server) HandlePlanA2A(ctx *gin.Context, req PlanRequest) {
 			}
 			if su.ContextID != "" {
 				contextID = su.ContextID
+				s.Agent.bindSessionOwner(contextID, req.UserID)
 			}
 			switch su.Status.State {
 			case "TASK_STATE_WORKING":
@@ -368,12 +461,13 @@ func (s *Server) HandlePlanA2A(ctx *gin.Context, req PlanRequest) {
 					uid, _ := ar["uid"].(string)
 					urlStr, _ = ar["consent_url"].(string)
 					s.Agent.recordPendingConsent(pendingConsent{
-						SessionID:      contextID,
-						UID:            uid,
-						AuthProviderID: authProviderID,
-						ConsentNonce:   consentNonce,
-						ServerName:     serverName,
-						Prompt:         req.Message,
+						InitiatorUserID: req.UserID,
+						SessionID:       contextID,
+						UID:             uid,
+						AuthProviderID:  authProviderID,
+						ConsentNonce:    consentNonce,
+						ServerName:      serverName,
+						Prompt:          req.Message,
 					})
 					if serverName != "" {
 						msg = fmt.Sprintf("Authorization is required to access %s.", serverName)

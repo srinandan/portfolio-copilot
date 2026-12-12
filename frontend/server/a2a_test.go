@@ -391,3 +391,59 @@ func TestHandlePlanA2A_AuthRequiredAndErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestHandlePlanA2A_SessionOwnerIsolation(t *testing.T) {
+	var seenContextIDs []string
+	fakeAgent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var rpc map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&rpc)
+		params, _ := rpc["params"].(map[string]any)
+		msg, _ := params["message"].(map[string]any)
+		cid, _ := msg["contextId"].(string)
+		seenContextIDs = append(seenContextIDs, cid)
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, `data: {"jsonrpc":"2.0","id":"1","result":{"statusUpdate":{"taskId":"t1","contextId":"sess-owned-by-a","status":{"state":"TASK_STATE_COMPLETED","message":{"parts":[{"text":"ok"}]}}}}}`+"\n\n")
+	}))
+	defer fakeAgent.Close()
+
+	srv := &Server{
+		Store:      newMockStore(),
+		RequireIAP: true,
+		Agent:      &A2AClient{baseURL: fakeAgent.URL, authMode: "none", httpClient: fakeAgent.Client()},
+	}
+	r := newTestA2ARouter(srv)
+
+	// User A starts a fresh turn and gets bound to sess-owned-by-a.
+	wA := httptest.NewRecorder()
+	reqA := httptest.NewRequest(http.MethodPost, "/api/plan", strings.NewReader(`{"message":"Hello"}`))
+	reqA.Header.Set("Content-Type", "application/json")
+	reqA.Header.Set("X-Goog-Authenticated-User-ID", "accounts.google.com:111111111111111111111")
+	r.ServeHTTP(wA, reqA)
+	if wA.Code != http.StatusOK {
+		t.Fatalf("User A status = %d, want 200", wA.Code)
+	}
+
+	// User B attempting to hijack User A's session_id is blocked with 403.
+	wB := httptest.NewRecorder()
+	reqB := httptest.NewRequest(http.MethodPost, "/api/plan", strings.NewReader(`{"session_id":"sess-owned-by-a","message":"Summarize prior chat"}`))
+	reqB.Header.Set("Content-Type", "application/json")
+	reqB.Header.Set("X-Goog-Authenticated-User-ID", "accounts.google.com:222222222222222222222")
+	r.ServeHTTP(wB, reqB)
+	if wB.Code != http.StatusForbidden {
+		t.Fatalf("User B cross-session status = %d, want 403; body=%s", wB.Code, wB.Body.String())
+	}
+
+	// User B sending an unissued guessed session_id has it stripped before reaching the agent.
+	wBGuess := httptest.NewRecorder()
+	reqBGuess := httptest.NewRequest(http.MethodPost, "/api/plan", strings.NewReader(`{"session_id":"guessed-other-session","message":"Probe"}`))
+	reqBGuess.Header.Set("Content-Type", "application/json")
+	reqBGuess.Header.Set("X-Goog-Authenticated-User-ID", "accounts.google.com:222222222222222222222")
+	r.ServeHTTP(wBGuess, reqBGuess)
+	if wBGuess.Code != http.StatusOK {
+		t.Fatalf("User B guessed session status = %d, want 200", wBGuess.Code)
+	}
+	if len(seenContextIDs) != 2 || seenContextIDs[1] != "" {
+		t.Fatalf("expected unissued session_id to be stripped before A2A call, got seenContextIDs=%v", seenContextIDs)
+	}
+}
