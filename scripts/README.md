@@ -44,4 +44,3 @@ Operational scripts for GCP provisioning, Cloud Run deployment, Agent Registry m
 | [`load_test_data.sh`](load_test_data.sh) / [`load_test_data.py`](load_test_data.py) | Validates fixtures against `/schemas` and seeds BigQuery and Firestore (`--dry-run` supported). | `make load-testdata` |
 | [`sync-schemas.sh`](sync-schemas.sh) | Syncs `/schemas` to `pkg/store/schemas` and checks for drift (`--check`). | `./scripts/sync-schemas.sh --check` |
 | [`generate_w2_sample.py`](generate_w2_sample.py) | Generates synthetic Form W-2 PDFs for testing Document AI ingestion. | `python3 scripts/generate_w2_sample.py` |
-| [`build_evalsets.py`](build_evalsets.py) | Compiles `.evalset.json` datasets for runtime skills. | `python3 scripts/build_evalsets.py` |

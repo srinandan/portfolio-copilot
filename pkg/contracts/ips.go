@@ -6,10 +6,9 @@ import (
 	"time"
 )
 
-// IPS constraint integrity floor (SEC-04, issue #355). Mirrors the fail-closed
-// bounds in orchestrator/contracts/ips.py so a permissive-but-schema-valid policy
-// can't neuter the deterministic reviewer, regardless of which write path produced
-// it. Keep these in lockstep with the Python constants.
+// IPS constraint integrity floor (SEC-04, issue #355). Rejects permissive-but-
+// schema-valid policies so the deterministic reviewer cannot be neutered,
+// regardless of which write path produced the IPS.
 const (
 	concentrationLimitMinPercent  = 5.0
 	concentrationLimitMaxPercent  = 50.0
@@ -205,8 +204,8 @@ func (ips *InvestmentPolicyStatement) Validate() bool {
 // ValidateIntegrity enforces the SEC-04 constraint floor (issue #355): it rejects a
 // defanged-but-schema-valid policy so the deterministic reviewer can't be turned into
 // a rubber stamp. Fail closed — a corrupted IPS is rejected rather than silently
-// clamped. Mirrors the validators on orchestrator/contracts/ips.py; callers that
-// persist an externally-supplied IPS (e.g. the document-upload handler) must gate on it.
+// clamped. Callers that persist an externally-supplied IPS (e.g. the document-upload
+// handler and onboarding synthesizer) must gate on it.
 func (ips *InvestmentPolicyStatement) ValidateIntegrity() error {
 	c := ips.Constraints.ConcentrationLimitPercent
 	if c < concentrationLimitMinPercent || c > concentrationLimitMaxPercent {

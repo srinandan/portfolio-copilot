@@ -3,7 +3,7 @@ name: concise-code
 description: >-
   Engineering conventions for concise, maintainable code — avoiding
   premature abstraction, dead code, and swallowed errors. Use when
-  writing or reviewing any Python, Go, TypeScript, or Vue code in this
+  writing or reviewing any Go, TypeScript, Vue, or helper script code in this
   repository.
 metadata:
   audience: coding-agent
@@ -12,10 +12,10 @@ metadata:
 
 # Concise code
 
-Applies to all code in this repo (`orchestrator/` — Python, `pkg/` and `frontend/server/` —
-Go, `frontend/src/` — TypeScript/Vue). See
-[ADR-0008](../../../docs/adr/0008-python-for-orchestrator.md) for why the
-languages split this way.
+Applies to all code in this repo (`pkg/`, `cmd/`, and `frontend/server/` —
+Go; `frontend/src/` — TypeScript/Vue; `scripts/` — Shell/Python helpers). See
+[ADR-0034](../../../docs/adr/0034-agent-harness-cloud-run-and-go-core.md) for
+the current architecture.
 
 ## Rules
 

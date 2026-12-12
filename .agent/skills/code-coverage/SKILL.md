@@ -1,10 +1,10 @@
 ---
 name: code-coverage
 description: >-
-  Coverage targets and exclusions for this repo (Python for the
-  orchestrator, Go for pkg and frontend server), and why coverage should be treated
-  as a signal rather than a target. Use when assessing whether a change
-  has adequate test coverage, or when coverage drops in CI.
+  Coverage targets and exclusions for this repo (Go for pkg, cmd, and frontend
+  server; TypeScript/Vue for frontend), and why coverage should be treated as a
+  signal rather than a target. Use when assessing whether a change has adequate
+  test coverage, or when coverage drops in CI.
 metadata:
   audience: coding-agent
   version: "0.2.0"
@@ -17,10 +17,8 @@ tests against. Don't add a test whose only purpose is moving the number.
 
 ## Targets
 
-- `orchestrator/` (Python): **80% line coverage**, measured with
-  `pytest --cov=orchestrator --cov-report=term-missing`
-- Go packages (`pkg/`, `frontend/server/`): **80% line coverage**, measured with
-  `go test ./... -coverprofile=coverage.out && go tool cover -func=coverage.out`
+- Go packages (`pkg/`, `cmd/`, `frontend/server/`): **80% line coverage**, measured with
+  `go test ./pkg/... ./cmd/... ./frontend/server/... -coverprofile=coverage.out && go tool cover -func=coverage.out`
 - `frontend/` (Vue/TS): **60% line coverage**, advisory rather than
   enforced — UI code has a lower ratio of logic to markup, so the number
   is less meaningful here
@@ -33,20 +31,16 @@ tests against. Don't add a test whose only purpose is moving the number.
 
 Don't count against the target, and don't chase coverage on:
 - Generated code
-- `main.go` / `__main__.py` / wiring and dependency-injection setup with
-  no branching logic
+- `main.go` / wiring and dependency-injection setup with no branching logic
 - Thin wrappers around external SDKs with no logic of their own
 
 ## Where enforced
 
-CI gate, once CI config exists (not yet built — see repo status
-in the root `README.md`). Until then, run coverage locally before opening
-a PR:
+Run coverage locally before opening a PR (CI runs Go and frontend test suites on every PR):
 
 ```bash
-pytest --cov            # orchestrator/
-go test ./... -cover    # pkg/ and frontend/server/
-npm run test -- --coverage    # frontend/
+go test ./pkg/... ./cmd/... ./frontend/server/... -cover
+cd frontend && npm run test -- --coverage
 ```
 
 ## When coverage drops

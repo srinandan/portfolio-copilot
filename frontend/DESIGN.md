@@ -184,9 +184,8 @@ Below the exempt display tokens (`brand`, `page-title`, `display-figure`), the e
 - **Docked composer:** Sticks cleanly to the bottom of the viewport with a compact one-line follow-up suggestions strip once a conversation is active, `Enter` to run, `Shift+Enter` for a newline, and a single primary `Run` button.
 
 ### Collapsible Portfolio Summary Bar (`PortfolioSummaryBar.vue`)
-- Slim horizontal top sheet on `/` pairing **Total Net Worth** (`Newsreader` with `tabular-nums`), **Cash**, and an inline segmented **Asset Allocation** proportion bar with top-4 legend percentages.
+- Slim horizontal top sheet on `/` pairing **Total net worth** (`Newsreader` with `tabular-nums`), **Cash**, and an inline segmented **Asset allocation** proportion bar with top-4 legend percentages across hairline-divided columns.
 - Includes a `Holdings (N)` toggle button that expands a quick-peek holdings table drawer on demand (collapsed by default) alongside a direct `Full portfolio →` link to `/portfolio`.
-- `NetWorthCard.vue` and `AssetAllocationCard.vue` remain available as reusable standalone/embedded ledger sheets.
 
 ### Top Holdings Ledger (`TopHoldingsTable.vue`)
 - Institutional HTML `<table>` inside a single hairline-bordered sheet with square ticker monograms, sentence-case column headers (`Holding`, `Asset class`, `Shares`, `Market value`), and right-aligned tabular figures.
