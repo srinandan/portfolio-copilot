@@ -102,6 +102,16 @@ func TestReviewerRules(t *testing.T) {
 		if RuleConcentrationLimit(ReviewInput{Action: sampleAction("AAPL", contracts.ActionSideBuy, 100), IPS: sampleIPS(), Holdings: zeroHoldings}).Passed {
 			t.Fatal("expected zero total portfolio to fail concentration_limit")
 		}
+		// Nil or non-positive estimated_value_usd fails closed (prevents concentration bypass)
+		nilValAction := sampleAction("AAPL", contracts.ActionSideBuy, 100)
+		nilValAction.EstimatedValueUSD = nil
+		if RuleConcentrationLimit(ReviewInput{Action: nilValAction, IPS: sampleIPS(), Holdings: balancedHoldings}).Passed {
+			t.Fatal("expected nil estimated_value_usd buy to fail closed")
+		}
+		zeroValAction := sampleAction("AAPL", contracts.ActionSideBuy, 0)
+		if RuleConcentrationLimit(ReviewInput{Action: zeroValAction, IPS: sampleIPS(), Holdings: balancedHoldings}).Passed {
+			t.Fatal("expected zero estimated_value_usd buy to fail closed")
+		}
 	})
 
 	t.Run("allocation band direction blocks buy into over-allocated and sell from under-allocated", func(t *testing.T) {
@@ -121,6 +131,14 @@ func TestReviewerRules(t *testing.T) {
 		}
 		if !RuleAllocationBandDirection(ReviewInput{Action: sampleAction("AAPL", contracts.ActionSideSell, 1000), IPS: sampleIPS(), Holdings: drifted}).Passed {
 			t.Fatal("expected sell from over-allocated US Equity to pass")
+		}
+		// Unheld US equity ticker (MSFT) must also be blocked when US Equity is over-allocated
+		if RuleAllocationBandDirection(ReviewInput{Action: sampleAction("MSFT", contracts.ActionSideBuy, 1000), IPS: sampleIPS(), Holdings: drifted}).Passed {
+			t.Fatal("expected buy of unheld US Equity ticker into over-allocated US Equity band to fail")
+		}
+		// Unheld Fixed Income ticker (AGG) is allowed when Fixed Income is under-allocated
+		if !RuleAllocationBandDirection(ReviewInput{Action: sampleAction("AGG", contracts.ActionSideBuy, 1000), IPS: sampleIPS(), Holdings: drifted}).Passed {
+			t.Fatal("expected buy of unheld Fixed Income ticker into under-allocated Fixed Income band to pass")
 		}
 	})
 

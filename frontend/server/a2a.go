@@ -426,15 +426,25 @@ func (s *Server) HandlePlanA2A(ctx *gin.Context, req PlanRequest) {
 				"content":    gin.H{"parts": []gin.H{{"text": cleanText}}},
 			})
 		}
-		hitlPayload := gin.H{
-			"kind":          "hitl_approval_request",
-			"id":            action.ActionID,
-			"invocation_id": taskID,
-			"session_id":    contextID,
-			"action":        action,
+		verdict := s.reviewProposedAction(reqCtx, ctx, req.UserID, action)
+		pass := verdict != nil && verdict.OverallPass
+		action.ReviewOverallPass = &pass
+		if verdict != nil && verdict.VerdictID != "" {
+			vid := verdict.VerdictID
+			action.ReviewerVerdictID = &vid
 		}
-		if verdict := s.reviewProposedAction(reqCtx, ctx, req.UserID, action); verdict != nil {
-			hitlPayload["reviewer_verdict"] = verdict
+		if persistErr := s.Store.SetProposedAction(reqCtx, action); persistErr != nil {
+			logAndWriteSSEError(ctx, fmt.Sprintf("failed to persist review verdict for proposed action: %v", persistErr),
+				"user_id", req.UserID, "action_id", action.ActionID, "error", persistErr)
+			return
+		}
+		hitlPayload := gin.H{
+			"kind":             "hitl_approval_request",
+			"id":               action.ActionID,
+			"invocation_id":    taskID,
+			"session_id":       contextID,
+			"action":           action,
+			"reviewer_verdict": verdict,
 		}
 		writeSSEData(ctx, hitlPayload)
 		hitlEmitted = true
@@ -448,11 +458,55 @@ func (s *Server) HandlePlanA2A(ctx *gin.Context, req PlanRequest) {
 	}
 }
 
-func (s *Server) stagePendingProposal(ctx context.Context, userID, sessionID, taskID string, action *contracts.ProposedAction) error {
-	if action.ActionID == "" {
-		action.ActionID = uuid.NewString()
+// recomputeActionValuation replaces LLM- or client-supplied notional estimates
+// with server-computed pricing so concentration and approval checks cannot be
+// bypassed via spoofed or omitted estimated_value_usd fields.
+func (s *Server) recomputeActionValuation(ctx context.Context, action *contracts.ProposedAction) error {
+	if action == nil {
+		return fmt.Errorf("proposed action is nil")
 	}
+	action.Ticker = strings.ToUpper(strings.TrimSpace(action.Ticker))
+	if action.Ticker == "" {
+		return fmt.Errorf("ticker is required")
+	}
+	if action.Quantity <= 0 {
+		return fmt.Errorf("quantity must be positive")
+	}
+
+	var unitPrice float64
+	switch action.OrderType {
+	case contracts.OrderTypeLimit:
+		if action.LimitPriceUSD == nil || *action.LimitPriceUSD <= 0 {
+			return fmt.Errorf("limit order requires positive limit_price_usd")
+		}
+		unitPrice = *action.LimitPriceUSD
+	case contracts.OrderTypeMarket:
+		if s.Quotes == nil {
+			return fmt.Errorf("quote provider is not configured; cannot verify market order notional value")
+		}
+		price, err := s.Quotes.GetQuote(ctx, action.Ticker)
+		if err != nil || price <= 0 {
+			return fmt.Errorf("failed to fetch authoritative quote for %s: %w", action.Ticker, err)
+		}
+		unitPrice = price
+	default:
+		return fmt.Errorf("unsupported order_type %q", action.OrderType)
+	}
+
+	p := unitPrice
+	val := action.Quantity * unitPrice
+	action.EstimatedPriceUSD = &p
+	action.EstimatedValueUSD = &val
+	return nil
+}
+
+func (s *Server) stagePendingProposal(ctx context.Context, userID, sessionID, taskID string, action *contracts.ProposedAction) error {
+	// Always mint action_id server-side so an untrusted LLM payload cannot collide
+	// with or overwrite an existing proposed/executed action document.
+	action.ActionID = uuid.NewString()
 	action.UserID = userID
+	action.ReviewOverallPass = nil
+	action.ReviewerVerdictID = nil
 	if action.SessionID == "" {
 		action.SessionID = sessionID
 		if action.SessionID == "" {
@@ -469,13 +523,16 @@ func (s *Server) stagePendingProposal(ctx context.Context, userID, sessionID, ta
 		action.ProposedBySkillVersion = contracts.SkillVersionRef{SkillName: "action-drafting", SkillVersion: "0.1.0"}
 	}
 	action.Status = contracts.ActionStatusPendingApproval
+	if err := s.recomputeActionValuation(ctx, action); err != nil {
+		return fmt.Errorf("valuation verification failed for %q: %w", action.Ticker, err)
+	}
 	if !action.Validate() {
 		return fmt.Errorf("proposed action %q failed contract validation", action.ActionID)
 	}
 	if s.Store == nil {
 		return fmt.Errorf("Firestore store is not configured")
 	}
-	if err := s.Store.SetProposedAction(ctx, action); err != nil {
+	if err := s.Store.CreateProposedAction(ctx, action); err != nil {
 		return fmt.Errorf("persist proposed action: %w", err)
 	}
 

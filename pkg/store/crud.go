@@ -261,6 +261,21 @@ func (c *Client) DeleteW2Document(ctx context.Context, userID string, docID stri
 	return nil
 }
 
+// CreateProposedAction inserts a new ProposedAction in Firestore and fails if action_id already exists.
+func (c *Client) CreateProposedAction(ctx context.Context, action *contracts.ProposedAction) error {
+	if action == nil {
+		return fmt.Errorf("proposed action is nil")
+	}
+	if !action.Validate() {
+		return fmt.Errorf("invalid proposed action %q", action.ActionID)
+	}
+	_, err := c.fs.Collection(collectionProposedActions).Doc(action.ActionID).Create(ctx, action)
+	if err != nil {
+		return fmt.Errorf("failed to create proposed action in firestore: %w", err)
+	}
+	return nil
+}
+
 // SetProposedAction persists or updates a ProposedAction in Firestore keyed by action_id.
 func (c *Client) SetProposedAction(ctx context.Context, action *contracts.ProposedAction) error {
 	if action == nil {
@@ -274,4 +289,41 @@ func (c *Client) SetProposedAction(ctx context.Context, action *contracts.Propos
 		return fmt.Errorf("failed to set proposed action in firestore: %w", err)
 	}
 	return nil
+}
+
+// ClaimProposedActionForExecution atomically verifies tenant ownership and the
+// pending_approval guard in a Firestore transaction, then transitions the action
+// to approved so concurrent resume requests cannot race broker execution.
+func (c *Client) ClaimProposedActionForExecution(ctx context.Context, actionID, userID string, updated *contracts.ProposedAction) error {
+	if err := ValidateUserID(userID); err != nil {
+		return err
+	}
+	if actionID == "" || updated == nil {
+		return fmt.Errorf("action_id and updated action are required")
+	}
+	docRef := c.fs.Collection(collectionProposedActions).Doc(actionID)
+	return c.fs.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
+		doc, err := tx.Get(docRef)
+		if err != nil {
+			return err
+		}
+		var existing contracts.ProposedAction
+		if err := doc.DataTo(&existing); err != nil {
+			return fmt.Errorf("parse existing proposed action: %w", err)
+		}
+		if existing.UserID == "" || existing.UserID != userID {
+			return status.Error(codes.PermissionDenied, fmt.Sprintf("proposed action %q does not belong to caller", actionID))
+		}
+		if existing.Status != contracts.ActionStatusPendingApproval {
+			return status.Error(codes.FailedPrecondition, fmt.Sprintf("proposed action %q is in status %q and cannot be modified", actionID, existing.Status))
+		}
+		toWrite := *updated
+		toWrite.ActionID = actionID
+		toWrite.UserID = userID
+		toWrite.Status = contracts.ActionStatusApproved
+		if !toWrite.Validate() {
+			return fmt.Errorf("invalid proposed action %q", actionID)
+		}
+		return tx.Set(docRef, &toWrite)
+	})
 }

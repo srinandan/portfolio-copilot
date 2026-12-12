@@ -89,6 +89,7 @@ func TestHandlePlanA2A_IndependentReviewerVerdictAndFailClosed(t *testing.T) {
 		seedComplianceStore(ms)
 		srv := &Server{
 			Store:    ms,
+			Quotes:   defaultTestQuotes(),
 			Agent:    &A2AClient{baseURL: copilotSrv.URL, authMode: "none", httpClient: copilotSrv.Client()},
 			Reviewer: &A2AClient{baseURL: reviewerSrv.URL, authMode: "none", httpClient: reviewerSrv.Client()},
 		}
@@ -163,6 +164,7 @@ func TestHandlePlanA2A_IndependentReviewerVerdictAndFailClosed(t *testing.T) {
 		seedComplianceStore(ms)
 		srv := &Server{
 			Store:    ms,
+			Quotes:   defaultTestQuotes(),
 			Agent:    &A2AClient{baseURL: copilotSrv.URL, authMode: "none", httpClient: copilotSrv.Client()},
 			Reviewer: &A2AClient{baseURL: reviewerSrv.URL, authMode: "none", httpClient: reviewerSrv.Client()},
 		}
@@ -198,6 +200,7 @@ func TestHandlePlanA2A_IndependentReviewerVerdictAndFailClosed(t *testing.T) {
 		seedComplianceStore(ms)
 		srv := &Server{
 			Store:    ms,
+			Quotes:   defaultTestQuotes(),
 			Agent:    &A2AClient{baseURL: copilotSrv.URL, authMode: "none", httpClient: copilotSrv.Client()},
 			Reviewer: &A2AClient{baseURL: reviewerSrv.URL, authMode: "none", httpClient: reviewerSrv.Client()},
 		}

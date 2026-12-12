@@ -196,6 +196,23 @@ describe('ApprovalCard.vue', () => {
     expect(screen.getByText(/IPS v3/)).toBeDefined();
     expect(screen.getByText('Post-trade AAPL weight 18.2% exceeds 15% IPS cap.')).toBeDefined();
     expect(screen.getByTestId('approval-card').className).toContain('border-l-error');
+    const approveBtn = screen.getByTestId('btn-approve') as HTMLButtonElement;
+    expect(approveBtn.disabled).toBe(true);
+    expect(screen.getByText(/Approval is blocked until IPS compliance checks pass/)).toBeDefined();
+  });
+
+  it('blocks approve event when verdict fails even if clicked programmatically', async () => {
+    const failedVerdict: ReviewerVerdict = {
+      ...mockVerdict,
+      overall_pass: false
+    };
+    const { emitted } = render(ApprovalCard, {
+      props: { action: mockAction, verdict: failedVerdict }
+    });
+    const approveBtn = screen.getByTestId('btn-approve') as HTMLButtonElement;
+    expect(approveBtn.disabled).toBe(true);
+    await fireEvent.click(approveBtn);
+    expect(emitted().approve).toBeUndefined();
   });
 
   it('collapses completed cards to a compact summary and toggles full details on demand', async () => {

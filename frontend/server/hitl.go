@@ -82,7 +82,7 @@ func (s *Server) HandlePlanResumeA2A(ctx *gin.Context, req PlanRequest) {
 		return
 	}
 
-	if action.UserID != "" && action.UserID != validUID {
+	if action.UserID == "" || action.UserID != validUID {
 		logAndWriteSSEError(ctx, fmt.Sprintf("proposed action %q does not belong to the authenticated user", action.ActionID),
 			"action_id", action.ActionID, "user_id", validUID)
 		return
@@ -114,8 +114,21 @@ func (s *Server) HandlePlanResumeA2A(ctx *gin.Context, req PlanRequest) {
 		return
 	}
 
-	// Apply any user edits (supports both nested changes.* from Vue UI and top-level fields)
-	// before running fail-closed IPS compliance verification.
+	if choice == "approve" {
+		if action.ReviewOverallPass == nil || !*action.ReviewOverallPass {
+			logAndWriteSSEError(ctx, "trade blocked: independent compliance review did not pass; edit or reject this proposal",
+				"action_id", action.ActionID, "user_id", validUID)
+			return
+		}
+		if err := s.recomputeActionValuation(reqCtx, action); err != nil {
+			logAndWriteSSEError(ctx, fmt.Sprintf("trade blocked: unable to verify order valuation: %v", err),
+				"action_id", action.ActionID, "user_id", validUID, "error", err)
+			return
+		}
+	}
+
+	// Apply any user edits (supports both nested changes.* from Vue UI and top-level fields),
+	// recompute notional valuation server-side, and re-run full review before execution.
 	if choice == "edit" {
 		qty := decision.Quantity
 		rationale := decision.Rationale
@@ -135,21 +148,41 @@ func (s *Server) HandlePlanResumeA2A(ctx *gin.Context, req PlanRequest) {
 				limitPrice = decision.Changes.LimitPriceUSD
 			}
 		}
-		if qty != nil && *qty > 0 {
-			action.Quantity = *qty
-			if action.EstimatedPriceUSD != nil {
-				v := action.Quantity * *action.EstimatedPriceUSD
-				action.EstimatedValueUSD = &v
+		if qty != nil {
+			if *qty <= 0 {
+				logAndWriteSSEError(ctx, "trade blocked: edited quantity must be positive", "action_id", action.ActionID, "user_id", validUID)
+				return
 			}
+			action.Quantity = *qty
 		}
 		if rationale != nil && strings.TrimSpace(*rationale) != "" {
 			action.Rationale = strings.TrimSpace(*rationale)
 		}
 		if orderType != nil {
 			action.OrderType = *orderType
+			if action.OrderType == contracts.OrderTypeMarket {
+				action.LimitPriceUSD = nil
+			}
 		}
 		if limitPrice != nil {
 			action.LimitPriceUSD = limitPrice
+		}
+		if err := s.recomputeActionValuation(reqCtx, action); err != nil {
+			logAndWriteSSEError(ctx, fmt.Sprintf("trade blocked: unable to verify edited order valuation: %v", err),
+				"action_id", action.ActionID, "user_id", validUID, "error", err)
+			return
+		}
+		verdict := s.reviewProposedAction(reqCtx, ctx, validUID, action)
+		pass := verdict != nil && verdict.OverallPass
+		action.ReviewOverallPass = &pass
+		if verdict != nil && verdict.VerdictID != "" {
+			vid := verdict.VerdictID
+			action.ReviewerVerdictID = &vid
+		}
+		if !pass {
+			logAndWriteSSEError(ctx, fmt.Sprintf("trade blocked by IPS compliance review: %s", formatVerdictFailures(verdict)),
+				"action_id", action.ActionID, "user_id", validUID)
+			return
 		}
 	}
 
@@ -159,14 +192,21 @@ func (s *Server) HandlePlanResumeA2A(ctx *gin.Context, req PlanRequest) {
 		return
 	}
 
-	if err := s.appendHumanAudit(reqCtx, validUID, contracts.AuditEventApprovalGranted, action,
-		fmt.Sprintf("Human approved %s %g %s (trace_id=%s)", action.Side, action.Quantity, action.Ticker, traceID), now); err != nil {
-		logAndWriteSSEError(ctx, fmt.Sprintf("failed to record approval audit: %v", err), "action_id", action.ActionID, "error", err)
+	if s.Alpaca == nil {
+		logAndWriteSSEError(ctx, "Alpaca paper trading executor is not configured", "action_id", action.ActionID)
 		return
 	}
 
-	if s.Alpaca == nil {
-		logAndWriteSSEError(ctx, "Alpaca paper trading executor is not configured", "action_id", action.ActionID)
+	if err := s.Store.ClaimProposedActionForExecution(reqCtx, action.ActionID, validUID, action); err != nil {
+		logAndWriteSSEError(ctx, fmt.Sprintf("proposed action %q could not be claimed for execution: %v", action.ActionID, err),
+			"action_id", action.ActionID, "user_id", validUID, "error", err)
+		return
+	}
+	action.Status = contracts.ActionStatusApproved
+
+	if err := s.appendHumanAudit(reqCtx, validUID, contracts.AuditEventApprovalGranted, action,
+		fmt.Sprintf("Human approved %s %g %s (trace_id=%s)", action.Side, action.Quantity, action.Ticker, traceID), now); err != nil {
+		logAndWriteSSEError(ctx, fmt.Sprintf("failed to record approval audit: %v", err), "action_id", action.ActionID, "error", err)
 		return
 	}
 

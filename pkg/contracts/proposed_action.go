@@ -73,6 +73,8 @@ type ProposedAction struct {
 	IPSVersionReferenced   IPSVersionRef   `json:"ips_version_referenced" firestore:"ips_version_referenced"`
 	ProposedBySkillVersion SkillVersionRef `json:"proposed_by_skill_version" firestore:"proposed_by_skill_version"`
 	Status                 ActionStatus    `json:"status" firestore:"status"` // drafted, reviewed_pass, reviewed_fail, pending_approval, approved, rejected, executed, failed
+	ReviewOverallPass      *bool           `json:"review_overall_pass,omitempty" firestore:"review_overall_pass,omitempty"`
+	ReviewerVerdictID      *string         `json:"reviewer_verdict_id,omitempty" firestore:"reviewer_verdict_id,omitempty"`
 	CreatedAt              time.Time       `json:"created_at" firestore:"created_at"`
 	BrokerOrderID          *string         `json:"broker_order_id,omitempty" firestore:"broker_order_id,omitempty"`
 }
