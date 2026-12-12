@@ -55,7 +55,6 @@ if gcloud agent-registry services describe "${SERVICE_NAME}" \
     --location="${REGION}" \
     --display-name="${DISPLAY_NAME}" \
     --description="${DESCRIPTION}" \
-    --mcp-server-spec-type=tool-spec \
     --mcp-server-spec-content="${TOOL_SPEC}" \
     --interfaces="${INTERFACES}"
 else
