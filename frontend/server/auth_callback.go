@@ -29,19 +29,21 @@ const (
 )
 
 type pendingConsent struct {
-	SessionID      string
-	UID            string
-	AuthProviderID string
-	ConsentNonce   string
-	ServerName     string
-	Prompt         string
-	ExpiresAt      time.Time
+	InitiatorUserID string
+	SessionID       string
+	UID             string
+	AuthProviderID  string
+	ConsentNonce    string
+	ServerName      string
+	Prompt          string
+	ExpiresAt       time.Time
 }
 
 type authResumePayload struct {
-	Prompt     string `json:"prompt"`
-	SessionID  string `json:"session_id,omitempty"`
-	ServerName string `json:"server_name,omitempty"`
+	OwnerUserID string `json:"owner_user_id,omitempty"`
+	Prompt      string `json:"prompt"`
+	SessionID   string `json:"session_id,omitempty"`
+	ServerName  string `json:"server_name,omitempty"`
 }
 
 type authFinalizeRequest struct {
@@ -79,26 +81,30 @@ func (c *A2AClient) recordPendingConsent(p pendingConsent) {
 	c.pendingConsents[key] = p
 }
 
-func (c *A2AClient) lookupPendingConsent(uid, authProvider string) (string, pendingConsent, bool) {
+func (c *A2AClient) lookupPendingConsent(initiatorUserID, uid, authProvider string) (string, pendingConsent, bool) {
 	now := time.Now().UTC()
+	initiatorUserID = strings.TrimSpace(initiatorUserID)
 	uid = strings.TrimSpace(uid)
 	authProvider = strings.TrimSpace(authProvider)
+	if initiatorUserID == "" {
+		return "", pendingConsent{}, false
+	}
 
 	c.consentMu.Lock()
 	defer c.consentMu.Unlock()
 	c.pruneExpiredConsentsLocked(now)
 
 	if uid != "" {
-		if p, ok := c.pendingConsents[uid]; ok {
+		if p, ok := c.pendingConsents[uid]; ok && p.InitiatorUserID == initiatorUserID {
 			return uid, p, true
 		}
 	}
 	if authProvider != "" {
-		if p, ok := c.pendingConsents[authProvider]; ok {
+		if p, ok := c.pendingConsents[authProvider]; ok && p.InitiatorUserID == initiatorUserID {
 			return authProvider, p, true
 		}
 		for k, p := range c.pendingConsents {
-			if authProviderMatches(authProvider, p.AuthProviderID) {
+			if p.InitiatorUserID == initiatorUserID && authProviderMatches(authProvider, p.AuthProviderID) {
 				return k, p, true
 			}
 		}
@@ -269,6 +275,11 @@ func (s *Server) HandleAuthCallbackGet(ctx *gin.Context) {
 		renderAuthCallbackError(ctx, http.StatusServiceUnavailable, "Agent backend is not configured.")
 		return
 	}
+	caller, statusCode, err := s.resolveRequestUser(ctx, "")
+	if err != nil {
+		renderAuthCallbackError(ctx, statusCode, "Authentication is required to complete authorization.")
+		return
+	}
 
 	q := ctx.Request.URL.Query()
 	validationState := firstNonEmpty(q.Get("user_id_validation_state"), q.Get("userIdValidationState"))
@@ -280,7 +291,7 @@ func (s *Server) HandleAuthCallbackGet(ctx *gin.Context) {
 		return
 	}
 
-	_, pending, ok := s.Agent.lookupPendingConsent(uid, authProvider)
+	_, pending, ok := s.Agent.lookupPendingConsent(caller.UserID, uid, authProvider)
 	if !ok {
 		renderAuthCallbackError(ctx, http.StatusBadRequest, "No pending authorization request was found or it expired. Please return to Portfolio Copilot and ask again to start a fresh sign-in.")
 		return
@@ -324,6 +335,11 @@ func (s *Server) HandleAuthCallbackPost(ctx *gin.Context) {
 		renderAuthCallbackError(ctx, http.StatusServiceUnavailable, "Agent backend is not configured.")
 		return
 	}
+	caller, statusCode, err := s.resolveRequestUser(ctx, "")
+	if err != nil {
+		renderAuthCallbackError(ctx, statusCode, "Authentication is required to complete authorization.")
+		return
+	}
 
 	ctx.Request.Body = http.MaxBytesReader(ctx.Writer, ctx.Request.Body, 1<<20)
 	if err := ctx.Request.ParseForm(); err != nil {
@@ -356,7 +372,7 @@ func (s *Server) HandleAuthCallbackPost(ctx *gin.Context) {
 		return
 	}
 
-	key, pending, ok := s.Agent.lookupPendingConsent(uid, authProvider)
+	key, pending, ok := s.Agent.lookupPendingConsent(caller.UserID, uid, authProvider)
 	if !ok {
 		renderAuthCallbackError(ctx, http.StatusBadRequest, "Pending authorization request was not found or expired. Please return to Portfolio Copilot and ask again.")
 		return
@@ -393,9 +409,10 @@ func setAuthResumeCookie(ctx *gin.Context, pending pendingConsent) {
 		return
 	}
 	raw, err := json.Marshal(authResumePayload{
-		Prompt:     prompt,
-		SessionID:  pending.SessionID,
-		ServerName: pending.ServerName,
+		OwnerUserID: pending.InitiatorUserID,
+		Prompt:      prompt,
+		SessionID:   pending.SessionID,
+		ServerName:  pending.ServerName,
 	})
 	if err != nil {
 		return
@@ -421,6 +438,11 @@ func setAuthResumeCookie(ctx *gin.Context, pending pendingConsent) {
 // Cloud Run hostname alias than the one where the turn started.
 func (s *Server) HandleAuthResume(ctx *gin.Context) {
 	ctx.Header("Cache-Control", "no-store")
+	caller, statusCode, err := s.resolveRequestUser(ctx, "")
+	if err != nil {
+		ctx.JSON(statusCode, gin.H{"error": err.Error()})
+		return
+	}
 	c, err := ctx.Request.Cookie(authResumeCookie)
 	if err != nil || strings.TrimSpace(c.Value) == "" {
 		ctx.Status(http.StatusNoContent)
@@ -445,5 +467,10 @@ func (s *Server) HandleAuthResume(ctx *gin.Context) {
 		ctx.Status(http.StatusNoContent)
 		return
 	}
+	if payload.OwnerUserID != "" && payload.OwnerUserID != caller.UserID {
+		ctx.Status(http.StatusNoContent)
+		return
+	}
+	payload.OwnerUserID = ""
 	ctx.JSON(http.StatusOK, payload)
 }

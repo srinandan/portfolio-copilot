@@ -18,6 +18,7 @@ import (
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel/trace"
 	"portfolio-copilot/pkg/contracts"
+	"portfolio-copilot/pkg/mcpserver"
 )
 
 var reviewerVerdictFenceRe = regexp.MustCompile("(?s)```reviewer_verdict\\s*(\\{.*?\\})\\s*```")
@@ -147,14 +148,18 @@ func mergeReviewerVerdicts(action *contracts.ProposedAction, det *contracts.Revi
 	return out
 }
 
-func (c *A2AClient) invokeReviewer(ctx context.Context, userID string, action *contracts.ProposedAction) (*contracts.ReviewerVerdict, string, error) {
+func (c *A2AClient) invokeReviewer(ctx context.Context, userID string, action *contracts.ProposedAction, scopeToken string) (*contracts.ReviewerVerdict, string, error) {
 	actionJSON, err := json.Marshal(action)
 	if err != nil {
 		return nil, "", fmt.Errorf("marshal proposed action: %w", err)
 	}
+	scopeDirective := ""
+	if strings.TrimSpace(scopeToken) != "" {
+		scopeDirective = fmt.Sprintf(" (pass scope_token=%q on every portfolio_copilot_mcp tool call)", strings.TrimSpace(scopeToken))
+	}
 	prompt := fmt.Sprintf(
-		"Audit this drafted ProposedAction for user_id=%s against their active IPS and holdings using portfolio_copilot_mcp, then emit one fenced reviewer_verdict JSON block:\n\n%s",
-		userID, string(actionJSON),
+		"Audit this drafted ProposedAction for user_id=%s against their active IPS and holdings using portfolio_copilot_mcp%s, then emit one fenced reviewer_verdict JSON block:\n\n%s",
+		userID, scopeDirective, string(actionJSON),
 	)
 
 	resp, err := c.sendStreamingMessage(ctx, PlanRequest{UserID: userID, Message: prompt})
@@ -277,7 +282,19 @@ func (s *Server) reviewProposedAction(ctx context.Context, ginCtx *gin.Context, 
 		})
 	}
 
-	remote, reviewerTaskID, err := s.Reviewer.invokeReviewer(ctx, userID, action)
+	var scopeToken string
+	if len(s.ReviewerScopeKey) > 0 {
+		tok, tokErr := mcpserver.MintScopeToken(s.ReviewerScopeKey, userID, 5*time.Minute, time.Now().UTC())
+		if tokErr != nil {
+			slog.WarnContext(ctx, "failed to mint reviewer scope token; failing closed", "action_id", action.ActionID, "error", tokErr)
+			merged := mergeReviewerVerdicts(action, det, nil, fmt.Errorf("mint reviewer scope token: %w", tokErr))
+			s.appendReviewAudit(ctx, userID, action, merged, "")
+			return merged
+		}
+		scopeToken = tok
+	}
+
+	remote, reviewerTaskID, err := s.Reviewer.invokeReviewer(ctx, userID, action, scopeToken)
 	if err != nil {
 		slog.WarnContext(ctx, "independent reviewer failed; failing closed", "action_id", action.ActionID, "error", err)
 	}

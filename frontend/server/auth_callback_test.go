@@ -243,18 +243,20 @@ func TestAuthCallback_ErrorCases(t *testing.T) {
 		httpClient: mockAgent.Client(),
 	}
 	agentClient.recordPendingConsent(pendingConsent{
-		SessionID:      "sess-1",
-		UID:            "uid-active",
-		AuthProviderID: "projects/p/locations/us-central1/authProviders/prov-1",
-		ConsentNonce:   "nonce-1",
-		ServerName:     "bigquery",
+		InitiatorUserID: "demo_user",
+		SessionID:       "sess-1",
+		UID:             "uid-active",
+		AuthProviderID:  "projects/p/locations/us-central1/authProviders/prov-1",
+		ConsentNonce:    "nonce-1",
+		ServerName:      "bigquery",
 	})
 	agentClient.recordPendingConsent(pendingConsent{
-		SessionID:      "sess-expired",
-		UID:            "uid-expired",
-		AuthProviderID: "projects/p/locations/us-central1/authProviders/prov-expired",
-		ConsentNonce:   "nonce-exp",
-		ExpiresAt:      time.Now().UTC().Add(-1 * time.Minute),
+		InitiatorUserID: "demo_user",
+		SessionID:       "sess-expired",
+		UID:             "uid-expired",
+		AuthProviderID:  "projects/p/locations/us-central1/authProviders/prov-expired",
+		ConsentNonce:    "nonce-exp",
+		ExpiresAt:       time.Now().UTC().Add(-1 * time.Minute),
 	})
 
 	srv := &Server{Store: newMockStore(), Agent: agentClient}
@@ -340,4 +342,99 @@ func TestAuthCallback_ErrorCases(t *testing.T) {
 			t.Fatalf("status = %d, want 503", w.Code)
 		}
 	})
+}
+
+func TestAuthCallback_CrossTenantIsolation(t *testing.T) {
+	mockAgent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"finalized"}`))
+	}))
+	defer mockAgent.Close()
+
+	agentClient := &A2AClient{
+		baseURL:    mockAgent.URL,
+		authMode:   "none",
+		httpClient: mockAgent.Client(),
+	}
+	agentClient.recordPendingConsent(pendingConsent{
+		InitiatorUserID: "111111111111111111111",
+		SessionID:       "sess-user-a",
+		UID:             "uid-user-a",
+		AuthProviderID:  "projects/p/locations/us-central1/authProviders/portfolio-copilot-google-3lo",
+		ConsentNonce:    "nonce-user-a",
+		ServerName:      "portfolio-copilot-mcp",
+		Prompt:          "Secret prompt belonging to User A",
+	})
+
+	srv := &Server{Store: newMockStore(), Agent: agentClient, RequireIAP: true}
+	r := newTestAuthCallbackRouter(srv)
+
+	// User B cannot access User A's pending consent via auth_provider_name fallback or uuid.
+	wB := httptest.NewRecorder()
+	reqB := httptest.NewRequest(http.MethodGet, "/auth/callback?user_id_validation_state=s&auth_provider_name=portfolio-copilot-google-3lo&uuid=uid-user-a", nil)
+	reqB.Header.Set("X-Goog-Authenticated-User-ID", "accounts.google.com:222222222222222222222")
+	reqB.Header.Set("X-Goog-Authenticated-User-Email", "accounts.google.com:userb@example.com")
+	r.ServeHTTP(wB, reqB)
+	if wB.Code != http.StatusBadRequest {
+		t.Fatalf("User B GET /auth/callback status = %d, want 400; body=%s", wB.Code, wB.Body.String())
+	}
+
+	// Unauthenticated caller fails closed when RequireIAP=true.
+	wAnon := httptest.NewRecorder()
+	reqAnon := httptest.NewRequest(http.MethodGet, "/auth/callback?user_id_validation_state=s&uuid=uid-user-a", nil)
+	r.ServeHTTP(wAnon, reqAnon)
+	if wAnon.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated GET /auth/callback status = %d, want 401", wAnon.Code)
+	}
+
+	// User A completes callback cleanly, receives pc_auth_resume cookie bound to User A.
+	wA := httptest.NewRecorder()
+	reqA := httptest.NewRequest(http.MethodGet, "/auth/callback?user_id_validation_state=s&auth_provider_name=portfolio-copilot-google-3lo", nil)
+	reqA.Header.Set("X-Goog-Authenticated-User-ID", "accounts.google.com:111111111111111111111")
+	reqA.Header.Set("X-Goog-Authenticated-User-Email", "accounts.google.com:usera@example.com")
+	r.ServeHTTP(wA, reqA)
+	if wA.Code != http.StatusOK {
+		t.Fatalf("User A GET /auth/callback status = %d, want 200; body=%s", wA.Code, wA.Body.String())
+	}
+	csrf := csrfHiddenInputRe.FindStringSubmatch(wA.Body.String())[1]
+
+	form := url.Values{
+		"csrf_token":               {csrf},
+		"uuid":                     {"uid-user-a"},
+		"auth_provider_name":       {"portfolio-copilot-google-3lo"},
+		"user_id_validation_state": {"s"},
+	}
+	postA := httptest.NewRecorder()
+	postReqA := httptest.NewRequest(http.MethodPost, "/auth/callback", strings.NewReader(form.Encode()))
+	postReqA.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	postReqA.Header.Set("X-Goog-Authenticated-User-ID", "accounts.google.com:111111111111111111111")
+	postReqA.Header.Set("X-Goog-Authenticated-User-Email", "accounts.google.com:usera@example.com")
+	for _, c := range wA.Result().Cookies() {
+		postReqA.AddCookie(c)
+	}
+	r.ServeHTTP(postA, postReqA)
+	if postA.Code != http.StatusSeeOther {
+		t.Fatalf("User A POST /auth/callback status = %d, want 303", postA.Code)
+	}
+
+	var resumeCookie *http.Cookie
+	for _, c := range postA.Result().Cookies() {
+		if c.Name == authResumeCookie && c.MaxAge > 0 {
+			resumeCookie = c
+			break
+		}
+	}
+	if resumeCookie == nil {
+		t.Fatal("expected pc_auth_resume cookie")
+	}
+
+	// User B presenting User A's resume cookie gets 204 (never receives User A's prompt).
+	resB := httptest.NewRecorder()
+	resReqB := httptest.NewRequest(http.MethodGet, "/api/auth/resume", nil)
+	resReqB.Header.Set("X-Goog-Authenticated-User-ID", "accounts.google.com:222222222222222222222")
+	resReqB.AddCookie(resumeCookie)
+	r.ServeHTTP(resB, resReqB)
+	if resB.Code != http.StatusNoContent {
+		t.Fatalf("User B /api/auth/resume status = %d, want 204; body=%s", resB.Code, resB.Body.String())
+	}
 }

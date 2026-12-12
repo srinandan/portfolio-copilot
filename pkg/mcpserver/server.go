@@ -61,6 +61,9 @@ type Dependencies struct {
 	EnforceOBOAuth          bool
 	AllowHeadlessIAMCallers bool
 	TokenVerifier           TokenVerifier
+	ReviewerScopeSecret     []byte
+	AllowedHeadlessSubjects []string
+	HeadlessVerifier        HeadlessCallerVerifier
 }
 
 // Server serves Portfolio Copilot's read-only domain tools over MCP Streamable HTTP (JSON-RPC 2.0).
@@ -73,6 +76,9 @@ type Server struct {
 	enforceOBOAuth          bool
 	allowHeadlessIAMCallers bool
 	tokenVerifier           TokenVerifier
+	reviewerScopeSecret     []byte
+	allowedHeadlessSubjects map[string]struct{}
+	headlessVerifier        HeadlessCallerVerifier
 }
 
 // New constructs a read-only MCP Server.
@@ -93,6 +99,20 @@ func New(deps Dependencies) *Server {
 	if deps.EnforceOBOAuth && verifier == nil {
 		verifier = NewGoogleUserInfoVerifier(nil)
 	}
+	allowedSubjects := make(map[string]struct{}, len(deps.AllowedHeadlessSubjects))
+	for _, s := range deps.AllowedHeadlessSubjects {
+		if norm := strings.ToLower(strings.TrimSpace(s)); norm != "" {
+			allowedSubjects[norm] = struct{}{}
+		}
+	}
+	headlessVerifier := deps.HeadlessVerifier
+	if len(allowedSubjects) > 0 && headlessVerifier == nil {
+		headlessVerifier = NewGoogleOIDCVerifier("")
+	}
+	var scopeSecret []byte
+	if len(deps.ReviewerScopeSecret) > 0 {
+		scopeSecret = append([]byte(nil), deps.ReviewerScopeSecret...)
+	}
 	return &Server{
 		store:                   deps.Store,
 		fundamentals:            fundamentals,
@@ -102,6 +122,9 @@ func New(deps Dependencies) *Server {
 		enforceOBOAuth:          deps.EnforceOBOAuth,
 		allowHeadlessIAMCallers: deps.AllowHeadlessIAMCallers,
 		tokenVerifier:           verifier,
+		reviewerScopeSecret:     scopeSecret,
+		allowedHeadlessSubjects: allowedSubjects,
+		headlessVerifier:        headlessVerifier,
 	}
 }
 
@@ -204,11 +227,66 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 				Error:   &rpcError{Code: -32001, Message: "unauthorized: bearer token required"},
 			})
 			return
+		} else {
+			if len(s.allowedHeadlessSubjects) > 0 {
+				callerToken := extractServerlessBearerToken(r)
+				if callerToken == "" {
+					writeUnauthorizedRPC(w, req.ID, "unauthorized: headless caller identity token required")
+					return
+				}
+				subject, err := s.headlessVerifier.VerifyCallerIDToken(ctx, callerToken)
+				if err != nil {
+					slog.WarnContext(ctx, "headless caller OIDC verification failed", "error", err)
+					writeUnauthorizedRPC(w, req.ID, "unauthorized: invalid headless caller identity token")
+					return
+				}
+				if _, ok := s.allowedHeadlessSubjects[strings.ToLower(strings.TrimSpace(subject))]; !ok {
+					slog.WarnContext(ctx, "headless caller not allowlisted", "subject", subject)
+					writeForbiddenRPC(w, req.ID, "forbidden: headless caller identity is not permitted")
+					return
+				}
+			}
+			if len(s.reviewerScopeSecret) > 0 {
+				scopeTok := strings.TrimSpace(r.Header.Get(ReviewerScopeTokenHeader))
+				if scopeTok == "" {
+					var params toolCallParams
+					if err := json.Unmarshal(req.Params, &params); err == nil {
+						scopeTok = extractScopeTokenFromArgs(params.Arguments)
+					}
+				}
+				principal, err := VerifyScopeToken(s.reviewerScopeSecret, scopeTok, s.nowFn())
+				if err != nil {
+					slog.WarnContext(ctx, "headless reviewer scope token verification failed", "error", err)
+					writeUnauthorizedRPC(w, req.ID, "unauthorized: valid reviewer scope_token required")
+					return
+				}
+				ctx = withCallerPrincipal(ctx, principal)
+			}
 		}
 	}
 
 	resp := s.dispatch(ctx, req)
 	writeRPC(w, resp)
+}
+
+func writeUnauthorizedRPC(w http.ResponseWriter, id any, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusUnauthorized)
+	_ = json.NewEncoder(w).Encode(rpcResponse{
+		JSONRPC: "2.0",
+		ID:      id,
+		Error:   &rpcError{Code: -32001, Message: msg},
+	})
+}
+
+func writeForbiddenRPC(w http.ResponseWriter, id any, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusForbidden)
+	_ = json.NewEncoder(w).Encode(rpcResponse{
+		JSONRPC: "2.0",
+		ID:      id,
+		Error:   &rpcError{Code: -32003, Message: msg},
+	})
 }
 
 func writeRPC(w http.ResponseWriter, resp rpcResponse) {
@@ -662,25 +740,28 @@ func buildToolDefinitions() []ToolDefinition {
 			Name:        "get_portfolio_snapshot",
 			Description: "Read active IPS, holdings, liabilities, and user profile from Firestore (read-only).",
 			InputSchema: objSchema(map[string]any{
-				"user_id": strProp("User identifier (default: demo_user)."),
+				"user_id":     strProp("User identifier (default: demo_user)."),
+				"scope_token": strProp("Optional BFF-signed scope token for headless reviewer calls."),
 			}, nil),
 		},
 		{
 			Name:        "calculate_portfolio_drift",
 			Description: "Compute deterministic asset-class drift against active IPS target bands.",
 			InputSchema: objSchema(map[string]any{
-				"user_id": strProp("User identifier (default: demo_user)."),
+				"user_id":     strProp("User identifier (default: demo_user)."),
+				"scope_token": strProp("Optional BFF-signed scope token for headless reviewer calls."),
 			}, nil),
 		},
 		{
 			Name:        "draft_rebalance_action",
 			Description: "Draft a compliant ProposedAction (status: drafted; never executes trades) from drift or a requested trade.",
 			InputSchema: objSchema(map[string]any{
-				"user_id":    strProp("User identifier (default: demo_user)."),
-				"session_id": strProp("Caller session ID for provenance."),
-				"ticker":     strProp("Optional ticker for a direct trade request."),
-				"side":       strProp("Optional trade side ('buy' or 'sell') when ticker is set."),
-				"quantity":   numProp("Optional share quantity when ticker is set."),
+				"user_id":     strProp("User identifier (default: demo_user)."),
+				"session_id":  strProp("Caller session ID for provenance."),
+				"ticker":      strProp("Optional ticker for a direct trade request."),
+				"side":        strProp("Optional trade side ('buy' or 'sell') when ticker is set."),
+				"quantity":    numProp("Optional share quantity when ticker is set."),
+				"scope_token": strProp("Optional BFF-signed scope token for headless reviewer calls."),
 			}, nil),
 		},
 		{
@@ -694,8 +775,9 @@ func buildToolDefinitions() []ToolDefinition {
 			Name:        "assess_suitability",
 			Description: "Combine equity valuation with the user's active IPS, holdings, and drift into an advisory recommendation.",
 			InputSchema: objSchema(map[string]any{
-				"ticker":  strProp("Stock ticker symbol, e.g. AAPL."),
-				"user_id": strProp("User identifier (default: demo_user)."),
+				"ticker":      strProp("Stock ticker symbol, e.g. AAPL."),
+				"user_id":     strProp("User identifier (default: demo_user)."),
+				"scope_token": strProp("Optional BFF-signed scope token for headless reviewer calls."),
 			}, []string{"ticker"}),
 		},
 		{
@@ -722,6 +804,7 @@ func buildToolDefinitions() []ToolDefinition {
 				"estimated_value_usd": numProp("Estimated notional USD value."),
 				"ips_id":              strProp("Referenced IPS ID (defaults to active IPS)."),
 				"ips_version":         intProp("Referenced IPS version (defaults to active IPS)."),
+				"scope_token":         strProp("Optional BFF-signed scope token for headless reviewer calls."),
 			}, []string{"ticker", "side", "estimated_value_usd"}),
 		},
 	}
