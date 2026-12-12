@@ -20,8 +20,8 @@ describe('SpendingView.vue', () => {
     savings_rate: 0.30,
     reserve_months: 9.5,
     category_breakdown: [
-      { category: 'groceries', amount_usd: 1500, percent_of_total: 15 },
-      { category: 'housing', amount_usd: 4000, percent_of_total: 40 },
+      { category: 'groceries', amount_usd: 1500, percent_of_total: 15.2567 },
+      { category: 'housing', amount_usd: 4000, percent_of_total: 65.41024487960428 },
       { category: 'utilities', amount_usd: 500, percent_of_total: 5 }
     ],
     anomalies: [
@@ -54,8 +54,12 @@ describe('SpendingView.vue', () => {
       const rows = screen.getAllByTestId('category-row');
       expect(rows).toHaveLength(3);
       expect(rows[0].textContent).toContain('housing');
+      expect(rows[0].textContent).toContain('65.4%');
+      expect(rows[0].textContent).not.toContain('65.4102');
       expect(rows[1].textContent).toContain('groceries');
+      expect(rows[1].textContent).toContain('15.3%');
       expect(rows[2].textContent).toContain('utilities');
+      expect(rows[2].textContent).toContain('5.0%');
     });
   });
 

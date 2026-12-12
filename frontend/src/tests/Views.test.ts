@@ -552,15 +552,17 @@ describe('Frontend Views', () => {
   });
 
   it('DocumentsView renders ingestion dropzone, GitHub sample data links, and documents history table', async () => {
-    render(DocumentsView);
+    const { container } = render(DocumentsView);
     expect(screen.getByTestId('documents-view')).toBeDefined();
     expect(screen.getByText('Documents & File Ingestion')).toBeDefined();
     expect(screen.getByTestId('upload-dropzone')).toBeDefined();
     expect(screen.getByTestId('sample-data-links')).toBeDefined();
     expect(screen.getAllByTestId('sample-fixture-link')).toHaveLength(4);
+    expect(container.textContent).not.toMatch(/bigquery|firestore/i);
 
     await waitFor(() => {
       expect(screen.getByText('Fidelity_Stmt_Oct2023.pdf')).toBeDefined();
+      expect(screen.getByText('Format')).toBeDefined();
       expect(screen.getByText('42')).toBeDefined();
     });
   });

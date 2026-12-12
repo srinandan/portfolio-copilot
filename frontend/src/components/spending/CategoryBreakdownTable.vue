@@ -18,7 +18,7 @@
         <div class="flex items-baseline justify-between gap-md">
           <span class="font-sans text-body font-medium text-on-surface capitalize">{{ item.category }}</span>
           <div class="flex items-baseline gap-lg tabular-nums shrink-0">
-            <span class="font-sans text-meta text-on-surface-variant">{{ item.percent_of_total }}%</span>
+            <span class="font-sans text-meta text-on-surface-variant">{{ item.percent_of_total.toFixed(1) }}%</span>
             <span class="font-sans text-body font-semibold text-on-surface w-24 text-right">
               ${{ item.amount_usd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) }}
             </span>
