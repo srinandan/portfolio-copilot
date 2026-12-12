@@ -19,14 +19,14 @@ for SECRET in ALPACA_API_KEY_ID ALPACA_API_SECRET; do
   if ! gcloud secrets describe "$SECRET" --project="$PROJECT_ID" &>/dev/null; then
     echo "Creating secret: $SECRET"
     gcloud secrets create "$SECRET" --replication-policy="automatic" \
-      --labels="app=portfolio-copilot" --project="$PROJECT_ID"
+      --labels="app=portfolio-copilot,appid=portfolio-copilot" --project="$PROJECT_ID"
 
     echo -n "dummy-replace-me-with-real-value" | \
       gcloud secrets versions add "$SECRET" --data-file=- --project="$PROJECT_ID"
     echo "Secret $SECRET created with dummy value."
   else
     echo "Secret $SECRET already exists. Ensuring labels..."
-    gcloud secrets update "$SECRET" --update-labels="app=portfolio-copilot" \
+    gcloud secrets update "$SECRET" --update-labels="app=portfolio-copilot,appid=portfolio-copilot" \
       --project="$PROJECT_ID" --quiet 2>/dev/null || true
   fi
 done
@@ -36,9 +36,13 @@ MA_SECRET_NAME="MANAGED_AGENT_ID"
 MA_DEFAULT_VALUE="projects/${PROJECT_ID}/locations/us-central1/agents/portfolio-copilot-worker"
 if ! gcloud secrets describe "$MA_SECRET_NAME" --project="$PROJECT_ID" &>/dev/null; then
   echo "Creating secret: $MA_SECRET_NAME"
-  gcloud secrets create "$MA_SECRET_NAME" --replication-policy="automatic" --labels="app=portfolio-copilot" --project="$PROJECT_ID"
+  gcloud secrets create "$MA_SECRET_NAME" --replication-policy="automatic" --labels="app=portfolio-copilot,appid=portfolio-copilot" --project="$PROJECT_ID"
   echo -n "$MA_DEFAULT_VALUE" | gcloud secrets versions add "$MA_SECRET_NAME" --data-file=- --project="$PROJECT_ID"
   echo "Secret $MA_SECRET_NAME created with default value."
+else
+  echo "Secret $MA_SECRET_NAME already exists. Ensuring labels..."
+  gcloud secrets update "$MA_SECRET_NAME" --update-labels="app=portfolio-copilot,appid=portfolio-copilot" \
+    --project="$PROJECT_ID" --quiet 2>/dev/null || true
 fi
 
 # Scoped headless Reviewer -> MCP HMAC signing key (ADR-0039).
@@ -48,13 +52,13 @@ SCOPE_SECRET="REVIEWER_SCOPE_HMAC_KEY"
 if ! gcloud secrets describe "$SCOPE_SECRET" --project="$PROJECT_ID" &>/dev/null; then
   echo "Creating secret: $SCOPE_SECRET"
   gcloud secrets create "$SCOPE_SECRET" --replication-policy="automatic" \
-    --labels="app=portfolio-copilot" --project="$PROJECT_ID"
+    --labels="app=portfolio-copilot,appid=portfolio-copilot" --project="$PROJECT_ID"
   python3 -c 'import secrets; print(secrets.token_hex(32), end="")' | \
     gcloud secrets versions add "$SCOPE_SECRET" --data-file=- --project="$PROJECT_ID"
   echo "Secret $SCOPE_SECRET created with generated 256-bit HMAC key."
 else
   echo "Secret $SCOPE_SECRET already exists. Preserving existing key and ensuring labels..."
-  gcloud secrets update "$SCOPE_SECRET" --update-labels="app=portfolio-copilot" \
+  gcloud secrets update "$SCOPE_SECRET" --update-labels="app=portfolio-copilot,appid=portfolio-copilot" \
     --project="$PROJECT_ID" --quiet 2>/dev/null || true
 fi
 

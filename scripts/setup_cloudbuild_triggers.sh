@@ -115,12 +115,18 @@ REPO_RESOURCE="projects/${PROJECT_NUMBER}/locations/${REGION}/connections/${CONN
 echo "--- 4. Create Artifact Registry Docker repository ---"
 if gcloud artifacts repositories describe "$AR_REPO" \
      --project="$PROJECT_ID" --location="$REGION" &>/dev/null; then
-  echo "Artifact Registry repo $AR_REPO already exists."
+  echo "Artifact Registry repo $AR_REPO already exists. Ensuring labels..."
+  gcloud artifacts repositories update "$AR_REPO" \
+    --location="$REGION" \
+    --update-labels="app=portfolio-copilot,appid=portfolio-copilot" \
+    --project="$PROJECT_ID" \
+    --quiet >/dev/null
 else
   gcloud artifacts repositories create "$AR_REPO" \
     --repository-format=docker \
     --location="$REGION" \
     --description="Portfolio Copilot container images" \
+    --labels="app=portfolio-copilot,appid=portfolio-copilot" \
     --project="$PROJECT_ID"
 fi
 
