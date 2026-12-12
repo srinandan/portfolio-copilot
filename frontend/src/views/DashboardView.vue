@@ -1,5 +1,5 @@
 <template>
-  <div class="flex flex-col gap-md w-full min-h-[calc(100vh-8rem)]">
+  <div class="flex flex-col gap-md w-full">
     <h1 class="sr-only">Portfolio Copilot Workspace</h1>
 
     <!-- Slim Collapsible Portfolio Summary Ribbon -->
@@ -7,7 +7,7 @@
 
     <!-- Centered Copilot-First Multi-Turn Workspace -->
     <section
-      class="w-full max-w-4xl mx-auto flex flex-col flex-1 gap-md"
+      class="w-full max-w-4xl mx-auto flex flex-col gap-md"
       aria-label="Copilot conversation"
     >
       <!-- Active Conversation Toolbar -->
@@ -35,7 +35,7 @@
       <!-- Empty State: Personalized Greeting & Suggested Inquiry Grid -->
       <div
         v-if="messages.length === 0"
-        class="flex-1 flex flex-col justify-center gap-lg py-6 md:py-10"
+        class="flex flex-col gap-lg pt-4 md:pt-8 pb-1"
         data-testid="dashboard-empty-state"
       >
         <header class="flex flex-col gap-2">
@@ -92,7 +92,7 @@
       </div>
 
       <!-- Multi-Turn Messages Stream -->
-      <div v-else class="flex-1 flex flex-col gap-md pb-2" data-testid="chat-stream">
+      <div v-else class="flex flex-col gap-md pb-2" data-testid="chat-stream">
         <article
           v-for="msg in messages"
           :key="msg.id"
@@ -174,8 +174,8 @@
         <div ref="streamEndEl" aria-hidden="true"></div>
       </div>
 
-      <!-- Docked Bottom Prompt Composer -->
-      <div class="sticky bottom-4 z-20 mt-auto pt-2">
+      <!-- Prompt Composer (sits below inquiries/messages; sticks to bottom on long threads) -->
+      <div class="sticky bottom-4 z-20 pt-2">
         <div class="bg-surface-container-lowest rounded-xl border border-outline-variant shadow-nav-scrolled p-3.5 flex flex-col gap-2.5">
           <!-- Compact Follow-up Suggestions Bar (only shown once conversation is active) -->
           <div
