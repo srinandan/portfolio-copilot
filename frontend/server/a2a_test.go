@@ -250,8 +250,9 @@ func TestHandlePlanA2A_ExtractsAndStagesHITLProposal(t *testing.T) {
 	ms := newMockStore()
 	seedComplianceStore(ms)
 	srv := &Server{
-		Store: ms,
-		Agent: &A2AClient{baseURL: fakeAgent.URL, authMode: "none", httpClient: fakeAgent.Client()},
+		Store:  ms,
+		Quotes: defaultTestQuotes(),
+		Agent:  &A2AClient{baseURL: fakeAgent.URL, authMode: "none", httpClient: fakeAgent.Client()},
 	}
 	r := newTestA2ARouter(srv)
 	w := httptest.NewRecorder()
@@ -261,11 +262,13 @@ func TestHandlePlanA2A_ExtractsAndStagesHITLProposal(t *testing.T) {
 
 	events := parseSSEEvents(t, w.Body.String())
 	var sawNarrative, sawHITL, sawVerdict bool
+	var mintedActionID string
 	for _, ev := range events {
 		if ev["kind"] == "hitl_approval_request" {
 			sawHITL = true
-			if ev["id"] != "act_rebal_1" || ev["invocation_id"] != "task-hitl" || ev["session_id"] != "sess-hitl" {
-				t.Errorf("unexpected HITL envelope: %v", ev)
+			mintedActionID, _ = ev["id"].(string)
+			if mintedActionID == "" || mintedActionID == "act_rebal_1" || ev["invocation_id"] != "task-hitl" || ev["session_id"] != "sess-hitl" {
+				t.Errorf("expected server-minted action_id (not LLM-supplied act_rebal_1); envelope: %v", ev)
 			}
 			if v, ok := ev["reviewer_verdict"].(map[string]any); ok && v["overall_pass"] == true {
 				sawVerdict = true
@@ -286,12 +289,18 @@ func TestHandlePlanA2A_ExtractsAndStagesHITLProposal(t *testing.T) {
 		t.Fatalf("expected narrative, hitl_approval_request, and reviewer_verdict, got events: %v", events)
 	}
 
-	staged, ok := ms.proposedActions["act_rebal_1"]
+	if _, collided := ms.proposedActions["act_rebal_1"]; collided {
+		t.Fatal("LLM-supplied action_id must never be used as Firestore document key")
+	}
+	staged, ok := ms.proposedActions[mintedActionID]
 	if !ok {
-		t.Fatal("proposed action was not persisted to store")
+		t.Fatalf("proposed action %q was not persisted to store", mintedActionID)
 	}
 	if staged.Status != contracts.ActionStatusPendingApproval {
 		t.Errorf("staged status = %q, want pending_approval", staged.Status)
+	}
+	if staged.ReviewOverallPass == nil || !*staged.ReviewOverallPass {
+		t.Errorf("expected persisted ReviewOverallPass=true, got %v", staged.ReviewOverallPass)
 	}
 	if len(ms.auditLogs) != 3 {
 		t.Fatalf("expected 3 audit logs (ACTION_PROPOSED + APPROVAL_REQUESTED + REVIEW_COMPLETED), got %d", len(ms.auditLogs))

@@ -93,10 +93,15 @@ func RuleConcentrationLimit(inp ReviewInput) contracts.RuleResult {
 			break
 		}
 	}
-	var tradeVal float64
-	if inp.Action.EstimatedValueUSD != nil {
-		tradeVal = *inp.Action.EstimatedValueUSD
+	if inp.Action.EstimatedValueUSD == nil || *inp.Action.EstimatedValueUSD <= 0 {
+		return contracts.RuleResult{
+			RuleID:      id,
+			Description: desc,
+			Passed:      false,
+			Detail:      strPtr("Missing or non-positive estimated_value_usd; cannot evaluate concentration."),
+		}
 	}
+	tradeVal := *inp.Action.EstimatedValueUSD
 	pct := ((currentVal + tradeVal) / total) * 100.0
 	limit := inp.IPS.Constraints.ConcentrationLimitPercent
 	if pct > limit {
@@ -115,23 +120,28 @@ func RuleConcentrationLimit(inp ReviewInput) contracts.RuleResult {
 func RuleAllocationBandDirection(inp ReviewInput) contracts.RuleResult {
 	const id = "allocation_band_direction"
 	const desc = "Trade must move asset class toward IPS target band, not away"
-	pos := findPosition(inp.Holdings, inp.Action.Ticker)
-	if pos == nil {
+	assetClass := ""
+	if pos := findPosition(inp.Holdings, inp.Action.Ticker); pos != nil {
+		assetClass = pos.AssetClass
+	} else {
+		assetClass = inferAssetClassForTicker(inp.Action.Ticker)
+	}
+	if assetClass == "" {
 		return contracts.RuleResult{
 			RuleID:      id,
 			Description: desc,
 			Passed:      true,
-			Detail:      strPtr(fmt.Sprintf("%s is a new position; direction rule not applicable.", inp.Action.Ticker)),
+			Detail:      strPtr(fmt.Sprintf("%s is a new position with unclassified asset class; direction rule not applicable.", inp.Action.Ticker)),
 		}
 	}
 	drift := CalculateDrift(inp.Holdings, inp.IPS)
-	band := findDriftBand(&drift, pos.AssetClass)
+	band := findDriftBand(&drift, assetClass)
 	if band == nil {
 		return contracts.RuleResult{
 			RuleID:      id,
 			Description: desc,
 			Passed:      true,
-			Detail:      strPtr(fmt.Sprintf("Asset class %s isn't in IPS bands; direction rule not applicable.", pos.AssetClass)),
+			Detail:      strPtr(fmt.Sprintf("Asset class %s isn't in IPS bands; direction rule not applicable.", assetClass)),
 		}
 	}
 	if inp.Action.Side == contracts.ActionSideBuy && band.CurrentPercent > band.MaxPercent {
@@ -139,7 +149,7 @@ func RuleAllocationBandDirection(inp ReviewInput) contracts.RuleResult {
 			RuleID:      id,
 			Description: desc,
 			Passed:      false,
-			Detail:      strPtr(fmt.Sprintf("Cannot BUY into %s which is already over-allocated at %.2f%% (max %g%%)", pos.AssetClass, band.CurrentPercent, band.MaxPercent)),
+			Detail:      strPtr(fmt.Sprintf("Cannot BUY into %s which is already over-allocated at %.2f%% (max %g%%)", assetClass, band.CurrentPercent, band.MaxPercent)),
 		}
 	}
 	if inp.Action.Side == contracts.ActionSideSell && band.CurrentPercent < band.MinPercent {
@@ -147,10 +157,24 @@ func RuleAllocationBandDirection(inp ReviewInput) contracts.RuleResult {
 			RuleID:      id,
 			Description: desc,
 			Passed:      false,
-			Detail:      strPtr(fmt.Sprintf("Cannot SELL from %s which is already under-allocated at %.2f%% (min %g%%)", pos.AssetClass, band.CurrentPercent, band.MinPercent)),
+			Detail:      strPtr(fmt.Sprintf("Cannot SELL from %s which is already under-allocated at %.2f%% (min %g%%)", assetClass, band.CurrentPercent, band.MinPercent)),
 		}
 	}
 	return contracts.RuleResult{RuleID: id, Description: desc, Passed: true}
+}
+
+func inferAssetClassForTicker(ticker string) string {
+	sector := MockSector(ticker)
+	switch sector {
+	case "Unknown":
+		return ""
+	case "Fixed Income":
+		return "Fixed Income"
+	case "International Equity", "Emerging Markets":
+		return "Equities (Intl)"
+	default:
+		return "US Equity"
+	}
 }
 
 // RuleIPSVersionCurrent verifies ProposedAction references the active IPS ID and version.

@@ -222,7 +222,11 @@
       data-testid="action-buttons"
     >
       <span class="font-sans text-meta text-on-surface-variant">
-        Human confirmation is required before paper order execution.
+        {{
+          canApprove
+            ? 'Human confirmation is required before paper order execution.'
+            : 'Approval is blocked until IPS compliance checks pass — edit or reject this trade.'
+        }}
       </span>
       <div class="flex flex-wrap items-center justify-end gap-2">
         <Button variant="secondary" icon="edit" data-testid="btn-edit" @click="startEdit">
@@ -231,7 +235,13 @@
         <Button variant="danger" icon="close" data-testid="btn-reject" @click="onReject">
           Reject
         </Button>
-        <Button variant="approval" icon="check" data-testid="btn-approve" @click="onApprove">
+        <Button
+          variant="approval"
+          icon="check"
+          :disabled="!canApprove"
+          data-testid="btn-approve"
+          @click="onApprove"
+        >
           Approve Trade
         </Button>
       </div>
@@ -298,6 +308,16 @@ watch(isPending, (pending, prevPending) => {
 const isApproved = computed(() => {
   const s = (props.action.status || '').toLowerCase();
   return s === 'approved' || s === 'executed';
+});
+
+const canApprove = computed(() => {
+  if (props.verdict && !props.verdict.overall_pass) {
+    return false;
+  }
+  if (props.action.review_overall_pass === false) {
+    return false;
+  }
+  return true;
 });
 
 const isBuySide = computed(() => (props.action.side || '').toLowerCase() === 'buy');
@@ -422,6 +442,9 @@ function cancelEdit() {
 }
 
 function onApprove() {
+  if (!canApprove.value) {
+    return;
+  }
   emit('approve', { ...props.action, status: 'approved' });
 }
 

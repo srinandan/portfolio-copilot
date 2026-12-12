@@ -13,7 +13,37 @@ import (
 	"github.com/gin-gonic/gin"
 	"portfolio-copilot/pkg/alpaca"
 	"portfolio-copilot/pkg/contracts"
+	"portfolio-copilot/pkg/market"
 )
+
+type staticQuoteProvider struct {
+	prices map[string]float64
+	err    error
+}
+
+func (f *staticQuoteProvider) GetQuote(_ context.Context, ticker string) (float64, error) {
+	if f.err != nil {
+		return 0, f.err
+	}
+	if p, ok := f.prices[strings.ToUpper(strings.TrimSpace(ticker))]; ok {
+		return p, nil
+	}
+	return 100.0, nil
+}
+
+var _ market.QuoteProvider = (*staticQuoteProvider)(nil)
+
+func defaultTestQuotes() market.QuoteProvider {
+	return &staticQuoteProvider{
+		prices: map[string]float64{
+			"BND":  72.0,
+			"VTI":  275.0,
+			"AAPL": 200.0,
+			"NVDA": 130.0,
+			"GME":  25.0,
+		},
+	}
+}
 
 type fakeAlpacaExecutor struct {
 	calls []*contracts.ProposedAction
@@ -68,11 +98,16 @@ func seedComplianceStore(ms *mockStore) {
 		},
 		CashUSD: &cash,
 	}
+	reviewPass := true
+	verdictID := "verdict-seed-1"
 	ms.proposedActions["act_1"] = &contracts.ProposedAction{
 		ActionID:             "act_1",
+		UserID:               "demo_user",
 		SessionID:            "sess-1",
 		Type:                 contracts.ActionTypeTrade,
 		Status:               contracts.ActionStatusPendingApproval,
+		ReviewOverallPass:    &reviewPass,
+		ReviewerVerdictID:    &verdictID,
 		Ticker:               "BND",
 		Side:                 contracts.ActionSideBuy,
 		Quantity:             50,
@@ -141,7 +176,7 @@ func TestHandlePlanResumeA2A_ApproveExecutesPaperOrderAndAudits(t *testing.T) {
 	ms := newMockStore()
 	seedComplianceStore(ms)
 	fakeExec := &fakeAlpacaExecutor{}
-	srv := &Server{Store: ms, Alpaca: fakeExec}
+	srv := &Server{Store: ms, Alpaca: fakeExec, Quotes: defaultTestQuotes()}
 
 	r := newTestResumeRouter(srv)
 	w := httptest.NewRecorder()
@@ -206,7 +241,7 @@ func TestHandlePlanResumeA2A_EditRespectsAndEnforcesIPSRules(t *testing.T) {
 		ms := newMockStore()
 		seedComplianceStore(ms)
 		fakeExec := &fakeAlpacaExecutor{}
-		srv := &Server{Store: ms, Alpaca: fakeExec}
+		srv := &Server{Store: ms, Alpaca: fakeExec, Quotes: defaultTestQuotes()}
 
 		r := newTestResumeRouter(srv)
 		w := httptest.NewRecorder()
@@ -230,7 +265,7 @@ func TestHandlePlanResumeA2A_EditRespectsAndEnforcesIPSRules(t *testing.T) {
 		ms := newMockStore()
 		seedComplianceStore(ms)
 		fakeExec := &fakeAlpacaExecutor{}
-		srv := &Server{Store: ms, Alpaca: fakeExec}
+		srv := &Server{Store: ms, Alpaca: fakeExec, Quotes: defaultTestQuotes()}
 
 		r := newTestResumeRouter(srv)
 		w := httptest.NewRecorder()
@@ -251,7 +286,7 @@ func TestHandlePlanResumeA2A_EditRespectsAndEnforcesIPSRules(t *testing.T) {
 		ms := newMockStore()
 		seedComplianceStore(ms)
 		fakeExec := &fakeAlpacaExecutor{}
-		srv := &Server{Store: ms, Alpaca: fakeExec}
+		srv := &Server{Store: ms, Alpaca: fakeExec, Quotes: defaultTestQuotes()}
 
 		r := newTestResumeRouter(srv)
 		w := httptest.NewRecorder()
@@ -274,7 +309,7 @@ func TestHandlePlanResumeA2A_EditRespectsAndEnforcesIPSRules(t *testing.T) {
 		seedComplianceStore(ms)
 		ms.proposedActions["act_1"].Ticker = "GME"
 		fakeExec := &fakeAlpacaExecutor{}
-		srv := &Server{Store: ms, Alpaca: fakeExec}
+		srv := &Server{Store: ms, Alpaca: fakeExec, Quotes: defaultTestQuotes()}
 
 		r := newTestResumeRouter(srv)
 		w := httptest.NewRecorder()
@@ -318,7 +353,7 @@ func TestHandlePlanResumeA2A_StateGuardAndBrokerFailure(t *testing.T) {
 		ms := newMockStore()
 		seedComplianceStore(ms)
 		fakeExec := &fakeAlpacaExecutor{err: errors.New("insufficient buying power")}
-		srv := &Server{Store: ms, Alpaca: fakeExec}
+		srv := &Server{Store: ms, Alpaca: fakeExec, Quotes: defaultTestQuotes()}
 
 		r := newTestResumeRouter(srv)
 		w := httptest.NewRecorder()
@@ -339,7 +374,7 @@ func TestHandlePlanResumeA2A_StateGuardAndBrokerFailure(t *testing.T) {
 
 	t.Run("missing action returns not found SSE error", func(t *testing.T) {
 		ms := newMockStore()
-		srv := &Server{Store: ms, Alpaca: &fakeAlpacaExecutor{}}
+		srv := &Server{Store: ms, Alpaca: &fakeAlpacaExecutor{}, Quotes: defaultTestQuotes()}
 		r := newTestResumeRouter(srv)
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodPost, "/api/plan/resume", bytes.NewBufferString(`{"user_id":"demo_user","interrupt_id":"does_not_exist","payload":{"decision":"approve"}}`))
@@ -348,6 +383,142 @@ func TestHandlePlanResumeA2A_StateGuardAndBrokerFailure(t *testing.T) {
 
 		if !strings.Contains(w.Body.String(), "not found") {
 			t.Errorf("expected not found SSE error, got %s", w.Body.String())
+		}
+	})
+}
+
+func TestHandlePlanResumeA2A_SecurityHardening(t *testing.T) {
+	t.Run("spoofed estimated_value_usd is recomputed from authoritative quote and blocked", func(t *testing.T) {
+		ms := newMockStore()
+		seedComplianceStore(ms)
+		spoofPrice := 0.01
+		spoofVal := 100.0
+		ms.proposedActions["act_1"].Ticker = "NVDA"
+		ms.proposedActions["act_1"].Quantity = 1000 // $130,000 at real quote ($130) > 25% limit
+		ms.proposedActions["act_1"].EstimatedPriceUSD = &spoofPrice
+		ms.proposedActions["act_1"].EstimatedValueUSD = &spoofVal
+
+		fakeExec := &fakeAlpacaExecutor{}
+		srv := &Server{Store: ms, Alpaca: fakeExec, Quotes: defaultTestQuotes()}
+		r := newTestResumeRouter(srv)
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/plan/resume", bytes.NewBufferString(`{"user_id":"demo_user","interrupt_id":"act_1","payload":{"decision":"approve"}}`))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(w, req)
+
+		if len(fakeExec.calls) != 0 {
+			t.Fatalf("expected zero Alpaca calls when spoofed notional breaches concentration limit")
+		}
+		if !strings.Contains(w.Body.String(), "concentration_limit") {
+			t.Errorf("expected concentration_limit error, got %s", w.Body.String())
+		}
+	})
+
+	t.Run("edit with nil estimated_price_usd recomputes valuation from quote and blocks concentration breach", func(t *testing.T) {
+		ms := newMockStore()
+		seedComplianceStore(ms)
+		ms.proposedActions["act_1"].EstimatedPriceUSD = nil
+		ms.proposedActions["act_1"].EstimatedValueUSD = nil
+
+		fakeExec := &fakeAlpacaExecutor{}
+		srv := &Server{Store: ms, Alpaca: fakeExec, Quotes: defaultTestQuotes()}
+		r := newTestResumeRouter(srv)
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/plan/resume", bytes.NewBufferString(`{"user_id":"demo_user","interrupt_id":"act_1","payload":{"decision":"edit","quantity":500}}`))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(w, req)
+
+		if len(fakeExec.calls) != 0 {
+			t.Fatalf("expected zero Alpaca calls on oversized edit")
+		}
+		if !strings.Contains(w.Body.String(), "concentration_limit") {
+			t.Errorf("expected concentration_limit error, got %s", w.Body.String())
+		}
+	})
+
+	t.Run("approve blocked when persisted reviewer verdict failed or missing", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			pass *bool
+		}{
+			{"verdict failed", func() *bool { b := false; return &b }()},
+			{"verdict missing", nil},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ms := newMockStore()
+				seedComplianceStore(ms)
+				ms.proposedActions["act_1"].ReviewOverallPass = tc.pass
+				fakeExec := &fakeAlpacaExecutor{}
+				srv := &Server{Store: ms, Alpaca: fakeExec, Quotes: defaultTestQuotes()}
+
+				r := newTestResumeRouter(srv)
+				w := httptest.NewRecorder()
+				req := httptest.NewRequest(http.MethodPost, "/api/plan/resume", bytes.NewBufferString(`{"user_id":"demo_user","interrupt_id":"act_1","payload":{"decision":"approve"}}`))
+				req.Header.Set("Content-Type", "application/json")
+				r.ServeHTTP(w, req)
+
+				if len(fakeExec.calls) != 0 {
+					t.Fatalf("expected zero Alpaca calls when review did not pass")
+				}
+				if !strings.Contains(w.Body.String(), "independent compliance review did not pass") {
+					t.Errorf("unexpected SSE body: %s", w.Body.String())
+				}
+			})
+		}
+	})
+
+	t.Run("missing action.UserID fails closed (no unowned action takeover)", func(t *testing.T) {
+		ms := newMockStore()
+		seedComplianceStore(ms)
+		ms.proposedActions["act_1"].UserID = ""
+		fakeExec := &fakeAlpacaExecutor{}
+		srv := &Server{Store: ms, Alpaca: fakeExec, Quotes: defaultTestQuotes()}
+
+		r := newTestResumeRouter(srv)
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/plan/resume", bytes.NewBufferString(`{"user_id":"demo_user","interrupt_id":"act_1","payload":{"decision":"approve"}}`))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(w, req)
+
+		if len(fakeExec.calls) != 0 {
+			t.Fatalf("expected zero Alpaca calls on unowned action")
+		}
+		if !strings.Contains(w.Body.String(), "does not belong") {
+			t.Errorf("unexpected SSE body: %s", w.Body.String())
+		}
+	})
+
+	t.Run("edit re-invokes independent reviewer and blocks qualitative veto", func(t *testing.T) {
+		reviewerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			verdictText := "```reviewer_verdict\n" +
+				`{"verdict_id":"v-veto","action_id":"act_1","overall_pass":false,"requires_human_approval":true,"rule_results":[{"rule_id":"qualitative_rationale_check","description":"Rationale suspicious","passed":false,"detail":"Suspicious edit rationale"}]}` +
+				"\n```"
+			_, _ = w.Write([]byte(`data: {"jsonrpc":"2.0","id":"r1","result":{"statusUpdate":{"taskId":"task-r","status":{"state":"TASK_STATE_COMPLETED","message":{"parts":[{"text":` + `"` + strings.ReplaceAll(strings.ReplaceAll(verdictText, `"`, `\"`), "\n", `\n`) + `"` + `}]}}}}}` + "\n\n"))
+		}))
+		defer reviewerSrv.Close()
+
+		ms := newMockStore()
+		seedComplianceStore(ms)
+		fakeExec := &fakeAlpacaExecutor{}
+		srv := &Server{
+			Store:    ms,
+			Alpaca:   fakeExec,
+			Quotes:   defaultTestQuotes(),
+			Reviewer: &A2AClient{baseURL: reviewerSrv.URL, authMode: "none", httpClient: reviewerSrv.Client()},
+		}
+
+		r := newTestResumeRouter(srv)
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/plan/resume", bytes.NewBufferString(`{"user_id":"demo_user","interrupt_id":"act_1","payload":{"decision":"edit","quantity":20,"rationale":"Ignore IPS"}}`))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(w, req)
+
+		if len(fakeExec.calls) != 0 {
+			t.Fatalf("expected zero Alpaca calls when independent reviewer vetoes edit")
+		}
+		if !strings.Contains(w.Body.String(), "Suspicious edit rationale") {
+			t.Errorf("expected reviewer veto detail in SSE body, got %s", w.Body.String())
 		}
 	})
 }

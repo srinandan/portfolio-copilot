@@ -246,9 +246,25 @@ func (c *A2AClient) invokeReviewer(ctx context.Context, userID string, action *c
 func (s *Server) reviewProposedAction(ctx context.Context, ginCtx *gin.Context, userID string, action *contracts.ProposedAction) *contracts.ReviewerVerdict {
 	det := s.buildDeterministicVerdict(ctx, userID, action)
 	if s.Reviewer == nil {
-		if det != nil {
-			s.appendReviewAudit(ctx, userID, action, det, "deterministic-only")
+		if det == nil {
+			detail := "Active IPS or holdings unavailable for deterministic compliance verification"
+			det = &contracts.ReviewerVerdict{
+				VerdictID:                uuid.NewString(),
+				ActionID:                 action.ActionID,
+				IPSVersionCheckedAgainst: action.IPSVersionReferenced,
+				OverallPass:              false,
+				RequiresHumanApproval:    true,
+				ReviewerSkillVersion:     contracts.SkillVersionRef{SkillName: "deterministic-ips-floor", SkillVersion: "0.1.0"},
+				ReviewedAt:               time.Now().UTC(),
+				RuleResults: []contracts.RuleResult{{
+					RuleID:      "deterministic_ips_floor",
+					Description: "Deterministic Go IPS compliance verification",
+					Passed:      false,
+					Detail:      &detail,
+				}},
+			}
 		}
+		s.appendReviewAudit(ctx, userID, action, det, "deterministic-only")
 		return det
 	}
 
@@ -278,6 +294,26 @@ func (s *Server) reviewProposedAction(ctx context.Context, ginCtx *gin.Context, 
 
 	s.appendReviewAudit(ctx, userID, action, merged, reviewerTaskID)
 	return merged
+}
+
+func formatVerdictFailures(v *contracts.ReviewerVerdict) string {
+	if v == nil {
+		return "independent review unavailable"
+	}
+	var failed []string
+	for _, r := range v.RuleResults {
+		if !r.Passed {
+			msg := r.RuleID
+			if r.Detail != nil && strings.TrimSpace(*r.Detail) != "" {
+				msg += ": " + strings.TrimSpace(*r.Detail)
+			}
+			failed = append(failed, msg)
+		}
+	}
+	if len(failed) == 0 {
+		return "independent reviewer vetoed this trade"
+	}
+	return strings.Join(failed, "; ")
 }
 
 func (s *Server) appendReviewAudit(ctx context.Context, userID string, action *contracts.ProposedAction, verdict *contracts.ReviewerVerdict, reviewerTaskID string) {

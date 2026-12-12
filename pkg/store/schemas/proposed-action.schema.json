@@ -92,6 +92,14 @@
         "failed"
       ]
     },
+    "review_overall_pass": {
+      "type": ["boolean", "null"],
+      "description": "Persisted fail-closed verdict from deterministic IPS rules merged with the Independent Reviewer agent."
+    },
+    "reviewer_verdict_id": {
+      "type": ["string", "null"],
+      "description": "Correlated ReviewerVerdict ID recorded before human approval."
+    },
 
     "created_at": { "type": "string", "format": "date-time" },
     "broker_order_id": {

@@ -101,6 +101,8 @@ export interface ProposedAction {
   estimated_value_usd?: number;
   rationale: string;
   status: ActionStatus;
+  review_overall_pass?: boolean;
+  reviewer_verdict_id?: string;
 }
 
 export type ProgressStatus = 'pending' | 'running' | 'done' | 'skipped' | 'failed';

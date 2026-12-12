@@ -184,12 +184,46 @@ func (m *mockStore) AppendAuditLog(ctx context.Context, entry *contracts.AuditLo
 	return nil
 }
 
+func (m *mockStore) CreateProposedAction(ctx context.Context, action *contracts.ProposedAction) error {
+	if m.failAll {
+		return errors.New("mock upstream error")
+	}
+	if _, exists := m.proposedActions[action.ActionID]; exists {
+		return status.Errorf(codes.AlreadyExists, "proposed action %q already exists", action.ActionID)
+	}
+	cp := *action
+	m.proposedActions[action.ActionID] = &cp
+	return nil
+}
+
 func (m *mockStore) SetProposedAction(ctx context.Context, action *contracts.ProposedAction) error {
 	if m.failAll {
 		return errors.New("mock upstream error")
 	}
 	cp := *action
 	m.proposedActions[action.ActionID] = &cp
+	return nil
+}
+
+func (m *mockStore) ClaimProposedActionForExecution(ctx context.Context, actionID, userID string, updated *contracts.ProposedAction) error {
+	if m.failAll {
+		return errors.New("mock upstream error")
+	}
+	existing, ok := m.proposedActions[actionID]
+	if !ok {
+		return errMockNotFound
+	}
+	if existing.UserID == "" || existing.UserID != userID {
+		return status.Errorf(codes.PermissionDenied, "proposed action %q does not belong to caller", actionID)
+	}
+	if existing.Status != contracts.ActionStatusPendingApproval {
+		return status.Errorf(codes.FailedPrecondition, "proposed action %q is in status %q and cannot be modified", actionID, existing.Status)
+	}
+	cp := *updated
+	cp.ActionID = actionID
+	cp.UserID = userID
+	cp.Status = contracts.ActionStatusApproved
+	m.proposedActions[actionID] = &cp
 	return nil
 }
 
