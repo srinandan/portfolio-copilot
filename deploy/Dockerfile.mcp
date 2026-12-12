@@ -1,5 +1,5 @@
 # Stage 1: Build static Go binary for the read-only Portfolio Copilot MCP server
-FROM golang:1.27.4 AS builder
+FROM golang:1.27.5 AS builder
 WORKDIR /src
 
 COPY go.mod go.sum ./
