@@ -112,10 +112,9 @@ steps:
         DEPLOY_ARGS+=(--set-env-vars="$${ENV_VARS}")
 
         SECRETS=""
-        if gcloud secrets describe ALPACA_API_KEY_ID --project="${PROJECT_ID}" >/dev/null 2>&1 && \
-           gcloud secrets describe ALPACA_API_SECRET --project="${PROJECT_ID}" >/dev/null 2>&1; then
-          echo "Mounting Alpaca paper trading secrets from Secret Manager"
-          SECRETS="ALPACA_API_KEY_ID=ALPACA_API_KEY_ID:latest,ALPACA_API_SECRET=ALPACA_API_SECRET:latest"
+        if gcloud secrets describe USER_CREDENTIALS_ENCRYPTION_KEY --project="${PROJECT_ID}" >/dev/null 2>&1; then
+          echo "Mounting USER_CREDENTIALS_ENCRYPTION_KEY from Secret Manager for per-user BYO Alpaca paper credentials"
+          SECRETS="USER_CREDENTIALS_ENCRYPTION_KEY=USER_CREDENTIALS_ENCRYPTION_KEY:latest"
         fi
         if gcloud secrets describe REVIEWER_SCOPE_HMAC_KEY --project="${PROJECT_ID}" >/dev/null 2>&1; then
           echo "Mounting REVIEWER_SCOPE_HMAC_KEY from Secret Manager for scoped headless Reviewer calls"

@@ -215,6 +215,30 @@
       </div>
     </template>
 
+    <!-- Optional Brokerage Guidance (when user has not connected their own Alpaca paper key) -->
+    <div
+      v-if="isPending && brokerConnected === false"
+      class="rounded-lg border border-secondary-fixed-dim bg-secondary-fixed/50 px-md py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+      data-testid="broker-not-connected-banner"
+    >
+      <div class="flex items-start gap-2.5">
+        <span class="material-symbols-outlined text-on-secondary-fixed text-[18px] shrink-0 mt-0.5" aria-hidden="true">
+          account_balance
+        </span>
+        <p class="font-sans text-meta text-on-secondary-fixed">
+          Connect your Alpaca paper API key to execute trades — analysis and IPS review work without it.
+        </p>
+      </div>
+      <a
+        href="/profile?tab=brokerage"
+        class="inline-flex items-center gap-1 font-sans text-meta font-semibold text-primary hover:text-primary-fixed underline underline-offset-2 shrink-0"
+        data-testid="link-connect-broker"
+      >
+        <span>Connect in Profile</span>
+        <span class="material-symbols-outlined text-[15px]" aria-hidden="true">arrow_forward</span>
+      </a>
+    </div>
+
     <!-- Footer Actions (Pending State) -->
     <div
       v-if="isPending"
@@ -223,9 +247,11 @@
     >
       <span class="font-sans text-meta text-on-surface-variant">
         {{
-          canApprove
-            ? 'Human confirmation is required before paper order execution.'
-            : 'Approval is blocked until IPS compliance checks pass — edit or reject this trade.'
+          !canApprove
+            ? 'Approval is blocked until IPS compliance checks pass — edit or reject this trade.'
+            : brokerConnected === false
+              ? 'Connect your Alpaca paper key in Profile to enable execution, or reject this trade.'
+              : 'Human confirmation is required before paper order execution.'
         }}
       </span>
       <div class="flex flex-wrap items-center justify-end gap-2">
@@ -238,7 +264,7 @@
         <Button
           variant="approval"
           icon="check"
-          :disabled="!canApprove"
+          :disabled="!canApprove || brokerConnected === false"
           data-testid="btn-approve"
           @click="onApprove"
         >
@@ -272,10 +298,16 @@ import type { ProposedAction, ReviewerVerdict } from '../../types';
 import StatusPill from '../common/StatusPill.vue';
 import Button from '../common/Button.vue';
 
-const props = defineProps<{
-  action: ProposedAction;
-  verdict?: ReviewerVerdict;
-}>();
+const props = withDefaults(
+  defineProps<{
+    action: ProposedAction;
+    verdict?: ReviewerVerdict;
+    brokerConnected?: boolean | null;
+  }>(),
+  {
+    brokerConnected: null
+  }
+);
 
 const emit = defineEmits<{
   (e: 'approve', action: ProposedAction): void;
@@ -442,7 +474,7 @@ function cancelEdit() {
 }
 
 function onApprove() {
-  if (!canApprove.value) {
+  if (!canApprove.value || props.brokerConnected === false) {
     return;
   }
   emit('approve', { ...props.action, status: 'approved' });

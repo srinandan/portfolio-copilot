@@ -241,4 +241,25 @@ describe('ApprovalCard.vue', () => {
     expect(screen.getByTestId('completed-compact-summary')).toBeDefined();
     expect(screen.queryByTestId('reviewer-verdict-section')).toBeNull();
   });
+
+  it('disables approve and links to Profile brokerage settings when brokerConnected is false', async () => {
+    const { emitted } = render(ApprovalCard, {
+      props: { action: mockAction, verdict: mockVerdict, brokerConnected: false }
+    });
+
+    expect(screen.getByTestId('broker-not-connected-banner')).toBeDefined();
+    const link = screen.getByTestId('link-connect-broker') as HTMLAnchorElement;
+    expect(link.getAttribute('href')).toBe('/profile?tab=brokerage');
+
+    const approveBtn = screen.getByTestId('btn-approve') as HTMLButtonElement;
+    expect(approveBtn.disabled).toBe(true);
+    await fireEvent.click(approveBtn);
+    expect(emitted().approve).toBeUndefined();
+
+    // Reject and Edit remain enabled so users can still decline without connecting Alpaca.
+    const rejectBtn = screen.getByTestId('btn-reject') as HTMLButtonElement;
+    expect(rejectBtn.disabled).toBe(false);
+    await fireEvent.click(rejectBtn);
+    expect(emitted().reject).toHaveLength(1);
+  });
 });

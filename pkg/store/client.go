@@ -57,6 +57,9 @@ type Store interface {
 	GetProposedAction(ctx context.Context, actionID string) (*contracts.ProposedAction, error)
 	UpdateProposedActionStatus(ctx context.Context, actionID string, newStatus contracts.ActionStatus) error
 	ClaimProposedActionForExecution(ctx context.Context, actionID, userID string, updated *contracts.ProposedAction) error
+	SetBrokerCredentials(ctx context.Context, userID string, rec *contracts.BrokerCredentialRecord) error
+	GetBrokerCredentials(ctx context.Context, userID string) (*contracts.BrokerCredentialRecord, error)
+	DeleteBrokerCredentials(ctx context.Context, userID string) error
 }
 
 // Client wraps a real Firestore client.

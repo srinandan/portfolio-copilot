@@ -116,3 +116,117 @@ func TestPaperExecutor_SubmitOrder(t *testing.T) {
 		}
 	})
 }
+
+func TestPaperExecutor_SubmitOrderWithCredentials(t *testing.T) {
+	t.Run("uses explicit per-user credentials and ignores env vars", func(t *testing.T) {
+		t.Setenv("ALPACA_API_KEY_ID", "env-key")
+		t.Setenv("ALPACA_API_SECRET", "env-secret")
+
+		var gotKey, gotSecret string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotKey = r.Header.Get("APCA-API-KEY-ID")
+			gotSecret = r.Header.Get("APCA-API-SECRET-KEY")
+			_, _ = w.Write([]byte(`{"id":"ord-byo-1","status":"accepted","client_order_id":"act-123"}`))
+		}))
+		defer srv.Close()
+
+		exec, _ := NewPaperExecutor(Config{BaseURL: srv.URL, HTTPClient: srv.Client()})
+		res, err := exec.SubmitOrderWithCredentials(context.Background(), sampleOrderAction(contracts.OrderTypeMarket, nil), Credentials{
+			APIKeyID:  "user-key",
+			APISecret: "user-secret",
+		})
+		if err != nil {
+			t.Fatalf("SubmitOrderWithCredentials failed: %v", err)
+		}
+		if gotKey != "user-key" || gotSecret != "user-secret" {
+			t.Fatalf("expected user headers, got key=%q secret=%q", gotKey, gotSecret)
+		}
+		if res.BrokerOrderID != "ord-byo-1" {
+			t.Fatalf("expected ord-byo-1, got %+v", res)
+		}
+	})
+
+	t.Run("fails closed when explicit credentials are empty even if env vars are set", func(t *testing.T) {
+		t.Setenv("ALPACA_API_KEY_ID", "env-key")
+		t.Setenv("ALPACA_API_SECRET", "env-secret")
+
+		exec, _ := NewPaperExecutor(Config{APIKeyID: "cfg-key", APISecret: "cfg-secret", BaseURL: "http://127.0.0.1"})
+		if _, err := exec.SubmitOrderWithCredentials(context.Background(), sampleOrderAction(contracts.OrderTypeMarket, nil), Credentials{}); err == nil {
+			t.Fatal("expected error when explicit credentials are empty")
+		}
+	})
+}
+
+func TestPaperExecutor_VerifyCredentials(t *testing.T) {
+	t.Run("valid paper account returns AccountInfo", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet || r.URL.Path != "/v2/account" {
+				t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			}
+			if r.Header.Get("APCA-API-KEY-ID") != "PK1234567890" || r.Header.Get("APCA-API-SECRET-KEY") != "sec" {
+				t.Errorf("unexpected auth headers")
+			}
+			_, _ = w.Write([]byte(`{"id":"acc-1","account_number":"PA3X9999","status":"ACTIVE","currency":"USD"}`))
+		}))
+		defer srv.Close()
+
+		exec, _ := NewPaperExecutor(Config{BaseURL: srv.URL, HTTPClient: srv.Client()})
+		acct, err := exec.VerifyCredentials(context.Background(), Credentials{APIKeyID: "PK1234567890", APISecret: "sec"})
+		if err != nil {
+			t.Fatalf("VerifyCredentials failed: %v", err)
+		}
+		if acct.AccountNumber != "PA3X9999" || acct.Status != "ACTIVE" {
+			t.Fatalf("unexpected account: %+v", acct)
+		}
+	})
+
+	t.Run("401/403 returns clear paper-key guidance", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"message":"forbidden"}`))
+		}))
+		defer srv.Close()
+
+		exec, _ := NewPaperExecutor(Config{BaseURL: srv.URL, HTTPClient: srv.Client()})
+		_, err := exec.VerifyCredentials(context.Background(), Credentials{APIKeyID: "AKLIVE1234", APISecret: "sec"})
+		if err == nil || !strings.Contains(err.Error(), "Paper Trading key") {
+			t.Fatalf("expected paper key guidance error, got %v", err)
+		}
+	})
+
+	t.Run("closed account rejected", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"id":"acc-2","account_number":"PA3X0000","status":"ACCOUNT_CLOSED"}`))
+		}))
+		defer srv.Close()
+
+		exec, _ := NewPaperExecutor(Config{BaseURL: srv.URL, HTTPClient: srv.Client()})
+		if _, err := exec.VerifyCredentials(context.Background(), Credentials{APIKeyID: "PK123", APISecret: "sec"}); err == nil {
+			t.Fatal("expected closed account to be rejected")
+		}
+	})
+
+	t.Run("empty credentials rejected", func(t *testing.T) {
+		exec, _ := NewPaperExecutor(Config{BaseURL: "http://127.0.0.1"})
+		if _, err := exec.VerifyCredentials(context.Background(), Credentials{APIKeyID: "PK123"}); err == nil {
+			t.Fatal("expected missing secret error")
+		}
+	})
+}
+
+func TestMaskAPIKeyID(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"PK1234567890ABCD", "PK••••ABCD"},
+		{"  PKABCDEF  ", "PK••••CDEF"},
+		{"short", "••••"},
+		{"", "••••"},
+	}
+	for _, tc := range cases {
+		if got := MaskAPIKeyID(tc.in); got != tc.want {
+			t.Errorf("MaskAPIKeyID(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

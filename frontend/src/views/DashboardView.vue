@@ -166,6 +166,7 @@
             v-if="msg.action"
             :action="msg.action"
             :verdict="msg.verdict"
+            :broker-connected="brokerConnected"
             @approve="onApproveAction(msg)"
             @reject="onRejectAction(msg)"
             @update="onUpdateAction(msg, $event)"
@@ -242,6 +243,7 @@ import { GITHUB_TESTDATA_DIR_URL } from '../services/sampleData';
 
 const githubTestdataDirUrl = GITHUB_TESTDATA_DIR_URL;
 const holdingsLoaded = ref(false);
+const brokerConnected = ref<boolean | null>(null);
 const holdings = ref<HoldingsSnapshot>({
   total_value_usd: 0,
   cash_usd: 0,
@@ -343,6 +345,14 @@ function consumePendingAuthResume(): PendingAuthResume | null {
 
 onMounted(async () => {
   void loadUserIdentity();
+  void apiService
+    .getAlpacaBrokerStatus()
+    .then((st) => {
+      brokerConnected.value = Boolean(st?.connected);
+    })
+    .catch(() => {
+      // Leave null if unavailable (e.g. offline tests); backend still enforces fail-closed.
+    });
   try {
     const data = await apiService.getHoldings();
     holdings.value = data;
@@ -594,9 +604,11 @@ async function triggerPlan(promptText?: string, initialStatusText?: string) {
 }
 
 async function onApproveAction(msg: ChatMessage) {
+  const prevStatus = msg.action?.status;
   if (msg.action) {
     msg.action.status = 'APPROVED';
   }
+  let hadError = false;
   isStreaming.value = true;
   try {
     await runWithSpan(
@@ -613,12 +625,21 @@ async function onApproveAction(msg: ChatMessage) {
               user_id: currentUserId.value
             }
           },
-          (event) => handleStreamEvent(event, msg),
+          (event) => {
+            if (event.error || event.error_message) {
+              hadError = true;
+            }
+            handleStreamEvent(event, msg);
+          },
           (err) => {
+            hadError = true;
             msg.text += `\n[Resume Error]: ${err.message || err}`;
           }
         )
     );
+    if (hadError && msg.action && prevStatus) {
+      msg.action.status = prevStatus;
+    }
   } catch {
     msg.text += `\n[Approval Recorded]`;
   } finally {

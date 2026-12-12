@@ -197,6 +197,14 @@ func (s *Server) HandlePlanResumeA2A(ctx *gin.Context, req PlanRequest) {
 		return
 	}
 
+	// Resolve per-user BYO Alpaca paper credentials before claiming the action so an
+	// unconnected user keeps the drafted trade in pending_approval and can connect in Profile.
+	userCreds, err := s.resolveUserAlpacaCredentials(reqCtx, validUID)
+	if err != nil {
+		logAndWriteSSEError(ctx, err.Error(), "action_id", action.ActionID, "user_id", validUID, "error", err)
+		return
+	}
+
 	if err := s.Store.ClaimProposedActionForExecution(reqCtx, action.ActionID, validUID, action); err != nil {
 		logAndWriteSSEError(ctx, fmt.Sprintf("proposed action %q could not be claimed for execution: %v", action.ActionID, err),
 			"action_id", action.ActionID, "user_id", validUID, "error", err)
@@ -210,7 +218,7 @@ func (s *Server) HandlePlanResumeA2A(ctx *gin.Context, req PlanRequest) {
 		return
 	}
 
-	execRes, err := s.Alpaca.SubmitOrder(reqCtx, action)
+	execRes, err := s.Alpaca.SubmitOrderWithCredentials(reqCtx, action, userCreds)
 	if err != nil {
 		action.Status = contracts.ActionStatusFailed
 		_ = s.Store.SetProposedAction(reqCtx, action)

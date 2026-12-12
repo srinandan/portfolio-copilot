@@ -8,7 +8,8 @@ import type {
   UserProfile,
   OnboardingProfile,
   W2Document,
-  EquityAnalysisResult
+  EquityAnalysisResult,
+  BrokerConnectionStatus
 } from '../types';
 import { traceRequest } from './tracing';
 
@@ -320,6 +321,40 @@ export class ApiService {
     if (!res.ok) {
       const text = await res.text();
       throw new Error(`Apply onboarding failed (${res.status}): ${text}`);
+    }
+    return res.json();
+  }
+
+  async getAlpacaBrokerStatus(): Promise<BrokerConnectionStatus> {
+    const res = await this.tracedFetch('GET /api/broker/alpaca', `${this.baseUrl}/api/broker/alpaca`);
+    if (!res.ok) {
+      throw new Error(`Failed to fetch Alpaca broker status: ${res.status}`);
+    }
+    return res.json();
+  }
+
+  async saveAlpacaBrokerCredentials(apiKeyId: string, apiSecret: string): Promise<BrokerConnectionStatus> {
+    const res = await this.tracedFetch('PUT /api/broker/alpaca', `${this.baseUrl}/api/broker/alpaca`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ api_key_id: apiKeyId, api_secret: apiSecret })
+    });
+    if (!res.ok) {
+      const payload = await res.json().catch(() => null);
+      const message = payload?.error || `Failed to save Alpaca credentials (${res.status})`;
+      throw new Error(message);
+    }
+    return res.json();
+  }
+
+  async deleteAlpacaBrokerCredentials(): Promise<BrokerConnectionStatus> {
+    const res = await this.tracedFetch('DELETE /api/broker/alpaca', `${this.baseUrl}/api/broker/alpaca`, {
+      method: 'DELETE'
+    });
+    if (!res.ok) {
+      const payload = await res.json().catch(() => null);
+      const message = payload?.error || `Failed to disconnect Alpaca credentials (${res.status})`;
+      throw new Error(message);
     }
     return res.json();
   }

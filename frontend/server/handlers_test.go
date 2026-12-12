@@ -39,6 +39,7 @@ type mockStore struct {
 	driftReports    map[string]*contracts.DriftReport
 	w2Docs          map[string]contracts.W2Document
 	proposedActions map[string]*contracts.ProposedAction
+	brokerCreds     map[string]*contracts.BrokerCredentialRecord
 	auditLogs       []*contracts.AuditLogEntry
 	failAll         bool
 }
@@ -54,6 +55,7 @@ func newMockStore() *mockStore {
 		driftReports:    make(map[string]*contracts.DriftReport),
 		w2Docs:          make(map[string]contracts.W2Document),
 		proposedActions: make(map[string]*contracts.ProposedAction),
+		brokerCreds:     make(map[string]*contracts.BrokerCredentialRecord),
 	}
 }
 
@@ -237,6 +239,39 @@ func (m *mockStore) GetProposedAction(ctx context.Context, actionID string) (*co
 	}
 	cp := *a
 	return &cp, nil
+}
+
+func (m *mockStore) SetBrokerCredentials(ctx context.Context, userID string, rec *contracts.BrokerCredentialRecord) error {
+	if m.failAll {
+		return errors.New("mock upstream error")
+	}
+	if m.brokerCreds == nil {
+		m.brokerCreds = make(map[string]*contracts.BrokerCredentialRecord)
+	}
+	cp := *rec
+	cp.UserID = userID
+	m.brokerCreds[userID] = &cp
+	return nil
+}
+
+func (m *mockStore) GetBrokerCredentials(ctx context.Context, userID string) (*contracts.BrokerCredentialRecord, error) {
+	if m.failAll {
+		return nil, errors.New("mock upstream error")
+	}
+	rec, ok := m.brokerCreds[userID]
+	if !ok {
+		return nil, errMockNotFound
+	}
+	cp := *rec
+	return &cp, nil
+}
+
+func (m *mockStore) DeleteBrokerCredentials(ctx context.Context, userID string) error {
+	if m.failAll {
+		return errors.New("mock upstream error")
+	}
+	delete(m.brokerCreds, userID)
+	return nil
 }
 
 func (m *mockStore) UpdateProposedActionStatus(ctx context.Context, actionID string, newStatus contracts.ActionStatus) error {

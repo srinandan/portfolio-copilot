@@ -19,6 +19,7 @@ const (
 	collectionDocuments       = "documents"
 	collectionProposedActions = "proposed_actions"
 	collectionUserProfiles    = "user_profiles"
+	collectionBrokerCreds     = "user_broker_credentials"
 )
 
 // IsNotFound returns true if the error is a Firestore/gRPC NotFound error.
@@ -311,5 +312,29 @@ func (c *Client) GetW2Document(ctx context.Context, userID string, docID string)
 	}
 
 	return &item, nil
+}
+
+// GetBrokerCredentials reads a user's encrypted brokerage credential record from Firestore.
+func (c *Client) GetBrokerCredentials(ctx context.Context, userID string) (*contracts.BrokerCredentialRecord, error) {
+	if err := ValidateUserID(userID); err != nil {
+		return nil, err
+	}
+	ctx, span := tracer.Start(ctx, "store.GetBrokerCredentials", trace.WithAttributes(attribute.String("user_id", userID)))
+	defer span.End()
+
+	docRef := c.fs.Collection(collectionBrokerCreds).Doc(userID)
+	doc, err := docRef.Get(ctx)
+	if err != nil {
+		if !IsNotFound(err) {
+			span.RecordError(err)
+		}
+		return nil, err
+	}
+
+	var rec contracts.BrokerCredentialRecord
+	if err := doc.DataTo(&rec); err != nil {
+		return nil, fmt.Errorf("failed to parse broker credentials: %w", err)
+	}
+	return &rec, nil
 }
 
