@@ -159,8 +159,8 @@ describe('Frontend Views', () => {
     render(DashboardView);
     expect(screen.getByTestId('btn-trigger-plan')).toBeDefined();
     expect(screen.getByTestId('portfolio-summary-bar')).toBeDefined();
-    expect(screen.getByText('Total Net Worth')).toBeDefined();
-    expect(screen.getByText('Asset Allocation')).toBeDefined();
+    expect(screen.getByText('Total net worth')).toBeDefined();
+    expect(screen.getByText('Asset allocation')).toBeDefined();
 
     // Before any turn runs, the dashboard shows a personalized empty state — no fake
     // demo message. The approval card only appears when a real HITL event arrives.

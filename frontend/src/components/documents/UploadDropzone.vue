@@ -9,7 +9,7 @@
     </div>
 
     <div class="p-lg flex flex-col gap-md">
-      <div class="flex flex-col gap-1.5 max-w-md">
+      <div class="flex flex-col gap-1.5 max-w-[28rem]">
         <label for="document-type-select" class="font-sans text-meta font-medium text-on-surface-variant">
           Document type
         </label>
