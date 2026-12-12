@@ -69,7 +69,7 @@ echo "==> Granting roles/aiplatform.agentContextEditor on passive GEAP Reasoning
 TOKEN="$(gcloud auth application-default print-access-token 2>/dev/null || gcloud auth print-access-token)"
 AIPLATFORM_BASE="https://${REGION}-aiplatform.googleapis.com/v1beta1/projects/${PROJECT_ID}/locations/${REGION}"
 GEAP_AGENT_ENGINE_ID="${GEAP_AGENT_ENGINE_ID:-}"
-GEAP_ENGINE_DISPLAY_NAME="${GEAP_ENGINE_DISPLAY_NAME:-portfolio-copilot-agent}"
+GEAP_ENGINE_DISPLAY_NAME="${GEAP_ENGINE_DISPLAY_NAME:-portfolio-copilot-state}"
 if [[ -z "${GEAP_AGENT_ENGINE_ID}" ]]; then
   GEAP_AGENT_ENGINE_ID="$(curl -fsS -H "Authorization: Bearer ${TOKEN}" -H "x-goog-user-project: ${PROJECT_ID}" \
     "${AIPLATFORM_BASE}/reasoningEngines" \

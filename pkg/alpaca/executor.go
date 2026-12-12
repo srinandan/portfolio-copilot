@@ -27,9 +27,34 @@ type ExecutionResult struct {
 	RawStatus     string    `json:"raw_status"`
 }
 
-// Executor submits approved trades to a paper brokerage.
+// Credentials carries per-user Alpaca paper API credentials for a single call.
+type Credentials struct {
+	APIKeyID  string `json:"api_key_id"`
+	APISecret string `json:"api_secret"`
+}
+
+// AccountInfo summarizes the verified Alpaca paper account returned by GET /v2/account.
+type AccountInfo struct {
+	ID            string `json:"id"`
+	AccountNumber string `json:"account_number"`
+	Status        string `json:"status"`
+	Currency      string `json:"currency"`
+}
+
+// MaskAPIKeyID returns a non-sensitive display hint (e.g. "PK••••1234") for an API key ID.
+func MaskAPIKeyID(keyID string) string {
+	trimmed := strings.TrimSpace(keyID)
+	if len(trimmed) <= 6 {
+		return "••••"
+	}
+	return trimmed[:2] + "••••" + trimmed[len(trimmed)-4:]
+}
+
+// Executor submits approved trades to a paper brokerage and verifies user credentials.
 type Executor interface {
 	SubmitOrder(ctx context.Context, action *contracts.ProposedAction) (*ExecutionResult, error)
+	SubmitOrderWithCredentials(ctx context.Context, action *contracts.ProposedAction, creds Credentials) (*ExecutionResult, error)
+	VerifyCredentials(ctx context.Context, creds Credentials) (*AccountInfo, error)
 }
 
 // Config configures a PaperExecutor.
@@ -129,11 +154,22 @@ func buildOrderPayload(action *contracts.ProposedAction) (*orderRequestPayload, 
 }
 
 // SubmitOrder submits an approved ProposedAction to Alpaca's paper-trading endpoint using
-// client_order_id = action.ActionID for idempotency.
+// configured credentials (or env vars in standalone tests) and client_order_id = action.ActionID.
 func (e *PaperExecutor) SubmitOrder(ctx context.Context, action *contracts.ProposedAction) (*ExecutionResult, error) {
 	key, secret, err := e.credentials()
 	if err != nil {
 		return nil, err
+	}
+	return e.SubmitOrderWithCredentials(ctx, action, Credentials{APIKeyID: key, APISecret: secret})
+}
+
+// SubmitOrderWithCredentials submits an approved ProposedAction using explicit per-user
+// paper credentials. It never falls back to process environment variables.
+func (e *PaperExecutor) SubmitOrderWithCredentials(ctx context.Context, action *contracts.ProposedAction, creds Credentials) (*ExecutionResult, error) {
+	key := strings.TrimSpace(creds.APIKeyID)
+	secret := strings.TrimSpace(creds.APISecret)
+	if key == "" || secret == "" {
+		return nil, fmt.Errorf("Alpaca paper credentials are required")
 	}
 	payload, err := buildOrderPayload(action)
 	if err != nil {
@@ -193,4 +229,52 @@ func (e *PaperExecutor) SubmitOrder(ctx context.Context, action *contracts.Propo
 		ClientOrderID: action.ActionID,
 		RawStatus:     rawStatus,
 	}, nil
+}
+
+// VerifyCredentials validates user-supplied credentials against Alpaca's paper-trading
+// GET /v2/account endpoint. Live-trading keys are rejected by the paper endpoint.
+func (e *PaperExecutor) VerifyCredentials(ctx context.Context, creds Credentials) (*AccountInfo, error) {
+	key := strings.TrimSpace(creds.APIKeyID)
+	secret := strings.TrimSpace(creds.APISecret)
+	if key == "" || secret == "" {
+		return nil, fmt.Errorf("API key ID and API secret are required")
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, e.baseURL+"/v2/account", nil)
+	if err != nil {
+		return nil, fmt.Errorf("build Alpaca account verification request: %w", err)
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("APCA-API-KEY-ID", key)
+	req.Header.Set("APCA-API-SECRET-KEY", secret)
+
+	resp, err := e.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("verify Alpaca paper account: %w", err)
+	}
+	defer resp.Body.Close()
+
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if err != nil {
+		return nil, fmt.Errorf("read Alpaca account response: %w", err)
+	}
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return nil, fmt.Errorf("Alpaca paper API rejected these credentials (status %d) — make sure you are using a Paper Trading key, not a Live key", resp.StatusCode)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("Alpaca account check failed (status %d): %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+	}
+
+	var acct AccountInfo
+	if err := json.Unmarshal(respBody, &acct); err != nil {
+		return nil, fmt.Errorf("decode Alpaca account response: %w", err)
+	}
+	if strings.TrimSpace(acct.Status) == "" {
+		return nil, fmt.Errorf("Alpaca account response missing status")
+	}
+	upperStatus := strings.ToUpper(strings.TrimSpace(acct.Status))
+	if upperStatus == "REJECTED" || upperStatus == "ACCOUNT_CLOSED" || upperStatus == "DISABLED" {
+		return nil, fmt.Errorf("Alpaca paper account is not active (status: %s)", acct.Status)
+	}
+	return &acct, nil
 }

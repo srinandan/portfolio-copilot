@@ -14,7 +14,7 @@ This directory contains the Vue 3 TypeScript web application and the Go BFF serv
   - **Portfolio (`/portfolio`):** Holdings ledger, IPS drift bands (`DriftReportCard`), and synchronous single-ticker equity analysis (`POST /api/analysis/equity`).
   - **Spending (`/spending`):** 30-day income, outflow, savings rate, reserve months, category breakdown, and anomaly alerts.
   - **Documents (`/documents`):** Upload dropzone and ingestion log for bank transaction CSVs and JSON financial snapshots.
-  - **Profile and Policy Hub (`/profile`):** 6-tab settings hub updating user demographics, versioned IPS and liabilities records, and Document AI parsed Form W-2 records with 1-click income sync.
+  - **Profile and Policy Hub (`/profile`):** 7-tab settings hub updating user demographics, versioned IPS and liabilities records, Document AI parsed Form W-2 records with 1-click income sync, and optional per-user Alpaca Paper Trading API keys (Cloud KMS-encrypted in Firestore per [ADR-0040](../docs/adr/0040-byo-alpaca-paper-keys-and-optional-execution.md)).
   - **Onboarding (`/onboarding`):** Guided wizard prefilled from the active IPS.
 
 ## Project Structure
@@ -29,6 +29,8 @@ frontend/
 │   ├── analysis.go         # Synchronous /api/analysis/equity (pkg/finance + pkg/market)
 │   ├── auth.go             # Cloud Run IAP identity extraction, JWT verification, and tenant isolation
 │   ├── auth_callback.go    # CSRF-protected /auth/callback proxy to /v1/auth/finalize
+│   ├── broker.go           # Optional per-user BYO Alpaca paper key endpoints (/api/broker/alpaca)
+│   ├── broker_crypto.go    # Cloud KMS symmetric encrypt/decrypt client (user_id AAD)
 │   ├── handlers.go         # Data endpoints (holdings, spending, drift, documents, W-2)
 │   ├── hitl.go             # Trusted Go HITL approve/edit/reject gate and Alpaca executor
 │   ├── main.go             # Entrypoint and router

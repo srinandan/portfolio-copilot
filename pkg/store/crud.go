@@ -327,3 +327,33 @@ func (c *Client) ClaimProposedActionForExecution(ctx context.Context, actionID, 
 		return tx.Set(docRef, &toWrite)
 	})
 }
+
+// SetBrokerCredentials persists a user's encrypted brokerage credentials in a dedicated
+// Firestore collection isolated from user profiles.
+func (c *Client) SetBrokerCredentials(ctx context.Context, userID string, rec *contracts.BrokerCredentialRecord) error {
+	if err := ValidateUserID(userID); err != nil {
+		return err
+	}
+	if rec == nil || rec.EncryptedPayload == "" {
+		return fmt.Errorf("broker credential record and encrypted payload are required")
+	}
+	toWrite := *rec
+	toWrite.UserID = userID
+	_, err := c.fs.Collection(collectionBrokerCreds).Doc(userID).Set(ctx, &toWrite)
+	if err != nil {
+		return fmt.Errorf("failed to set broker credentials in firestore: %w", err)
+	}
+	return nil
+}
+
+// DeleteBrokerCredentials removes a user's stored brokerage credentials from Firestore.
+func (c *Client) DeleteBrokerCredentials(ctx context.Context, userID string) error {
+	if err := ValidateUserID(userID); err != nil {
+		return err
+	}
+	_, err := c.fs.Collection(collectionBrokerCreds).Doc(userID).Delete(ctx)
+	if err != nil && !IsNotFound(err) {
+		return fmt.Errorf("failed to delete broker credentials from firestore: %w", err)
+	}
+	return nil
+}

@@ -10,7 +10,7 @@ _COMMIT_SHA ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo local)
 
 export GOOGLE_CLOUD_PROJECT GOOGLE_CLOUD_LOCATION AGENT_REGISTRY_LOCATION DOCUMENT_AI_LOCATION DOCUMENT_AI_PROCESSOR_ID _COMMIT_SHA
 
-.PHONY: help install deploy deploy-frontend deploy-mcp deploy-copilot-agent bind-copilot-agent deploy-reviewer-agent bind-reviewer-agent register-skills register-mcp setup-mcp-sa setup-documentai setup-model-armor setup-all load-testdata local-frontend local-server local-ui local-mcp test test-go test-frontend lint check
+.PHONY: help install deploy deploy-frontend deploy-mcp deploy-copilot-agent bind-copilot-agent deploy-reviewer-agent bind-reviewer-agent register-skills register-mcp setup-mcp-sa setup-kms setup-documentai setup-model-armor setup-all load-testdata local-frontend local-server local-ui local-mcp test test-go test-frontend lint check
 
 help:
 	@echo "Portfolio Copilot Makefile"
@@ -39,6 +39,7 @@ help:
 	@echo "  make setup-mcp-sa             - Create dedicated read-only service account for MCP server"
 	@echo ""
 	@echo "Infra Provisioning & Test Data:"
+	@echo "  make setup-kms                - Provision Cloud KMS key for optional per-user Alpaca credentials"
 	@echo "  make setup-documentai         - Provision Document AI W-2 parser processor"
 	@echo "  make setup-model-armor        - Configure Google Cloud Model Armor floor settings & templates"
 	@echo "  make setup-all                - End-to-end infra & services setup (setup_all.sh)"
@@ -86,6 +87,9 @@ deploy: deploy-mcp deploy-copilot-agent deploy-reviewer-agent deploy-frontend
 
 register-skills:
 	./scripts/register_all_skills.sh "$(GOOGLE_CLOUD_PROJECT)" "$(AGENT_REGISTRY_LOCATION)"
+
+setup-kms:
+	./scripts/setup_kms.sh "$(GOOGLE_CLOUD_PROJECT)" "$(GOOGLE_CLOUD_LOCATION)"
 
 setup-documentai:
 	./scripts/setup_documentai.sh "$(GOOGLE_CLOUD_PROJECT)" "$(DOCUMENT_AI_LOCATION)"

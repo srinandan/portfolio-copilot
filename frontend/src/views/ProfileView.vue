@@ -1132,8 +1132,16 @@
         </section>
       </div>
 
+      <!-- TAB 7: Brokerage (Optional Paper Execution) -->
+      <div v-if="activeTab === 'brokerage'" class="flex flex-col gap-lg" data-testid="section-brokerage">
+        <BrokerageConnectionSection />
+      </div>
+
       <!-- Action Footer -->
-      <div class="flex items-center justify-between pt-md border-t border-outline-variant gap-md">
+      <div
+        v-if="activeTab !== 'brokerage'"
+        class="flex items-center justify-between pt-md border-t border-outline-variant gap-md"
+      >
         <button
           type="button"
           class="px-4 py-2 font-sans text-body font-medium text-on-surface-variant hover:text-on-surface hover:bg-surface-container-low rounded-md transition-colors duration-150 ease-desk"
@@ -1164,7 +1172,8 @@
 
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted } from 'vue';
-import { useRouter } from 'vue-router';
+import { useRouter, useRoute } from 'vue-router';
+import BrokerageConnectionSection from '../components/profile/BrokerageConnectionSection.vue';
 import type {
   UserProfile,
   FamilyMember,
@@ -1181,6 +1190,7 @@ import { deriveRiskTolerance, getDefaultAllocationBands } from '../services/onbo
 import { loadUserIdentity } from '../services/userIdentity';
 
 const router = useRouter();
+const route = useRoute();
 
 interface ReactionOption {
   id: DrawdownReaction;
@@ -1188,7 +1198,7 @@ interface ReactionOption {
   description: string;
 }
 
-type TabId = 'personal' | 'goals' | 'risk' | 'liabilities' | 'policy' | 'income';
+type TabId = 'personal' | 'goals' | 'risk' | 'liabilities' | 'policy' | 'income' | 'brokerage';
 
 const activeTab = ref<TabId>('personal');
 const isSaving = ref(false);
@@ -1204,7 +1214,8 @@ const tabs: { id: TabId; label: string; icon: string }[] = [
   { id: 'risk', label: 'Risk & Allocation', icon: 'pie_chart' },
   { id: 'liabilities', label: 'Liabilities & Debt', icon: 'credit_card' },
   { id: 'policy', label: 'Policy Guardrails', icon: 'gavel' },
-  { id: 'income', label: 'Income & Tax', icon: 'receipt_long' }
+  { id: 'income', label: 'Income & Tax', icon: 'receipt_long' },
+  { id: 'brokerage', label: 'Brokerage', icon: 'account_balance' }
 ];
 
 const userProfile = reactive<UserProfile>({
@@ -1696,6 +1707,10 @@ async function handleSave() {
 }
 
 onMounted(() => {
+  const queryTab = typeof route?.query?.tab === 'string' ? route.query.tab : '';
+  if (tabs.some((t) => t.id === queryTab)) {
+    activeTab.value = queryTab as TabId;
+  }
   loadData();
 });
 </script>

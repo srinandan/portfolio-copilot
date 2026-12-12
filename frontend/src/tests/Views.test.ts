@@ -43,6 +43,12 @@ describe('Frontend Views', () => {
       ]
     });
     vi.spyOn(apiService, 'consumeAuthResume').mockResolvedValue(null);
+    vi.spyOn(apiService, 'getAlpacaBrokerStatus').mockResolvedValue({
+      connected: true,
+      provider: 'alpaca_paper',
+      key_hint: 'PK••••1234',
+      encryption_configured: true
+    });
     vi.spyOn(apiService, 'getDriftReport').mockResolvedValue({
       as_of: '2023-10-24',
       has_active_ips: true,

@@ -46,14 +46,23 @@ func defaultTestQuotes() market.QuoteProvider {
 }
 
 type fakeAlpacaExecutor struct {
-	calls []*contracts.ProposedAction
-	res   *alpaca.ExecutionResult
-	err   error
+	calls       []*contracts.ProposedAction
+	creds       []alpaca.Credentials
+	res         *alpaca.ExecutionResult
+	err         error
+	verifyAcct  *alpaca.AccountInfo
+	verifyErr   error
+	verifyCalls []alpaca.Credentials
 }
 
 func (f *fakeAlpacaExecutor) SubmitOrder(ctx context.Context, action *contracts.ProposedAction) (*alpaca.ExecutionResult, error) {
+	return f.SubmitOrderWithCredentials(ctx, action, alpaca.Credentials{})
+}
+
+func (f *fakeAlpacaExecutor) SubmitOrderWithCredentials(ctx context.Context, action *contracts.ProposedAction, creds alpaca.Credentials) (*alpaca.ExecutionResult, error) {
 	cp := *action
 	f.calls = append(f.calls, &cp)
+	f.creds = append(f.creds, creds)
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -66,6 +75,41 @@ func (f *fakeAlpacaExecutor) SubmitOrder(ctx context.Context, action *contracts.
 		ClientOrderID: action.ActionID,
 		RawStatus:     "accepted",
 	}, nil
+}
+
+func (f *fakeAlpacaExecutor) VerifyCredentials(ctx context.Context, creds alpaca.Credentials) (*alpaca.AccountInfo, error) {
+	f.verifyCalls = append(f.verifyCalls, creds)
+	if f.verifyErr != nil {
+		return nil, f.verifyErr
+	}
+	if f.verifyAcct != nil {
+		return f.verifyAcct, nil
+	}
+	return &alpaca.AccountInfo{
+		ID:            "acct-paper-1",
+		AccountNumber: "PA3X9999",
+		Status:        "ACTIVE",
+		Currency:      "USD",
+	}, nil
+}
+
+func seedUserBrokerCreds(ms *mockStore, userID, keyID, secret string) {
+	enc, err := newTestBrokerCipher().Encrypt(context.Background(), userID, alpaca.Credentials{
+		APIKeyID:  keyID,
+		APISecret: secret,
+	})
+	if err != nil {
+		panic(err)
+	}
+	ms.brokerCreds[userID] = &contracts.BrokerCredentialRecord{
+		UserID:           userID,
+		Provider:         contracts.BrokerProviderAlpacaPaper,
+		EncryptedPayload: enc,
+		KeyHint:          alpaca.MaskAPIKeyID(keyID),
+		AccountNumber:    "PA3X9999",
+		AccountStatus:    "ACTIVE",
+		UpdatedAt:        time.Date(2026, 8, 1, 10, 0, 0, 0, time.UTC),
+	}
 }
 
 func seedComplianceStore(ms *mockStore) {
@@ -175,8 +219,9 @@ func TestHandlePlanResumeA2A_Validation(t *testing.T) {
 func TestHandlePlanResumeA2A_ApproveExecutesPaperOrderAndAudits(t *testing.T) {
 	ms := newMockStore()
 	seedComplianceStore(ms)
+	seedUserBrokerCreds(ms, "demo_user", "PKUSER12345678", "user-paper-secret")
 	fakeExec := &fakeAlpacaExecutor{}
-	srv := &Server{Store: ms, Alpaca: fakeExec, Quotes: defaultTestQuotes()}
+	srv := &Server{Store: ms, Alpaca: fakeExec, Quotes: defaultTestQuotes(), BrokerCipher: newTestBrokerCipher()}
 
 	r := newTestResumeRouter(srv)
 	w := httptest.NewRecorder()
@@ -190,6 +235,9 @@ func TestHandlePlanResumeA2A_ApproveExecutesPaperOrderAndAudits(t *testing.T) {
 	}
 	if len(fakeExec.calls) != 1 || fakeExec.calls[0].Ticker != "BND" || fakeExec.calls[0].Quantity != 50 {
 		t.Fatalf("unexpected Alpaca calls: %+v", fakeExec.calls)
+	}
+	if len(fakeExec.creds) != 1 || fakeExec.creds[0].APIKeyID != "PKUSER12345678" || fakeExec.creds[0].APISecret != "user-paper-secret" {
+		t.Fatalf("expected decrypted per-user credentials, got %+v", fakeExec.creds)
 	}
 	got := ms.proposedActions["act_1"]
 	if got.Status != contracts.ActionStatusExecuted {
@@ -240,8 +288,9 @@ func TestHandlePlanResumeA2A_EditRespectsAndEnforcesIPSRules(t *testing.T) {
 	t.Run("valid edit executes updated quantity", func(t *testing.T) {
 		ms := newMockStore()
 		seedComplianceStore(ms)
+		seedUserBrokerCreds(ms, "demo_user", "PKUSER12345678", "user-paper-secret")
 		fakeExec := &fakeAlpacaExecutor{}
-		srv := &Server{Store: ms, Alpaca: fakeExec, Quotes: defaultTestQuotes()}
+		srv := &Server{Store: ms, Alpaca: fakeExec, Quotes: defaultTestQuotes(), BrokerCipher: newTestBrokerCipher()}
 
 		r := newTestResumeRouter(srv)
 		w := httptest.NewRecorder()
@@ -264,8 +313,9 @@ func TestHandlePlanResumeA2A_EditRespectsAndEnforcesIPSRules(t *testing.T) {
 	t.Run("nested Vue UI changes payload executes updated quantity and rationale", func(t *testing.T) {
 		ms := newMockStore()
 		seedComplianceStore(ms)
+		seedUserBrokerCreds(ms, "demo_user", "PKUSER12345678", "user-paper-secret")
 		fakeExec := &fakeAlpacaExecutor{}
-		srv := &Server{Store: ms, Alpaca: fakeExec, Quotes: defaultTestQuotes()}
+		srv := &Server{Store: ms, Alpaca: fakeExec, Quotes: defaultTestQuotes(), BrokerCipher: newTestBrokerCipher()}
 
 		r := newTestResumeRouter(srv)
 		w := httptest.NewRecorder()
@@ -352,8 +402,9 @@ func TestHandlePlanResumeA2A_StateGuardAndBrokerFailure(t *testing.T) {
 	t.Run("Alpaca error marks action failed and writes ACTION_FAILED audit", func(t *testing.T) {
 		ms := newMockStore()
 		seedComplianceStore(ms)
+		seedUserBrokerCreds(ms, "demo_user", "PKUSER12345678", "user-paper-secret")
 		fakeExec := &fakeAlpacaExecutor{err: errors.New("insufficient buying power")}
-		srv := &Server{Store: ms, Alpaca: fakeExec, Quotes: defaultTestQuotes()}
+		srv := &Server{Store: ms, Alpaca: fakeExec, Quotes: defaultTestQuotes(), BrokerCipher: newTestBrokerCipher()}
 
 		r := newTestResumeRouter(srv)
 		w := httptest.NewRecorder()
@@ -519,6 +570,31 @@ func TestHandlePlanResumeA2A_SecurityHardening(t *testing.T) {
 		}
 		if !strings.Contains(w.Body.String(), "Suspicious edit rationale") {
 			t.Errorf("expected reviewer veto detail in SSE body, got %s", w.Body.String())
+		}
+	})
+
+	t.Run("approve fails closed when user has no BYO Alpaca paper key and preserves pending_approval", func(t *testing.T) {
+		ms := newMockStore()
+		seedComplianceStore(ms)
+		// Seed another user's credentials to verify there is zero cross-user fallback.
+		seedUserBrokerCreds(ms, "other_user", "PKOTHER9999999", "other-secret")
+		fakeExec := &fakeAlpacaExecutor{}
+		srv := &Server{Store: ms, Alpaca: fakeExec, Quotes: defaultTestQuotes(), BrokerCipher: newTestBrokerCipher()}
+
+		r := newTestResumeRouter(srv)
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/plan/resume", bytes.NewBufferString(`{"user_id":"demo_user","interrupt_id":"act_1","payload":{"decision":"approve"}}`))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(w, req)
+
+		if len(fakeExec.calls) != 0 {
+			t.Fatalf("expected zero Alpaca calls without user key, got %d", len(fakeExec.calls))
+		}
+		if ms.proposedActions["act_1"].Status != contracts.ActionStatusPendingApproval {
+			t.Errorf("status = %q, want pending_approval preserved so user can connect key and retry", ms.proposedActions["act_1"].Status)
+		}
+		if !strings.Contains(w.Body.String(), "/profile?tab=brokerage") {
+			t.Errorf("expected profile brokerage link in SSE error, got %s", w.Body.String())
 		}
 	})
 }

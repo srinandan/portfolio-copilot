@@ -53,6 +53,7 @@ type Server struct {
 	Agent            *A2AClient
 	Reviewer         *A2AClient
 	ReviewerScopeKey []byte
+	BrokerCipher     BrokerCipher
 	RequireIAP       bool
 	IAPJWTAudience   string
 }
@@ -147,6 +148,16 @@ func NewServer() *Server {
 	if rawKey := strings.TrimSpace(os.Getenv("REVIEWER_SCOPE_HMAC_KEY")); rawKey != "" {
 		reviewerScopeKey = []byte(rawKey)
 	}
+	var brokerCipher BrokerCipher
+	if kmsKeyName := strings.TrimSpace(os.Getenv("BROKER_KMS_KEY_NAME")); kmsKeyName != "" {
+		c, err := NewCloudKMSCipher(ctx, kmsKeyName)
+		if err != nil {
+			slog.Error("Invalid BROKER_KMS_KEY_NAME; per-user brokerage connections disabled", "error", err)
+		} else {
+			brokerCipher = c
+			slog.Info("Configured Cloud KMS cipher for optional per-user Alpaca paper credentials", "kms_key", kmsKeyName)
+		}
+	}
 
 	return &Server{
 		Store:            storeClient,
@@ -158,6 +169,7 @@ func NewServer() *Server {
 		Agent:            agentClient,
 		Reviewer:         reviewerClient,
 		ReviewerScopeKey: reviewerScopeKey,
+		BrokerCipher:     brokerCipher,
 		RequireIAP:       strings.EqualFold(strings.TrimSpace(os.Getenv("REQUIRE_IAP")), "true"),
 		IAPJWTAudience:   strings.TrimSpace(os.Getenv("IAP_JWT_AUDIENCE")),
 	}

@@ -10,6 +10,16 @@ export interface UserIdentity {
   source: 'profile' | 'iap' | 'default' | 'anonymous' | string;
 }
 
+export interface BrokerConnectionStatus {
+  connected: boolean;
+  provider: string;
+  key_hint?: string;
+  account_number?: string;
+  account_status?: string;
+  updated_at?: string;
+  encryption_configured: boolean;
+}
+
 export interface Position {
   ticker: string;
   name?: string;

@@ -6,8 +6,9 @@ Operational scripts for GCP provisioning, Cloud Run deployment, Agent Registry m
 
 | Script | Description | Usage |
 |---|---|---|
-| [`setup_all.sh`](setup_all.sh) | Runs base GCP setup (secrets, BigQuery, Firestore, service accounts, Document AI, Model Armor, and skill registration). | `./scripts/setup_all.sh <PROJECT_ID> <REGION>` |
-| [`setup_secrets.sh`](setup_secrets.sh) | Creates placeholder Secret Manager secrets (`ALPACA_API_KEY_ID`, `ALPACA_API_SECRET`). | `./scripts/setup_secrets.sh <PROJECT_ID>` |
+| [`setup_all.sh`](setup_all.sh) | Runs base GCP setup (secrets, BigQuery, Firestore, service accounts, Cloud KMS key, Document AI, Model Armor, and skill registration). | `./scripts/setup_all.sh <PROJECT_ID> <REGION>` |
+| [`setup_secrets.sh`](setup_secrets.sh) | Creates Secret Manager secrets (including `REVIEWER_SCOPE_HMAC_KEY` for scoped headless Reviewer calls). | `./scripts/setup_secrets.sh <PROJECT_ID>` |
+| [`setup_kms.sh`](setup_kms.sh) | Creates the regional Cloud KMS symmetric key (`portfolio-copilot/user-broker-credentials`) and grants `roles/cloudkms.cryptoKeyEncrypterDecrypter` strictly to `portfolio-copilot-frontend-sa` for optional per-user Alpaca paper keys. | `make setup-kms` |
 | [`setup_bigquery.sh`](setup_bigquery.sh) | Creates BigQuery dataset `portfolio_copilot` and table `checking_transactions`. | `./scripts/setup_bigquery.sh <PROJECT_ID>` |
 | [`setup_firestore.sh`](setup_firestore.sh) | Provisions the default Firestore database in Native mode. | `./scripts/setup_firestore.sh <PROJECT_ID> <REGION>` |
 | [`setup_cloudrun.sh`](setup_cloudrun.sh) | Creates `portfolio-copilot-frontend-sa` and grants its project roles. | `./scripts/setup_cloudrun.sh <PROJECT_ID> <REGION>` |
@@ -24,7 +25,7 @@ Operational scripts for GCP provisioning, Cloud Run deployment, Agent Registry m
 | [`deploy_mcp.sh`](deploy_mcp.sh) | Ensures `portfolio-copilot-mcp-sa` exists and deploys private read-only `portfolio-copilot-mcp`. | `make deploy-mcp` |
 | [`deploy_copilot_agent.sh`](deploy_copilot_agent.sh) | Builds and deploys `portfolio-copilot-agent` on Cloud Run with IAP, GEAP sessions, Model Armor, and pinned source agent URN. | `make deploy-copilot-agent` |
 | [`deploy_reviewer_agent.sh`](deploy_reviewer_agent.sh) | Builds and deploys independent read-only `portfolio-reviewer-agent` on Cloud Run with IAP and direct Cloud Run IAM MCP access. | `make deploy-reviewer-agent` |
-| [`setup_copilot_bindings.sh`](setup_copilot_bindings.sh) | Grants `portfolio-copilot-agent` SPIFFE Agent Identity roles, scoped GEAP editor access, MCP invoker IAM, Native Cloud Run IAP `programmaticClients`, Alpaca secret access on the frontend SA, and Agent Registry MCP bindings. | `MCP_AUTH_PROVIDER=... make bind-copilot-agent` |
+| [`setup_copilot_bindings.sh`](setup_copilot_bindings.sh) | Grants `portfolio-copilot-agent` SPIFFE Agent Identity roles, scoped GEAP editor access, MCP invoker IAM, Native Cloud Run IAP `programmaticClients`, Cloud KMS encrypt/decrypt access on `user-broker-credentials` for the frontend SA, and Agent Registry MCP bindings. | `MCP_AUTH_PROVIDER=... make bind-copilot-agent` |
 | [`setup_reviewer_bindings.sh`](setup_reviewer_bindings.sh) | Grants least-privilege Agent Identity IAM, scoped GEAP editor access, read-only MCP invoker IAM, and Native Cloud Run IAP `programmaticClients` for `portfolio-reviewer-agent`. | `make bind-reviewer-agent` |
 
 ## Agent Registry
