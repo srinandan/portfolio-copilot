@@ -1,52 +1,89 @@
 package main
 
 import (
-	"crypto/aes"
-	"crypto/cipher"
-	"crypto/rand"
+	"bytes"
+	"context"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
+	"regexp"
 	"strings"
+	"time"
 
+	"google.golang.org/api/option"
+	htransport "google.golang.org/api/transport/http"
 	"portfolio-copilot/pkg/alpaca"
 )
 
-const brokerCredKeyVersion = 1
+const (
+	defaultCloudKMSBaseURL = "https://cloudkms.googleapis.com"
+	cloudKMSScope          = "https://www.googleapis.com/auth/cloudkms"
+)
 
-// parseBrokerEncryptionKey decodes USER_CREDENTIALS_ENCRYPTION_KEY into a 32-byte AES-256 key.
-// Accepts 64-character hex (matching setup_secrets.sh) or standard/raw base64 encoding of 32 bytes.
-func parseBrokerEncryptionKey(raw string) ([]byte, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return nil, nil
-	}
-	if len(trimmed) == 64 {
-		if decoded, err := hex.DecodeString(trimmed); err == nil && len(decoded) == 32 {
-			return decoded, nil
-		}
-	}
-	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
-		if decoded, err := enc.DecodeString(trimmed); err == nil && len(decoded) == 32 {
-			return decoded, nil
-		}
-	}
-	return nil, fmt.Errorf("USER_CREDENTIALS_ENCRYPTION_KEY must be a 32-byte key encoded as 64 hex chars or base64")
+var validKMSKeyNameRegex = regexp.MustCompile(`^projects/[a-zA-Z0-9_-]+/locations/[a-zA-Z0-9_-]+/keyRings/[a-zA-Z0-9_-]+/cryptoKeys/[a-zA-Z0-9_-]+$`)
+
+// BrokerCipher encrypts and decrypts per-user Alpaca paper credentials bound to userID.
+type BrokerCipher interface {
+	Encrypt(ctx context.Context, userID string, creds alpaca.Credentials) (string, error)
+	Decrypt(ctx context.Context, userID, ciphertextB64 string) (alpaca.Credentials, error)
 }
 
-func brokerCredAAD(userID string) []byte {
-	return []byte("portfolio-copilot:broker-creds:v1:" + userID)
+// CloudKMSCipher uses Google Cloud KMS symmetric encryption (:encrypt / :decrypt)
+// with userID bound as Additional Authenticated Data (AAD). Key material never leaves KMS.
+type CloudKMSCipher struct {
+	keyName    string
+	baseURL    string
+	httpClient *http.Client
 }
 
-// encryptBrokerCredentials encrypts per-user Alpaca paper credentials with AES-256-GCM
-// using userID as Additional Authenticated Data so ciphertext is bound to a single tenant.
-func encryptBrokerCredentials(key []byte, userID string, creds alpaca.Credentials) (string, error) {
-	if len(key) != 32 {
-		return "", fmt.Errorf("invalid encryption key length: want 32 bytes, got %d", len(key))
+// NewCloudKMSCipher creates a CloudKMSCipher authenticated via Application Default Credentials.
+func NewCloudKMSCipher(ctx context.Context, keyName string) (*CloudKMSCipher, error) {
+	trimmed := strings.TrimSpace(keyName)
+	if !validKMSKeyNameRegex.MatchString(trimmed) {
+		return nil, fmt.Errorf("invalid BROKER_KMS_KEY_NAME %q: expected projects/<project>/locations/<region>/keyRings/<ring>/cryptoKeys/<key>", keyName)
 	}
-	if strings.TrimSpace(userID) == "" {
+	client, _, err := htransport.NewClient(ctx, option.WithScopes(cloudKMSScope))
+	if err != nil {
+		return nil, fmt.Errorf("create Cloud KMS HTTP client: %w", err)
+	}
+	client.Timeout = 15 * time.Second
+	return &CloudKMSCipher{
+		keyName:    trimmed,
+		baseURL:    defaultCloudKMSBaseURL,
+		httpClient: client,
+	}, nil
+}
+
+func newCloudKMSCipherWithClient(keyName, baseURL string, client *http.Client) (*CloudKMSCipher, error) {
+	trimmed := strings.TrimSpace(keyName)
+	if !validKMSKeyNameRegex.MatchString(trimmed) {
+		return nil, fmt.Errorf("invalid BROKER_KMS_KEY_NAME %q", keyName)
+	}
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if base == "" {
+		base = defaultCloudKMSBaseURL
+	}
+	if client == nil {
+		client = &http.Client{Timeout: 15 * time.Second}
+	}
+	return &CloudKMSCipher{
+		keyName:    trimmed,
+		baseURL:    base,
+		httpClient: client,
+	}, nil
+}
+
+func brokerCredAAD(userID string) string {
+	return base64.StdEncoding.EncodeToString([]byte("portfolio-copilot:broker-creds:v1:" + userID))
+}
+
+// Encrypt marshals per-user Alpaca paper credentials, encrypts them with Cloud KMS using
+// userID as AAD, and returns the base64-encoded ciphertext ready for Firestore storage.
+func (c *CloudKMSCipher) Encrypt(ctx context.Context, userID string, creds alpaca.Credentials) (string, error) {
+	uid := strings.TrimSpace(userID)
+	if uid == "" {
 		return "", fmt.Errorf("user_id is required to bind encrypted credentials")
 	}
 	clean := alpaca.Credentials{
@@ -62,56 +99,105 @@ func encryptBrokerCredentials(key []byte, userID string, creds alpaca.Credential
 		return "", fmt.Errorf("marshal broker credentials: %w", err)
 	}
 
-	block, err := aes.NewCipher(key)
+	reqBody, err := json.Marshal(struct {
+		Plaintext                   string `json:"plaintext"`
+		AdditionalAuthenticatedData string `json:"additionalAuthenticatedData"`
+	}{
+		Plaintext:                   base64.StdEncoding.EncodeToString(plaintext),
+		AdditionalAuthenticatedData: brokerCredAAD(uid),
+	})
 	if err != nil {
-		return "", fmt.Errorf("init AES cipher: %w", err)
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return "", fmt.Errorf("init AES-GCM: %w", err)
+		return "", fmt.Errorf("marshal Cloud KMS encrypt request: %w", err)
 	}
 
-	nonce := make([]byte, gcm.NonceSize())
-	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
-		return "", fmt.Errorf("generate nonce: %w", err)
+	endpoint := fmt.Sprintf("%s/v1/%s:encrypt", c.baseURL, c.keyName)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(reqBody))
+	if err != nil {
+		return "", fmt.Errorf("build Cloud KMS encrypt request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("Cloud KMS encrypt request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if err != nil {
+		return "", fmt.Errorf("read Cloud KMS encrypt response: %w", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("Cloud KMS encrypt failed (status %d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 
-	sealed := gcm.Seal(nonce, nonce, plaintext, brokerCredAAD(userID))
-	return base64.RawURLEncoding.EncodeToString(sealed), nil
+	var decoded struct {
+		Ciphertext string `json:"ciphertext"`
+	}
+	if err := json.Unmarshal(body, &decoded); err != nil {
+		return "", fmt.Errorf("decode Cloud KMS encrypt response: %w", err)
+	}
+	if strings.TrimSpace(decoded.Ciphertext) == "" {
+		return "", fmt.Errorf("Cloud KMS encrypt response missing ciphertext")
+	}
+	return strings.TrimSpace(decoded.Ciphertext), nil
 }
 
-// decryptBrokerCredentials decrypts and authenticates per-user Alpaca paper credentials.
-// Decryption fails if the ciphertext was tampered with or belongs to a different userID.
-func decryptBrokerCredentials(key []byte, userID, encoded string) (alpaca.Credentials, error) {
-	if len(key) != 32 {
-		return alpaca.Credentials{}, fmt.Errorf("invalid encryption key length: want 32 bytes, got %d", len(key))
-	}
-	if strings.TrimSpace(userID) == "" {
+// Decrypt decrypts a base64-encoded Cloud KMS ciphertext stored in Firestore, enforcing
+// that the ciphertext was bound to userID as AAD.
+func (c *CloudKMSCipher) Decrypt(ctx context.Context, userID, ciphertextB64 string) (alpaca.Credentials, error) {
+	uid := strings.TrimSpace(userID)
+	if uid == "" {
 		return alpaca.Credentials{}, fmt.Errorf("user_id is required to decrypt credentials")
 	}
-
-	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(encoded))
-	if err != nil {
-		return alpaca.Credentials{}, fmt.Errorf("decode encrypted broker credentials: %w", err)
+	ct := strings.TrimSpace(ciphertextB64)
+	if ct == "" {
+		return alpaca.Credentials{}, fmt.Errorf("encrypted credentials payload is empty")
 	}
 
-	block, err := aes.NewCipher(key)
+	reqBody, err := json.Marshal(struct {
+		Ciphertext                  string `json:"ciphertext"`
+		AdditionalAuthenticatedData string `json:"additionalAuthenticatedData"`
+	}{
+		Ciphertext:                  ct,
+		AdditionalAuthenticatedData: brokerCredAAD(uid),
+	})
 	if err != nil {
-		return alpaca.Credentials{}, fmt.Errorf("init AES cipher: %w", err)
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return alpaca.Credentials{}, fmt.Errorf("init AES-GCM: %w", err)
-	}
-	if len(raw) < gcm.NonceSize()+gcm.Overhead() {
-		return alpaca.Credentials{}, fmt.Errorf("encrypted broker credentials payload is truncated")
+		return alpaca.Credentials{}, fmt.Errorf("marshal Cloud KMS decrypt request: %w", err)
 	}
 
-	nonce := raw[:gcm.NonceSize()]
-	ciphertext := raw[gcm.NonceSize():]
-	plaintext, err := gcm.Open(nil, nonce, ciphertext, brokerCredAAD(userID))
+	endpoint := fmt.Sprintf("%s/v1/%s:decrypt", c.baseURL, c.keyName)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(reqBody))
 	if err != nil {
-		return alpaca.Credentials{}, fmt.Errorf("decrypt broker credentials: %w", err)
+		return alpaca.Credentials{}, fmt.Errorf("build Cloud KMS decrypt request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return alpaca.Credentials{}, fmt.Errorf("Cloud KMS decrypt request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if err != nil {
+		return alpaca.Credentials{}, fmt.Errorf("read Cloud KMS decrypt response: %w", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return alpaca.Credentials{}, fmt.Errorf("Cloud KMS decrypt failed (status %d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+
+	var decoded struct {
+		Plaintext string `json:"plaintext"`
+	}
+	if err := json.Unmarshal(body, &decoded); err != nil {
+		return alpaca.Credentials{}, fmt.Errorf("decode Cloud KMS decrypt response: %w", err)
+	}
+	plaintext, err := base64.StdEncoding.DecodeString(strings.TrimSpace(decoded.Plaintext))
+	if err != nil {
+		return alpaca.Credentials{}, fmt.Errorf("decode Cloud KMS plaintext base64: %w", err)
 	}
 
 	var creds alpaca.Credentials

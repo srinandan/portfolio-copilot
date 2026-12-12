@@ -35,9 +35,9 @@ func TestAlpacaBrokerEndpoints_Lifecycle(t *testing.T) {
 	ms := newMockStore()
 	fakeExec := &fakeAlpacaExecutor{}
 	srv := &Server{
-		Store:         ms,
-		Alpaca:        fakeExec,
-		BrokerCredKey: testBrokerEncryptionKey(),
+		Store:        ms,
+		Alpaca:       fakeExec,
+		BrokerCipher: newTestBrokerCipher(),
 	}
 	r := newTestBrokerRouter(srv, "user_alice")
 
@@ -113,7 +113,7 @@ func TestAlpacaBrokerEndpoints_ErrorPaths(t *testing.T) {
 	t.Run("rejects invalid or live key before storing", func(t *testing.T) {
 		ms := newMockStore()
 		fakeExec := &fakeAlpacaExecutor{verifyErr: errors.New("Alpaca paper API rejected these credentials (status 401)")}
-		srv := &Server{Store: ms, Alpaca: fakeExec, BrokerCredKey: testBrokerEncryptionKey()}
+		srv := &Server{Store: ms, Alpaca: fakeExec, BrokerCipher: newTestBrokerCipher()}
 		r := newTestBrokerRouter(srv, "user_alice")
 
 		req := httptest.NewRequest(http.MethodPut, "/api/broker/alpaca", bytes.NewBufferString(`{"api_key_id":"AKLIVE000000","api_secret":"live-secret"}`))
@@ -147,7 +147,7 @@ func TestAlpacaBrokerEndpoints_ErrorPaths(t *testing.T) {
 	t.Run("empty api_key_id or api_secret returns 400", func(t *testing.T) {
 		ms := newMockStore()
 		fakeExec := &fakeAlpacaExecutor{}
-		srv := &Server{Store: ms, Alpaca: fakeExec, BrokerCredKey: testBrokerEncryptionKey()}
+		srv := &Server{Store: ms, Alpaca: fakeExec, BrokerCipher: newTestBrokerCipher()}
 		r := newTestBrokerRouter(srv, "user_alice")
 
 		req := httptest.NewRequest(http.MethodPut, "/api/broker/alpaca", bytes.NewBufferString(`{"api_key_id":"PK123","api_secret":""}`))
@@ -172,7 +172,7 @@ func TestAlpacaBrokerEndpoints_ErrorPaths(t *testing.T) {
 			Provider:         contracts.BrokerProviderAlpacaPaper,
 			EncryptedPayload: ms.brokerCreds["user_alice"].EncryptedPayload,
 		}
-		srv := &Server{Store: ms, Alpaca: &fakeAlpacaExecutor{}, BrokerCredKey: testBrokerEncryptionKey()}
+		srv := &Server{Store: ms, Alpaca: &fakeAlpacaExecutor{}, BrokerCipher: newTestBrokerCipher()}
 		if _, err := srv.resolveUserAlpacaCredentials(t.Context(), "user_bob"); err == nil {
 			t.Fatal("expected cross-user ciphertext replay to fail AAD check")
 		}

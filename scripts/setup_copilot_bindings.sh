@@ -80,7 +80,7 @@ echo "==> Granting roles/aiplatform.agentContextEditor on passive GEAP Reasoning
 TOKEN="$(gcloud auth application-default print-access-token 2>/dev/null || gcloud auth print-access-token)"
 AIPLATFORM_BASE="https://${REGION}-aiplatform.googleapis.com/v1beta1/projects/${PROJECT_ID}/locations/${REGION}"
 GEAP_AGENT_ENGINE_ID="${GEAP_AGENT_ENGINE_ID:-}"
-GEAP_ENGINE_DISPLAY_NAME="${GEAP_ENGINE_DISPLAY_NAME:-portfolio-copilot-agent}"
+GEAP_ENGINE_DISPLAY_NAME="${GEAP_ENGINE_DISPLAY_NAME:-portfolio-copilot-state}"
 if [[ -z "${GEAP_AGENT_ENGINE_ID}" ]]; then
   GEAP_AGENT_ENGINE_ID="$(curl -fsS -H "Authorization: Bearer ${TOKEN}" -H "x-goog-user-project: ${PROJECT_ID}" \
     "${AIPLATFORM_BASE}/reasoningEngines" \
@@ -308,14 +308,21 @@ else
   echo "==> Skipping BigQuery OneMCP 3LO binding (set BQ_AUTH_PROVIDER=<provider-id> once OAuth 2.0 Web Client is configured)"
 fi
 
-echo "==> Granting per-user brokerage encryption key Secret Manager access to ${FRONTEND_SA}"
-if gcloud secrets describe "USER_CREDENTIALS_ENCRYPTION_KEY" --project="${PROJECT_ID}" >/dev/null 2>&1; then
-  gcloud secrets add-iam-policy-binding "USER_CREDENTIALS_ENCRYPTION_KEY" \
+echo "==> Granting Cloud KMS encrypt/decrypt access on user-broker-credentials to ${FRONTEND_SA}"
+if gcloud kms keys describe "user-broker-credentials" \
+  --keyring="portfolio-copilot" \
+  --location="${REGION}" \
+  --project="${PROJECT_ID}" >/dev/null 2>&1; then
+  gcloud kms keys add-iam-policy-binding "user-broker-credentials" \
+    --keyring="portfolio-copilot" \
+    --location="${REGION}" \
     --project="${PROJECT_ID}" \
     --member="serviceAccount:${FRONTEND_SA}" \
-    --role="roles/secretmanager.secretAccessor" \
+    --role="roles/cloudkms.cryptoKeyEncrypterDecrypter" \
     --quiet >/dev/null
-  echo "    granted secretAccessor on USER_CREDENTIALS_ENCRYPTION_KEY to ${FRONTEND_SA}"
+  echo "    granted roles/cloudkms.cryptoKeyEncrypterDecrypter on user-broker-credentials to ${FRONTEND_SA}"
+else
+  echo "    NOTE: Cloud KMS key user-broker-credentials not found in ${REGION}; run ./scripts/setup_kms.sh ${PROJECT_ID} ${REGION} to enable optional per-user Alpaca paper execution."
 fi
 
 echo "==> Bindings and IAM setup complete for ${SERVICE_NAME}"

@@ -109,20 +109,17 @@ steps:
           echo "Deploying ${_SERVICE} with DOCUMENT_AI_PROCESSOR_ID=$${DOCUMENT_AI_PROCESSOR_ID} (location: ${_DOCUMENT_AI_LOCATION})"
           ENV_VARS="$${ENV_VARS},DOCUMENT_AI_PROCESSOR_ID=$${DOCUMENT_AI_PROCESSOR_ID},DOCUMENT_AI_LOCATION=${_DOCUMENT_AI_LOCATION}"
         fi
+        if gcloud kms keys describe user-broker-credentials --keyring=portfolio-copilot --location="${_REGION}" --project="${PROJECT_ID}" >/dev/null 2>&1; then
+          BROKER_KMS_KEY_NAME="projects/${PROJECT_ID}/locations/${_REGION}/keyRings/portfolio-copilot/cryptoKeys/user-broker-credentials"
+          echo "Deploying ${_SERVICE} with Cloud KMS key $${BROKER_KMS_KEY_NAME} for optional per-user Alpaca paper credentials"
+          ENV_VARS="$${ENV_VARS},BROKER_KMS_KEY_NAME=$${BROKER_KMS_KEY_NAME}"
+        fi
         DEPLOY_ARGS+=(--set-env-vars="$${ENV_VARS}")
 
         SECRETS=""
-        if gcloud secrets describe USER_CREDENTIALS_ENCRYPTION_KEY --project="${PROJECT_ID}" >/dev/null 2>&1; then
-          echo "Mounting USER_CREDENTIALS_ENCRYPTION_KEY from Secret Manager for per-user BYO Alpaca paper credentials"
-          SECRETS="USER_CREDENTIALS_ENCRYPTION_KEY=USER_CREDENTIALS_ENCRYPTION_KEY:latest"
-        fi
         if gcloud secrets describe REVIEWER_SCOPE_HMAC_KEY --project="${PROJECT_ID}" >/dev/null 2>&1; then
           echo "Mounting REVIEWER_SCOPE_HMAC_KEY from Secret Manager for scoped headless Reviewer calls"
-          if [ -n "$${SECRETS}" ]; then
-            SECRETS="$${SECRETS},REVIEWER_SCOPE_HMAC_KEY=REVIEWER_SCOPE_HMAC_KEY:latest"
-          else
-            SECRETS="REVIEWER_SCOPE_HMAC_KEY=REVIEWER_SCOPE_HMAC_KEY:latest"
-          fi
+          SECRETS="REVIEWER_SCOPE_HMAC_KEY=REVIEWER_SCOPE_HMAC_KEY:latest"
         fi
         if [ -n "$${SECRETS}" ]; then
           DEPLOY_ARGS+=(--set-secrets="$${SECRETS}")

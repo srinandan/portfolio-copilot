@@ -24,7 +24,7 @@ USE_STATIC_MCP="${USE_STATIC_MCP:-true}"
 MCP_URL="${MCP_URL:-}"
 STATIC_MCP_CONFIG="${STATIC_MCP_CONFIG:-/app/deploy/mcp.json}"
 GEAP_AGENT_ENGINE_ID="${GEAP_AGENT_ENGINE_ID:-}"
-GEAP_ENGINE_DISPLAY_NAME="${GEAP_ENGINE_DISPLAY_NAME:-portfolio-copilot-agent}"
+GEAP_ENGINE_DISPLAY_NAME="${GEAP_ENGINE_DISPLAY_NAME:-portfolio-copilot-state}"
 
 if [[ -z "${PROJECT_ID}" ]]; then
   echo "Usage: $0 <PROJECT_ID> [REGION]" >&2

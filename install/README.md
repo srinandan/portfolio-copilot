@@ -15,24 +15,21 @@ This guide walks through deploying the four Cloud Run services (`portfolio-copil
 
 ## 1. Base Infrastructure Setup
 
-Provision Secret Manager secrets (Alpaca placeholders plus an auto-generated 256-bit `REVIEWER_SCOPE_HMAC_KEY` used to cryptographically scope headless Reviewer MCP calls to a single user per [ADR-0039](../docs/adr/0039-adversarial-logged-in-user-hardening-and-reviewer-scope-tokens.md)), BigQuery, Firestore, service accounts, Document AI, Model Armor, and Agent Registry skills:
+Provision Secret Manager secrets (an auto-generated 256-bit `REVIEWER_SCOPE_HMAC_KEY` used to cryptographically scope headless Reviewer MCP calls to a single user per [ADR-0039](../docs/adr/0039-adversarial-logged-in-user-hardening-and-reviewer-scope-tokens.md)), BigQuery, Firestore, service accounts, the regional Cloud KMS symmetric key (`portfolio-copilot/user-broker-credentials`) used to encrypt optional per-user Alpaca paper API keys per [ADR-0040](../docs/adr/0040-byo-alpaca-paper-keys-and-optional-execution.md), Document AI, Model Armor, and Agent Registry skills:
 
 ```bash
 export PROJECT_ID="$(gcloud config get-value project)"
 export REGION="us-central1"
 
-# Provision base infrastructure and register all 8 skills in Agent Registry (global)
+# Provision base infrastructure (including Cloud KMS key + IAM for portfolio-copilot-frontend-sa)
+# and register all 8 skills in Agent Registry (global)
 make setup-all
-
-# Replace placeholder Alpaca paper-trading secrets
-printf '%s' "<your-alpaca-paper-key-id>" | \
-  gcloud secrets versions add ALPACA_API_KEY_ID --data-file=- --project="${PROJECT_ID}"
-printf '%s' "<your-alpaca-paper-secret>" | \
-  gcloud secrets versions add ALPACA_API_SECRET --data-file=- --project="${PROJECT_ID}"
 
 # Seed canonical Firestore and BigQuery demo fixtures
 make load-testdata
 ```
+
+> **Optional Alpaca Paper Trading:** Alpaca is **not** required to deploy or run Portfolio Copilot. Portfolio analysis, drift checks, spending insights, IPS review, and trade drafting work without any Alpaca configuration. Users who want to execute approved paper trades can optionally paste their own Alpaca Paper API key in **Profile -> Brokerage** (`/profile?tab=brokerage`), where the Go BFF verifies it against `paper-api.alpaca.markets/v2/account`, encrypts it with Cloud KMS (bound to `user_id` AAD), and stores the base64 ciphertext in Firestore. If no user connects an Alpaca key, Cloud KMS is never called.
 
 ## 2. Read-Only MCP Server
 
@@ -63,7 +60,7 @@ DOCUMENT_AI_PROCESSOR_ID=none make deploy-reviewer-agent
 
 ## 4. Frontend and Go BFF
 
-Deploy `portfolio-copilot-frontend` first so its Cloud Run URL is available for the Auth Manager 3LO continue URI in step 5. `frontend/cloudbuild.yaml` enables Native Cloud Run IAP (`--iap --no-allow-unauthenticated`), configures `REQUIRE_IAP=true` and `IAP_JWT_AUDIENCE`, discovers `AGENT_URL`, `REVIEWER_AGENT_URL`, `AGENT_IAP_AUDIENCE`, and `DOCUMENT_AI_PROCESSOR_ID`, and mounts Alpaca paper keys and `REVIEWER_SCOPE_HMAC_KEY` from Secret Manager:
+Deploy `portfolio-copilot-frontend` first so its Cloud Run URL is available for the Auth Manager 3LO continue URI in step 5. `frontend/cloudbuild.yaml` enables Native Cloud Run IAP (`--iap --no-allow-unauthenticated`), configures `REQUIRE_IAP=true` and `IAP_JWT_AUDIENCE`, discovers `AGENT_URL`, `REVIEWER_AGENT_URL`, `AGENT_IAP_AUDIENCE`, `DOCUMENT_AI_PROCESSOR_ID`, and `BROKER_KMS_KEY_NAME` (when provisioned), and mounts `REVIEWER_SCOPE_HMAC_KEY` from Secret Manager:
 
 ```bash
 make deploy-frontend
@@ -138,7 +135,7 @@ rm -f "${FLAGS_FILE}"; trap - EXIT
 
 ## 6. IAM and Registry Bindings
 
-Run the binding scripts for both agents. They grant the 7 SPIFFE Agent Identity project roles, scoped `roles/aiplatform.agentContextEditor` on the passive GEAP engine, `roles/run.invoker` on `portfolio-copilot-mcp`, Native Cloud Run IAP `programmaticClients` access for `portfolio-copilot-frontend-sa`, Alpaca and `REVIEWER_SCOPE_HMAC_KEY` secret access on the trusted Go service accounts, and the Agent Registry MCP binding using canonical Google OAuth scopes (`openid,https://www.googleapis.com/auth/userinfo.email`; BigQuery OneMCP uses `bigquery.readonly`).
+Run the binding scripts for both agents. They grant the 7 SPIFFE Agent Identity project roles, scoped `roles/aiplatform.agentContextEditor` on the passive GEAP engine, `roles/run.invoker` on `portfolio-copilot-mcp`, Native Cloud Run IAP `programmaticClients` access for `portfolio-copilot-frontend-sa`, Cloud KMS `roles/cloudkms.cryptoKeyEncrypterDecrypter` on `user-broker-credentials` strictly for `portfolio-copilot-frontend-sa`, `REVIEWER_SCOPE_HMAC_KEY` secret access on the trusted Go service accounts, and the Agent Registry MCP binding using canonical Google OAuth scopes (`openid,https://www.googleapis.com/auth/userinfo.email`; BigQuery OneMCP uses `bigquery.readonly`).
 
 ```bash
 # Bind custom MCP (add BQ_AUTH_PROVIDER=portfolio-copilot-google-3lo if your org allows BigQuery OAuth)

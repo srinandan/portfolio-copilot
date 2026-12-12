@@ -94,7 +94,7 @@ func (f *fakeAlpacaExecutor) VerifyCredentials(ctx context.Context, creds alpaca
 }
 
 func seedUserBrokerCreds(ms *mockStore, userID, keyID, secret string) {
-	enc, err := encryptBrokerCredentials(testBrokerEncryptionKey(), userID, alpaca.Credentials{
+	enc, err := newTestBrokerCipher().Encrypt(context.Background(), userID, alpaca.Credentials{
 		APIKeyID:  keyID,
 		APISecret: secret,
 	})
@@ -105,7 +105,6 @@ func seedUserBrokerCreds(ms *mockStore, userID, keyID, secret string) {
 		UserID:           userID,
 		Provider:         contracts.BrokerProviderAlpacaPaper,
 		EncryptedPayload: enc,
-		KeyVersion:       brokerCredKeyVersion,
 		KeyHint:          alpaca.MaskAPIKeyID(keyID),
 		AccountNumber:    "PA3X9999",
 		AccountStatus:    "ACTIVE",
@@ -222,7 +221,7 @@ func TestHandlePlanResumeA2A_ApproveExecutesPaperOrderAndAudits(t *testing.T) {
 	seedComplianceStore(ms)
 	seedUserBrokerCreds(ms, "demo_user", "PKUSER12345678", "user-paper-secret")
 	fakeExec := &fakeAlpacaExecutor{}
-	srv := &Server{Store: ms, Alpaca: fakeExec, Quotes: defaultTestQuotes(), BrokerCredKey: testBrokerEncryptionKey()}
+	srv := &Server{Store: ms, Alpaca: fakeExec, Quotes: defaultTestQuotes(), BrokerCipher: newTestBrokerCipher()}
 
 	r := newTestResumeRouter(srv)
 	w := httptest.NewRecorder()
@@ -291,7 +290,7 @@ func TestHandlePlanResumeA2A_EditRespectsAndEnforcesIPSRules(t *testing.T) {
 		seedComplianceStore(ms)
 		seedUserBrokerCreds(ms, "demo_user", "PKUSER12345678", "user-paper-secret")
 		fakeExec := &fakeAlpacaExecutor{}
-		srv := &Server{Store: ms, Alpaca: fakeExec, Quotes: defaultTestQuotes(), BrokerCredKey: testBrokerEncryptionKey()}
+		srv := &Server{Store: ms, Alpaca: fakeExec, Quotes: defaultTestQuotes(), BrokerCipher: newTestBrokerCipher()}
 
 		r := newTestResumeRouter(srv)
 		w := httptest.NewRecorder()
@@ -316,7 +315,7 @@ func TestHandlePlanResumeA2A_EditRespectsAndEnforcesIPSRules(t *testing.T) {
 		seedComplianceStore(ms)
 		seedUserBrokerCreds(ms, "demo_user", "PKUSER12345678", "user-paper-secret")
 		fakeExec := &fakeAlpacaExecutor{}
-		srv := &Server{Store: ms, Alpaca: fakeExec, Quotes: defaultTestQuotes(), BrokerCredKey: testBrokerEncryptionKey()}
+		srv := &Server{Store: ms, Alpaca: fakeExec, Quotes: defaultTestQuotes(), BrokerCipher: newTestBrokerCipher()}
 
 		r := newTestResumeRouter(srv)
 		w := httptest.NewRecorder()
@@ -405,7 +404,7 @@ func TestHandlePlanResumeA2A_StateGuardAndBrokerFailure(t *testing.T) {
 		seedComplianceStore(ms)
 		seedUserBrokerCreds(ms, "demo_user", "PKUSER12345678", "user-paper-secret")
 		fakeExec := &fakeAlpacaExecutor{err: errors.New("insufficient buying power")}
-		srv := &Server{Store: ms, Alpaca: fakeExec, Quotes: defaultTestQuotes(), BrokerCredKey: testBrokerEncryptionKey()}
+		srv := &Server{Store: ms, Alpaca: fakeExec, Quotes: defaultTestQuotes(), BrokerCipher: newTestBrokerCipher()}
 
 		r := newTestResumeRouter(srv)
 		w := httptest.NewRecorder()
@@ -580,7 +579,7 @@ func TestHandlePlanResumeA2A_SecurityHardening(t *testing.T) {
 		// Seed another user's credentials to verify there is zero cross-user fallback.
 		seedUserBrokerCreds(ms, "other_user", "PKOTHER9999999", "other-secret")
 		fakeExec := &fakeAlpacaExecutor{}
-		srv := &Server{Store: ms, Alpaca: fakeExec, Quotes: defaultTestQuotes(), BrokerCredKey: testBrokerEncryptionKey()}
+		srv := &Server{Store: ms, Alpaca: fakeExec, Quotes: defaultTestQuotes(), BrokerCipher: newTestBrokerCipher()}
 
 		r := newTestResumeRouter(srv)
 		w := httptest.NewRecorder()

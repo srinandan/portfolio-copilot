@@ -5,13 +5,13 @@ import "time"
 // BrokerProviderAlpacaPaper identifies user-supplied Alpaca paper trading credentials.
 const BrokerProviderAlpacaPaper = "alpaca_paper"
 
-// BrokerCredentialRecord stores a user's AES-256-GCM encrypted brokerage credentials in Firestore.
-// It is strictly an internal storage contract and must never be returned directly to clients.
+// BrokerCredentialRecord stores a user's Cloud KMS-encrypted brokerage credentials
+// (base64-encoded ciphertext) in Firestore. It is strictly an internal storage contract
+// and must never be returned directly to clients.
 type BrokerCredentialRecord struct {
 	UserID           string    `firestore:"user_id" json:"user_id"`
 	Provider         string    `firestore:"provider" json:"provider"`
 	EncryptedPayload string    `firestore:"encrypted_payload" json:"encrypted_payload"`
-	KeyVersion       int       `firestore:"key_version" json:"key_version"`
 	KeyHint          string    `firestore:"key_hint" json:"key_hint"`
 	AccountNumber    string    `firestore:"account_number,omitempty" json:"account_number,omitempty"`
 	AccountStatus    string    `firestore:"account_status,omitempty" json:"account_status,omitempty"`

@@ -61,7 +61,7 @@
       class="px-md py-3 rounded-lg bg-secondary-fixed/60 border border-secondary-fixed-dim text-on-secondary-fixed font-sans text-meta"
       data-testid="broker-encryption-warning"
     >
-      Per-user brokerage credential encryption is not configured on this server. Trade execution is disabled until an administrator sets <code class="font-mono">USER_CREDENTIALS_ENCRYPTION_KEY</code>.
+      Per-user brokerage credential encryption is not configured on this server. Trade execution is disabled until an administrator sets <code class="font-mono">BROKER_KMS_KEY_NAME</code>.
     </div>
 
     <!-- Connected Account Summary -->
@@ -113,7 +113,7 @@
           rel="noopener noreferrer"
           class="font-medium text-primary hover:text-primary-fixed underline underline-offset-2"
         >Alpaca Paper Dashboard</a>.
-        Keys are verified against <code class="font-mono text-[0.8em]">paper-api.alpaca.markets</code> (live trading keys are rejected) and encrypted per user with AES-256-GCM before storage. Neither AI agent can access your key.
+        Keys are verified against <code class="font-mono text-[0.8em]">paper-api.alpaca.markets</code> (live trading keys are rejected) and encrypted per user with Cloud KMS before base64 storage in Firestore. Neither AI agent can access your key.
       </p>
 
       <div class="grid grid-cols-1 md:grid-cols-2 gap-md">
@@ -164,7 +164,7 @@
             progress_activity
           </span>
           <span v-else class="material-symbols-outlined text-[18px]" aria-hidden="true">verified_user</span>
-          <span>{{ isSubmitting ? 'Verifying paper key...' : (status?.connected ? 'Verify & Rotate Paper Key' : 'Verify & Connect Paper Account') }}</span>
+          <span>{{ isSubmitting ? 'Verifying paper key...' : (status?.connected ? 'Verify & Update Paper Key' : 'Verify & Connect Paper Account') }}</span>
         </button>
       </div>
     </div>

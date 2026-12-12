@@ -35,17 +35,20 @@ bash "$DIR/setup_firestore.sh" "$PROJECT_ID" "$REGION"
 echo "--- 4. Setting up Cloud Run ---"
 bash "$DIR/setup_cloudrun.sh" "$PROJECT_ID" "$REGION"
 
-echo "--- 5. Setting up MCP Service Account ---"
+echo "--- 5. Setting up Cloud KMS (Optional BYO Alpaca Credential Encryption) ---"
+bash "$DIR/setup_kms.sh" "$PROJECT_ID" "$REGION"
+
+echo "--- 6. Setting up MCP Service Account ---"
 bash "$DIR/setup_mcp_sa.sh" "$PROJECT_ID"
 
-echo "--- 6. Setting up Document AI ---"
+echo "--- 7. Setting up Document AI ---"
 bash "$DIR/setup_documentai.sh" "$PROJECT_ID" "${DOCUMENT_AI_LOCATION:-us}"
 
-echo "--- 7. Configuring Model Armor Floor Settings ---"
+echo "--- 8. Configuring Model Armor Floor Settings ---"
 ENABLE_MODEL_ARMOR=${ENABLE_MODEL_ARMOR:-true}
 bash "$DIR/setup_model_armor.sh" "$PROJECT_ID" "$ENABLE_MODEL_ARMOR"
 
-echo "--- 8. Registering Agent Skills ---"
+echo "--- 9. Registering Agent Skills ---"
 bash "$DIR/register_all_skills.sh" "$PROJECT_ID" "global"
 
 echo "========================================"

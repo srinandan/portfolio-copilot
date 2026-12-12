@@ -26,7 +26,7 @@ type setAlpacaBrokerRequest struct {
 }
 
 func (s *Server) brokerEncryptionReady() bool {
-	return len(s.BrokerCredKey) == 32
+	return s.BrokerCipher != nil
 }
 
 func (s *Server) resolveUserAlpacaCredentials(ctx context.Context, userID string) (alpaca.Credentials, error) {
@@ -46,7 +46,7 @@ func (s *Server) resolveUserAlpacaCredentials(ctx context.Context, userID string
 	if rec == nil || strings.TrimSpace(rec.EncryptedPayload) == "" {
 		return alpaca.Credentials{}, errBrokerNotConnected
 	}
-	creds, err := decryptBrokerCredentials(s.BrokerCredKey, userID, rec.EncryptedPayload)
+	creds, err := s.BrokerCipher.Decrypt(ctx, userID, rec.EncryptedPayload)
 	if err != nil {
 		return alpaca.Credentials{}, fmt.Errorf("stored Alpaca paper credentials could not be decrypted; please reconnect your key in Profile (/profile?tab=brokerage)")
 	}
@@ -99,8 +99,8 @@ func (s *Server) HandleGetAlpacaBrokerStatus(c *gin.Context) {
 }
 
 // HandleSetAlpacaBrokerCredentials verifies user-supplied Alpaca paper API keys against
-// paper-api.alpaca.markets/v2/account, encrypts them with AES-256-GCM bound to userID,
-// and stores them in Firestore.
+// paper-api.alpaca.markets/v2/account, encrypts them with Cloud KMS bound to userID,
+// and stores the base64-encoded ciphertext in Firestore.
 func (s *Server) HandleSetAlpacaBrokerCredentials(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	caller, statusCode, err := s.resolveRequestUser(c, c.Query("user_id"))
@@ -143,7 +143,7 @@ func (s *Server) HandleSetAlpacaBrokerCredentials(c *gin.Context) {
 		return
 	}
 
-	encrypted, err := encryptBrokerCredentials(s.BrokerCredKey, userID, creds)
+	encrypted, err := s.BrokerCipher.Encrypt(c.Request.Context(), userID, creds)
 	if err != nil {
 		slog.ErrorContext(c.Request.Context(), "failed to encrypt Alpaca paper credentials", "user_id", userID, "error", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to encrypt brokerage credentials"})
@@ -155,7 +155,6 @@ func (s *Server) HandleSetAlpacaBrokerCredentials(c *gin.Context) {
 		UserID:           userID,
 		Provider:         contracts.BrokerProviderAlpacaPaper,
 		EncryptedPayload: encrypted,
-		KeyVersion:       brokerCredKeyVersion,
 		KeyHint:          alpaca.MaskAPIKeyID(creds.APIKeyID),
 		AccountNumber:    acct.AccountNumber,
 		AccountStatus:    acct.Status,
