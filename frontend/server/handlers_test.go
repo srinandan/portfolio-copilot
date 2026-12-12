@@ -277,7 +277,7 @@ func newMockBQRunner() *mockBQRunner {
 	return &mockBQRunner{}
 }
 
-func (m *mockBQRunner) RunSecureQuery(ctx context.Context, generatedSQL, userID string) ([]map[string]cloudbigquery.Value, error) {
+func (m *mockBQRunner) QueryUserTransactions(ctx context.Context, userID string, limit int) ([]map[string]cloudbigquery.Value, error) {
 	return nil, nil
 }
 
