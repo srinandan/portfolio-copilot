@@ -47,7 +47,7 @@ if ! gcloud run services describe portfolio-copilot-frontend --project="$PROJECT
     --image="$IMAGE" \
     --region="$REGION" \
     --service-account="$FRONTEND_SA" \
-    --labels="app=portfolio-copilot,component=frontend" \
+    --labels="app=portfolio-copilot,appid=portfolio-copilot,component=frontend" \
     --no-allow-unauthenticated \
     --iap \
     --min-instances=0 \
@@ -55,12 +55,13 @@ if ! gcloud run services describe portfolio-copilot-frontend --project="$PROJECT
     --max-instances=1 \
     --quiet
 else
-  echo "Ensuring Native Cloud Run IAP and max=1 scaling are configured on portfolio-copilot-frontend..."
+  echo "Ensuring Native Cloud Run IAP, labels, and max=1 scaling are configured on portfolio-copilot-frontend..."
   gcloud beta run services update portfolio-copilot-frontend \
     --project="$PROJECT_ID" \
     --region="$REGION" \
     --iap \
     --invoker-iam-check \
+    --update-labels="app=portfolio-copilot,appid=portfolio-copilot,component=frontend" \
     --max=1 \
     --quiet
 fi

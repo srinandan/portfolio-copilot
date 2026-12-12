@@ -226,13 +226,16 @@ def create_or_update_template(
     headers = get_auth_headers(project_id)
     parent = f"projects/{project_id}/locations/{location}"
     name = f"{parent}/templates/{template_id}"
-    payload = {"filterConfig": filter_config}
+    payload = {
+        "filterConfig": filter_config,
+        "labels": {"app": "portfolio-copilot", "appid": "portfolio-copilot"},
+    }
 
     existing = get_template(project_id, location, template_id, timeout=timeout)
     with httpx.Client(timeout=timeout) as client:
         if existing:
             url = f"{_model_armor_base_url(location)}/{name}"
-            resp = client.patch(url, headers=headers, params={"updateMask": "filterConfig"}, json=payload)
+            resp = client.patch(url, headers=headers, params={"updateMask": "filterConfig,labels"}, json=payload)
         else:
             url = f"{_model_armor_base_url(location)}/{parent}/templates"
             resp = client.post(url, headers=headers, params={"templateId": template_id}, json=payload)

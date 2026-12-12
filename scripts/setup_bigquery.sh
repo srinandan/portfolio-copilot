@@ -16,10 +16,10 @@ echo "Setting up BigQuery in project $PROJECT_ID..."
 # Create dataset if it doesn't exist
 if ! bq show --project_id="$PROJECT_ID" "${DATASET_NAME}" &>/dev/null; then
   echo "Creating BigQuery dataset: ${DATASET_NAME}"
-  bq mk --project_id="$PROJECT_ID" --dataset --label=app:portfolio-copilot "${DATASET_NAME}"
+  bq mk --project_id="$PROJECT_ID" --dataset --label=app:portfolio-copilot --label=appid:portfolio-copilot "${DATASET_NAME}"
 else
   echo "Dataset ${DATASET_NAME} already exists. Ensuring labels..."
-  bq update --project_id="$PROJECT_ID" --set_label=app:portfolio-copilot "${DATASET_NAME}" 2>/dev/null || true
+  bq update --project_id="$PROJECT_ID" --set_label=app:portfolio-copilot --set_label=appid:portfolio-copilot "${DATASET_NAME}" 2>/dev/null || true
 fi
 
 # Create tables (including user_email for BigQuery Row-Level Access Policies)
@@ -30,11 +30,12 @@ for TABLE_NAME in "${TABLE_NAMES[@]}"; do
       --project_id="$PROJECT_ID" \
       --table \
       --label=app:portfolio-copilot \
+      --label=appid:portfolio-copilot \
       "${DATASET_NAME}.${TABLE_NAME}" \
       user_id:STRING,user_email:STRING,transaction_date:DATE,amount:FLOAT64,description:STRING,raw_category:STRING,normalized_category:STRING
   else
     echo "Table ${TABLE_NAME} already exists. Ensuring labels and user_email column..."
-    bq update --project_id="$PROJECT_ID" --set_label=app:portfolio-copilot "${DATASET_NAME}.${TABLE_NAME}" 2>/dev/null || true
+    bq update --project_id="$PROJECT_ID" --set_label=app:portfolio-copilot --set_label=appid:portfolio-copilot "${DATASET_NAME}.${TABLE_NAME}" 2>/dev/null || true
     bq query --project_id="$PROJECT_ID" --use_legacy_sql=false --nouse_cache \
       "ALTER TABLE \`${PROJECT_ID}.${DATASET_NAME}.${TABLE_NAME}\` ADD COLUMN IF NOT EXISTS user_email STRING;"
   fi
