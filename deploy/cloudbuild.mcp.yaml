@@ -59,6 +59,7 @@ steps:
           --labels="app=portfolio-copilot,component=mcp,commit=${_COMMIT_SHA}"
           --no-allow-unauthenticated
           --min-instances=0
+          --max=1
           --max-instances=1
           --timeout=60
           --set-env-vars="$${ENV_VARS}"
