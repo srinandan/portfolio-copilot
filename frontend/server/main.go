@@ -57,8 +57,8 @@ func main() {
 		})
 	})
 
-	// Data and governance API routes behind IAP identity extraction/enforcement.
-	api := r.Group("/api", IAPIdentityMiddleware(srv.RequireIAP, srv.IAPJWTAudience))
+	// Data and governance API routes behind IAP identity extraction/enforcement and same-origin CSRF protection.
+	api := r.Group("/api", IAPIdentityMiddleware(srv.RequireIAP, srv.IAPJWTAudience), SameOriginMiddleware())
 	api.GET("/me", srv.HandleGetMe)
 	api.GET("/holdings", srv.HandleGetHoldings)
 	api.GET("/spending_report", srv.HandleGetSpendingReport)
@@ -66,7 +66,7 @@ func main() {
 	api.GET("/documents", srv.HandleGetDocuments)
 	api.POST("/documents", MaxBodySizeMiddleware(10<<20), srv.HandleUploadDocument)
 	api.GET("/profile", srv.HandleGetUserProfile)
-	api.POST("/profile", srv.HandleSetUserProfile)
+	api.POST("/profile", MaxBodySizeMiddleware(1<<20), RequireJSONContentTypeMiddleware(), srv.HandleSetUserProfile)
 	api.POST("/profile/w2/upload", MaxBodySizeMiddleware(10<<20), srv.HandleUploadW2)
 	api.GET("/profile/w2", srv.HandleGetW2Documents)
 	api.DELETE("/profile/w2/:id", srv.HandleDeleteW2Document)
@@ -75,7 +75,7 @@ func main() {
 
 	// Agent bridge: streams A2A v1.0 turns from portfolio-copilot-agent (Cloud Run IAP)
 	// and enforces HITL trade approval + Alpaca paper execution strictly in trusted Go.
-	api.POST("/plan", func(c *gin.Context) {
+	api.POST("/plan", MaxBodySizeMiddleware(1<<20), RequireJSONContentTypeMiddleware(), func(c *gin.Context) {
 		var req PlanRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -83,7 +83,7 @@ func main() {
 		}
 		srv.HandlePlanA2A(c, req)
 	})
-	api.POST("/plan/resume", func(c *gin.Context) {
+	api.POST("/plan/resume", MaxBodySizeMiddleware(1<<20), RequireJSONContentTypeMiddleware(), func(c *gin.Context) {
 		var req PlanRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -97,14 +97,14 @@ func main() {
 	})
 
 	// Structured wizard submission: persists IPS, liabilities, and audit log directly in Go.
-	api.POST("/onboarding", srv.HandleApplyOnboarding)
+	api.POST("/onboarding", MaxBodySizeMiddleware(1<<20), RequireJSONContentTypeMiddleware(), srv.HandleApplyOnboarding)
 
 	// Synchronous advisory equity analysis (deterministic DCF + suitability in Go).
-	api.POST("/analysis/equity", srv.HandleAnalyzeEquity)
+	api.POST("/analysis/equity", MaxBodySizeMiddleware(1<<20), RequireJSONContentTypeMiddleware(), srv.HandleAnalyzeEquity)
 
 	// Browser telemetry sink: the SPA posts its client spans here so they
 	// correlate with server/orchestrator spans of the same trace. See telemetry.go.
-	api.POST("/telemetry/v1/traces", ti.HandleIngestTraces)
+	api.POST("/telemetry/v1/traces", MaxBodySizeMiddleware(256<<10), RequireJSONContentTypeMiddleware(), ti.HandleIngestTraces)
 
 	// OAuth 3LO callback proxy: Auth Manager redirects the browser here after consent;
 	// mounted behind IAPIdentityMiddleware so pending consents stay strictly bound to

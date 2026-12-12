@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"log/slog"
+	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -140,6 +142,60 @@ func MaxBodySizeMiddleware(maxBytes int64) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if c.Request.Body != nil {
 			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBytes)
+		}
+		c.Next()
+	}
+}
+
+// SameOriginMiddleware blocks cross-site state-changing API requests (CSRF) using
+// Fetch Metadata (Sec-Fetch-Site) and Origin host checks.
+func SameOriginMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		switch c.Request.Method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions:
+			c.Next()
+			return
+		}
+
+		if fetchSite := strings.ToLower(strings.TrimSpace(c.GetHeader("Sec-Fetch-Site"))); fetchSite != "" {
+			if fetchSite != "same-origin" && fetchSite != "none" {
+				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "cross-site request blocked"})
+				return
+			}
+		}
+
+		if origin := strings.TrimSpace(c.GetHeader("Origin")); origin != "" {
+			if strings.EqualFold(origin, "null") {
+				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "null origin blocked"})
+				return
+			}
+			parsed, err := url.Parse(origin)
+			if err != nil || parsed.Host == "" {
+				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "invalid origin header"})
+				return
+			}
+			reqHost := strings.TrimSpace(c.Request.Host)
+			fwdHost := strings.TrimSpace(c.GetHeader("X-Forwarded-Host"))
+			if !strings.EqualFold(parsed.Host, reqHost) && (fwdHost == "" || !strings.EqualFold(parsed.Host, fwdHost)) {
+				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "cross-origin request blocked"})
+				return
+			}
+		}
+
+		c.Next()
+	}
+}
+
+// RequireJSONContentTypeMiddleware enforces Content-Type: application/json on JSON
+// mutation endpoints so cross-site simple requests (e.g. text/plain) cannot reach
+// Gin's JSON decoder.
+func RequireJSONContentTypeMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		ct := strings.TrimSpace(c.GetHeader("Content-Type"))
+		mediaType, _, err := mime.ParseMediaType(ct)
+		if err != nil || !strings.EqualFold(mediaType, "application/json") {
+			c.AbortWithStatusJSON(http.StatusUnsupportedMediaType, gin.H{"error": "Content-Type must be application/json"})
+			return
 		}
 		c.Next()
 	}

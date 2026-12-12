@@ -87,24 +87,39 @@ func (s *Server) resolveRequestUser(c *gin.Context, clientFallback string) (Call
 }
 
 func extractCallerFromIAP(c *gin.Context, jwtAudience string) (CallerIdentity, error) {
+	audience := strings.TrimSpace(jwtAudience)
+	jwtAssertion := strings.TrimSpace(c.GetHeader("X-Goog-IAP-JWT-Assertion"))
+
+	// When IAP_JWT_AUDIENCE is configured, require a cryptographically verified
+	// IAP JWT assertion and never trust raw X-Goog-Authenticated-User-* headers alone.
+	if audience != "" {
+		if jwtAssertion == "" {
+			return CallerIdentity{}, nil
+		}
+		payload, err := validateIAPJWT(c.Request.Context(), jwtAssertion, audience)
+		if err != nil {
+			return CallerIdentity{}, err
+		}
+		jwtSub := stripIdentityPrefix(payload.Subject)
+		var jwtEmail string
+		if e, ok := payload.Claims["email"].(string); ok {
+			jwtEmail = strings.ToLower(strings.TrimSpace(e))
+		}
+		userID := canonicalUserID(jwtSub, jwtEmail)
+		if userID == "" {
+			return CallerIdentity{}, fmt.Errorf("verified IAP JWT missing subject and email")
+		}
+		return CallerIdentity{
+			UserID:        userID,
+			Email:         jwtEmail,
+			Authenticated: true,
+		}, nil
+	}
+
 	sub := stripIdentityPrefix(c.GetHeader("X-Goog-Authenticated-User-ID"))
 	email := strings.ToLower(stripIdentityPrefix(c.GetHeader("X-Goog-Authenticated-User-Email")))
-
-	jwtAssertion := strings.TrimSpace(c.GetHeader("X-Goog-IAP-JWT-Assertion"))
 	if jwtAssertion != "" {
-		var jwtSub, jwtEmail string
-		if strings.TrimSpace(jwtAudience) != "" {
-			payload, err := validateIAPJWT(c.Request.Context(), jwtAssertion, strings.TrimSpace(jwtAudience))
-			if err != nil {
-				return CallerIdentity{}, err
-			}
-			jwtSub = strings.TrimSpace(payload.Subject)
-			if e, ok := payload.Claims["email"].(string); ok {
-				jwtEmail = strings.ToLower(strings.TrimSpace(e))
-			}
-		} else {
-			jwtSub, jwtEmail = decodeUnverifiedIAPJWT(jwtAssertion)
-		}
+		jwtSub, jwtEmail := decodeUnverifiedIAPJWT(jwtAssertion)
 		if jwtSub != "" {
 			sub = jwtSub
 		}

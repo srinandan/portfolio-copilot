@@ -291,7 +291,7 @@ if [[ -n "${BQ_AUTH_PROVIDER}" ]]; then
       --source-identifier="${SOURCE_AGENT_URN}" \
       --target-identifier="${BQ_URN}" \
       --auth-provider-binding="projects/${PROJECT_ID}/locations/${REGION}/authProviders/${BQ_AUTH_PROVIDER}" \
-      --auth-provider-binding-scopes="https://www.googleapis.com/auth/bigquery"
+      --auth-provider-binding-scopes="https://www.googleapis.com/auth/bigquery.readonly"
   fi
 else
   echo "==> Skipping BigQuery OneMCP 3LO binding (set BQ_AUTH_PROVIDER=<provider-id> once OAuth 2.0 Web Client is configured)"
