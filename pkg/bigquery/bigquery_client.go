@@ -33,13 +33,13 @@ type Loader interface {
 	InsertTransactions(ctx context.Context, datasetName, tableName string, rows []TransactionRecord) error
 }
 
-// Runner is an interface for BigQuery execution and loading.
+// Runner is an interface for BigQuery transaction queries and ingestion.
 type Runner interface {
-	RunSecureQuery(ctx context.Context, generatedSQL, userID string) ([]map[string]bigquery.Value, error)
+	QueryUserTransactions(ctx context.Context, userID string, limit int) ([]map[string]bigquery.Value, error)
 	InsertTransactions(ctx context.Context, datasetName, tableName string, rows []TransactionRecord) error
 }
 
-// BigQueryRunner handles running generated SQL safely and inserting rows.
+// BigQueryRunner executes fixed, parameterized BigQuery transaction queries and streaming inserts.
 type BigQueryRunner struct {
 	client *bigquery.Client
 }
@@ -80,29 +80,31 @@ func (r *BigQueryRunner) InsertTransactions(ctx context.Context, datasetName, ta
 	return nil
 }
 
-// RunSecureQuery enforces row-level user_id scoping and byte ceilings, and executes the query
-func (r *BigQueryRunner) RunSecureQuery(ctx context.Context, generatedSQL, userID string) ([]map[string]bigquery.Value, error) {
-	ctx, span := tracer.Start(ctx, "bigquery.RunSecureQuery", trace.WithAttributes(attribute.String("user_id", userID)))
+const userTransactionsSQL = `SELECT transaction_date, amount, description, normalized_category
+FROM portfolio_copilot.checking_transactions
+WHERE user_id = @user_id
+ORDER BY transaction_date DESC
+LIMIT @limit`
+
+// QueryUserTransactions runs a fixed, parameterized query scoped strictly to userID
+// with a MaxBytesBilled ceiling.
+func (r *BigQueryRunner) QueryUserTransactions(ctx context.Context, userID string, limit int) ([]map[string]bigquery.Value, error) {
+	ctx, span := tracer.Start(ctx, "bigquery.QueryUserTransactions", trace.WithAttributes(attribute.String("user_id", userID)))
 	defer span.End()
 
-	// Let PrepareSecureSQL handle the constraints and rewriting
-	secureSQL, params, err := PrepareSecureSQL(generatedSQL, userID)
-	if err != nil {
+	if err := ValidateUserID(userID); err != nil {
 		span.RecordError(err)
-		return nil, fmt.Errorf("invalid query: %w", err)
+		return nil, err
+	}
+	if r.client == nil {
+		return nil, fmt.Errorf("bigquery client is not initialized")
 	}
 
-	q := r.client.Query(secureSQL)
-
-	// Set parameters
+	q := r.client.Query(userTransactionsSQL)
 	q.Parameters = []bigquery.QueryParameter{
-		{
-			Name:  "user_id",
-			Value: params["user_id"],
-		},
+		{Name: "user_id", Value: userID},
+		{Name: "limit", Value: normalizeQueryLimit(limit)},
 	}
-
-	// Set byte-scan ceiling to prevent full-table scans
 	q.MaxBytesBilled = MaxBytesBilled
 
 	it, err := q.Read(ctx)

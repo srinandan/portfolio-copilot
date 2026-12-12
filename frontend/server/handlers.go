@@ -233,7 +233,7 @@ func (s *Server) computeSpendingReportFromBQ(ctx context.Context, userID string)
 	if s.BQRunner == nil {
 		return nil
 	}
-	rows, err := s.BQRunner.RunSecureQuery(ctx, "SELECT transaction_date, amount, description, normalized_category FROM checking_transactions ORDER BY transaction_date DESC LIMIT 500", userID)
+	rows, err := s.BQRunner.QueryUserTransactions(ctx, userID, 500)
 	if err != nil {
 		slog.WarnContext(ctx, "Failed to compute live spending report from BigQuery", "user_id", userID, "error", err)
 		return nil
