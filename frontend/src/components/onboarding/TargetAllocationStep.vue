@@ -165,9 +165,9 @@ const props = withDefaults(
   }>(),
   {
     initialBands: () => [
-      { asset_class: 'Equities (US & Global)', target_percent: 60, min_percent: 50, max_percent: 70 },
-      { asset_class: 'Fixed Income (Bonds)', target_percent: 30, min_percent: 20, max_percent: 40 },
-      { asset_class: 'Cash & Equivalents', target_percent: 10, min_percent: 5, max_percent: 15 }
+      { asset_class: 'Equity', target_percent: 60, min_percent: 50, max_percent: 70 },
+      { asset_class: 'Bonds', target_percent: 30, min_percent: 20, max_percent: 40 },
+      { asset_class: 'Cash', target_percent: 10, min_percent: 5, max_percent: 15 }
     ]
   }
 );

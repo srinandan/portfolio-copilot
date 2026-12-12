@@ -81,8 +81,8 @@ func (c *Client) AppendAuditLog(ctx context.Context, entry *contracts.AuditLogEn
 }
 
 // UpdateIPS implements the IPS versioning invariant.
-// It ensures there is exactly one active version per ips_id.
-// When adding a new version, the previous active version is marked as superseded.
+// It ensures there is at most one active IPS per user.
+// When adding a new version, any previously active IPS for that user is marked as superseded.
 func (c *Client) UpdateIPS(ctx context.Context, newIPS *contracts.InvestmentPolicyStatement) error {
 	if newIPS == nil {
 		return fmt.Errorf("newIPS is nil")
@@ -101,41 +101,37 @@ func (c *Client) UpdateIPS(ctx context.Context, newIPS *contracts.InvestmentPoli
 	newDocRef := c.fs.Collection(collectionIPS).Doc(newDocID)
 
 	err := c.fs.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
-		// 1. Find the currently active IPS for this ips_id
+		// 1. Find any currently active IPS for this user so a user can never
+		// accumulate multiple active IPS documents across onboarding and uploads.
 		query := c.fs.Collection(collectionIPS).
-			Where("ips_id", "==", newIPS.IPSID).
-			Where("status", "==", contracts.IPSStatusActive).
-			Limit(1)
+			Where("user_id", "==", newIPS.UserID).
+			Where("status", "==", contracts.IPSStatusActive)
 
 		docs, err := tx.Documents(query).GetAll()
 		if err != nil {
 			return fmt.Errorf("failed to query active IPS: %w", err)
 		}
 
-		if len(docs) > 1 {
-			// This shouldn't happen if the invariant was always respected, but guard against it.
-			return fmt.Errorf("invariant violated: found multiple active IPS documents for ips_id %s", newIPS.IPSID)
-		}
+		if len(docs) > 0 {
+			for _, oldDoc := range docs {
+				if oldDoc.Ref.ID == newDocID {
+					continue
+				}
+				var oldIPS contracts.InvestmentPolicyStatement
+				if err := oldDoc.DataTo(&oldIPS); err != nil {
+					return fmt.Errorf("failed to parse existing IPS: %w", err)
+				}
 
-		if len(docs) == 1 {
-			// There's an active IPS, supersede it
-			oldDoc := docs[0]
-			var oldIPS contracts.InvestmentPolicyStatement
-			if err := oldDoc.DataTo(&oldIPS); err != nil {
-				return fmt.Errorf("failed to parse existing IPS: %w", err)
-			}
+				oldIPS.Status = contracts.IPSStatusSuperseded
+				oldIPS.SupersededBy = &newDocID
 
-			// Prepare the update
-			oldIPS.Status = contracts.IPSStatusSuperseded
-			oldIPS.SupersededBy = &newDocID
+				if err := validate(c.ipsSchema, &oldIPS); err != nil {
+					return fmt.Errorf("modified old IPS fails validation: %w", err)
+				}
 
-			// Validate the modified old document before saving
-			if err := validate(c.ipsSchema, &oldIPS); err != nil {
-				return fmt.Errorf("modified old IPS fails validation: %w", err)
-			}
-
-			if err := tx.Set(oldDoc.Ref, oldIPS); err != nil {
-				return fmt.Errorf("failed to supersede old IPS: %w", err)
+				if err := tx.Set(oldDoc.Ref, oldIPS); err != nil {
+					return fmt.Errorf("failed to supersede old IPS: %w", err)
+				}
 			}
 		} else {
 			// Initial case: no active IPS exists.

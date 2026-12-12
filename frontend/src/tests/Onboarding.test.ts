@@ -53,16 +53,19 @@ describe('Goals & Onboarding Interview (Issue #28 / S1)', () => {
 
     it('returns valid default allocation bands for all tiers', () => {
       const cons = getDefaultAllocationBands('conservative');
+      expect(cons.map(b => b.asset_class)).toEqual(['Equity', 'Bonds', 'Cash']);
       expect(cons[0].target_percent).toBe(30);
       expect(cons[0].min_percent).toBe(20);
       expect(cons[0].max_percent).toBe(40);
 
       const mod = getDefaultAllocationBands('moderate');
+      expect(mod.map(b => b.asset_class)).toEqual(['Equity', 'Bonds', 'Cash']);
       expect(mod[0].target_percent).toBe(60);
       expect(mod[0].min_percent).toBe(50);
       expect(mod[0].max_percent).toBe(70);
 
       const agg = getDefaultAllocationBands('aggressive');
+      expect(agg.map(b => b.asset_class)).toEqual(['Equity', 'Bonds', 'Cash']);
       expect(agg[0].target_percent).toBe(85);
       expect(agg[0].min_percent).toBe(75);
       expect(agg[0].max_percent).toBe(95);
@@ -167,9 +170,9 @@ describe('Goals & Onboarding Interview (Issue #28 / S1)', () => {
       const { emitted } = render(TargetAllocationStep, {
         props: {
           initialBands: [
-            { asset_class: 'Equities (US & Global)', target_percent: 60, min_percent: 50, max_percent: 70 },
-            { asset_class: 'Fixed Income (Bonds)', target_percent: 30, min_percent: 20, max_percent: 40 },
-            { asset_class: 'Cash & Equivalents', target_percent: 10, min_percent: 5, max_percent: 15 }
+            { asset_class: 'Equity', target_percent: 60, min_percent: 50, max_percent: 70 },
+            { asset_class: 'Bonds', target_percent: 30, min_percent: 20, max_percent: 40 },
+            { asset_class: 'Cash', target_percent: 10, min_percent: 5, max_percent: 15 }
           ]
         }
       });
@@ -247,9 +250,9 @@ describe('Goals & Onboarding Interview (Issue #28 / S1)', () => {
             drawdown_reaction: 'buy_more',
             risk_tolerance: 'aggressive',
             target_bands: [
-              { asset_class: 'Equities (US & Global)', target_percent: 85, min_percent: 75, max_percent: 95 },
-              { asset_class: 'Fixed Income (Bonds)', target_percent: 10, min_percent: 0, max_percent: 20 },
-              { asset_class: 'Cash & Equivalents', target_percent: 5, min_percent: 0, max_percent: 10 }
+              { asset_class: 'Equity', target_percent: 85, min_percent: 75, max_percent: 95 },
+              { asset_class: 'Bonds', target_percent: 10, min_percent: 0, max_percent: 20 },
+              { asset_class: 'Cash', target_percent: 5, min_percent: 0, max_percent: 10 }
             ],
             reserve_months: 6,
             constraints: { concentration_limit_percent: 15, excluded_tickers: [], excluded_sectors: [] },

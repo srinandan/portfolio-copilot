@@ -800,19 +800,19 @@ func (s *Server) HandleUploadDocument(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": errMsg, "document": docItem})
 			return
 		}
-		// Force request identity and namespace ips_id per tenant so two users
-		// uploading the same sample ips.json never collide on ips/ips_demo_001_v1.
+		// Force request identity and reuse any existing active IPS ID (bumping
+		// version) so uploading ips.json always supersedes a prior onboarding or
+		// uploaded IPS cleanly. For a first IPS, namespace ips_id per tenant so
+		// two users uploading the same sample ips.json never collide.
 		ips.UserID = userID
-		if ips.IPSID == "" || !strings.HasPrefix(ips.IPSID, "ips_"+userID) {
-			ips.IPSID = fmt.Sprintf("ips_%s", userID)
-		}
-		if ips.Version < 1 {
-			ips.Version = 1
-		}
 		if existing, gErr := s.Store.GetActiveIPS(ctx, userID); gErr == nil && existing != nil {
-			if existing.IPSID == ips.IPSID && ips.Version <= existing.Version {
-				ips.Version = existing.Version + 1
+			ips.IPSID = existing.IPSID
+			ips.Version = existing.Version + 1
+		} else {
+			if ips.IPSID == "" || !strings.HasPrefix(ips.IPSID, "ips_"+userID) {
+				ips.IPSID = fmt.Sprintf("ips_%s", userID)
 			}
+			ips.Version = 1
 		}
 		// Integrity floor (SEC-04, #355): reject a defanged-but-schema-valid IPS
 		// here too, so a direct upload can't install a policy that neuters the

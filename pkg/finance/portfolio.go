@@ -10,15 +10,84 @@ import (
 )
 
 var cashAssetClassSynonyms = map[string]bool{
-	"cash":             true,
-	"cash reserves":    true,
-	"cash_reserves":    true,
-	"cash equivalents": true,
-	"cash_equivalents": true,
+	"cash":               true,
+	"cash reserves":      true,
+	"cash_reserves":      true,
+	"cash equivalents":   true,
+	"cash_equivalents":   true,
+	"cash & equivalents": true,
+	"cash/equiv":         true,
+	"money market":       true,
+	"money_market":       true,
+}
+
+var equityAssetClassSynonyms = map[string]bool{
+	"equity":                 true,
+	"equities":               true,
+	"us equity":              true,
+	"us equities":            true,
+	"equities (us & global)": true,
+	"equities (us)":          true,
+	"equities (intl)":        true,
+	"stocks":                 true,
+	"stock":                  true,
+}
+
+var bondAssetClassSynonyms = map[string]bool{
+	"bond":                 true,
+	"bonds":                true,
+	"fixed income":         true,
+	"fixed_income":         true,
+	"fixed income (bonds)": true,
 }
 
 func isCashAssetClass(name string) bool {
 	return cashAssetClassSynonyms[strings.ToLower(strings.TrimSpace(name))]
+}
+
+// canonicalAssetClass maps common brokerage/IPS display labels to a canonical
+// asset-class bucket so holdings labeled "Equity" or "Bonds" align with IPS
+// bands labeled "Equities (US & Global)" or "Fixed Income (Bonds)".
+func canonicalAssetClass(name string) string {
+	norm := strings.ToLower(strings.TrimSpace(name))
+	switch {
+	case cashAssetClassSynonyms[norm]:
+		return "cash"
+	case equityAssetClassSynonyms[norm]:
+		return "equity"
+	case bondAssetClassSynonyms[norm]:
+		return "bonds"
+	default:
+		return norm
+	}
+}
+
+// buildIPSBandResolver builds an exact-first, unambiguous-canonical-fallback
+// lookup from position asset class names to the IPS's declared band labels.
+// When an IPS defines multiple bands in the same canonical bucket (for example,
+// separate "Equities (US)" and "Equities (Intl)" bands), canonical fallback is
+// disabled for that bucket so positions are never assigned ambiguously.
+func buildIPSBandResolver(bands []contracts.AllocationBand) func(string) (string, bool) {
+	exact := make(map[string]string, len(bands))
+	canonical := make(map[string]string, len(bands))
+	canonicalCount := make(map[string]int, len(bands))
+	for _, alloc := range bands {
+		exact[strings.ToLower(strings.TrimSpace(alloc.AssetClass))] = alloc.AssetClass
+		canon := canonicalAssetClass(alloc.AssetClass)
+		canonical[canon] = alloc.AssetClass
+		canonicalCount[canon]++
+	}
+	return func(assetClass string) (string, bool) {
+		norm := strings.ToLower(strings.TrimSpace(assetClass))
+		if target, ok := exact[norm]; ok {
+			return target, true
+		}
+		canon := canonicalAssetClass(assetClass)
+		if canonicalCount[canon] == 1 {
+			return canonical[canon], true
+		}
+		return "", false
+	}
 }
 
 func formatAsOf(t time.Time) string {
@@ -106,9 +175,15 @@ func CalculateDrift(holdings *contracts.HoldingsSnapshot, ips *contracts.Investm
 		}
 	}
 
+	resolveBand := buildIPSBandResolver(ips.TargetAllocation)
+
 	valueByClass := make(map[string]float64, len(holdings.Positions)+1)
 	for _, p := range holdings.Positions {
-		valueByClass[p.AssetClass] += p.MarketValueUSD
+		if targetBand, ok := resolveBand(p.AssetClass); ok {
+			valueByClass[targetBand] += p.MarketValueUSD
+		} else {
+			valueByClass[p.AssetClass] += p.MarketValueUSD
+		}
 	}
 
 	cashMapped := false
