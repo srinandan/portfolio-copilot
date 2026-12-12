@@ -7,6 +7,33 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.7] - 2026-12-12
+
+### Added
+- **Copilot-first multi-turn `/` workspace, elevated HITL cards, and `/api/me` identity** ([ADR-0037](docs/adr/0037-copilot-first-chat-workspace-and-iap-identity.md), #400, #401):
+  - Redesigned `/` (`DashboardView.vue`) into a centered multi-turn Copilot chat workspace under a slim collapsible `PortfolioSummaryBar.vue`, keeping full holdings/drift tables on `/portfolio`.
+  - Upgraded `ApprovalCard.vue` with expanded trade tickets (`Order type`, `Estimated value`), an **Independent Reviewer Verdict** section, and collapsed completed cards with a **Details** toggle.
+  - Added read-only `GET /api/me` (`frontend/server/me.go`, `Cache-Control: no-store`) resolving first name from Firestore `UserProfile.FullName` with IAP email fallback.
+- **End-to-end IAP per-user tenant isolation, 3LO OBO MCP enforcement, BigQuery RLS, and SA-owned testdata** ([ADR-0038](docs/adr/0038-iap-per-user-isolation-obo-mcp-and-bq-rls.md), #402, #403):
+  - Enforced Cloud Run IAP identity (`REQUIRE_IAP=true`) across all `/api/*` routes, deriving canonical `user_id` from Google's immutable `sub`, ignoring client-supplied `user_id`, verifying `action.UserID` ownership in `hitl.go`, namespacing IPS uploads (`ips_<user_id>`), and removing demo fallbacks when Firestore is connected.
+  - Enforced 3LO OBO `Authorization: Bearer` tokens (`ENFORCE_OBO_AUTH=true`) in `pkg/mcpserver/auth.go` via cached Google OIDC `userinfo`, rejecting cross-tenant `user_id` mismatches.
+  - Added `user_email` and Row-Level Access Policies on BigQuery `checking_transactions` and moved seeded fixtures under dedicated zero-privilege `portfolio-copilot-seed-sa`.
+
+### Changed
+- **Upgraded `agent-harness` base runtime to `v0.8.4`:** Bumped `HARNESS_TAG` across `deploy/cloudbuild.copilot.yaml`, `deploy/cloudbuild.reviewer.yaml`, `deploy/Dockerfile.copilot`, `scripts/deploy_copilot_agent.sh`, and `scripts/deploy_reviewer_agent.sh` to pick up `SessionMetadataStore` metadata-only GEAP lookups, Model Armor multi-`Content-Encoding`/JSON object key/HTTP `202` screening, MCP header RFC 7230 validation & dial-time SSRF protection, and Go `1.27.5` / `golang.org/x/net v0.64.0`.
+- **Removed dead NL-to-SQL and legacy files; upgraded Go toolchain (#406, #407):** Removed unused `PrepareSecureSQL` in favor of fixed `QueryUserTransactions`, removed leftover legacy Python/dashboard files, and bumped Go to `1.27.5` and `golang.org/x/net` to `v0.64.0`.
+- **Dedicated GEAP ReasoningEngine preference (#399):** Preferred dedicated `portfolio-copilot` GEAP ReasoningEngine over shared `agent-harness-state` during agent deployment and binding scripts.
+
+### Fixed
+- **Asset-class normalization, per-user active IPS superseding, and UI polish (#404, #405):** Normalized asset-class synonyms across finance/store/frontend, superseded active IPS records per user without clobbering unrelated fields on profile saves, and fixed summary ribbon layout, Documents CSV/JSON format labels, and Spending percentages.
+
+## [0.6] - 2026-12-10
+
+### Added
+- **Unmodified `agent-harness` (`v0.8.3`) + all-Go backend architecture** ([ADR-0034](docs/adr/0034-agent-harness-cloud-run-and-go-core.md), [ADR-0035](docs/adr/0035-readonly-mcp-and-oauth-3lo-bindings.md), [ADR-0036](docs/adr/0036-two-agent-a2a-streaming-and-go-hitl-gate.md), #380–#398):
+  - Replaced the legacy Python ADK / Agent Runtime orchestrator (archived on branch `agent-runtime`, tag `v0.5-agent-runtime-archive`) with `portfolio-copilot-agent` and independent read-only `portfolio-reviewer-agent` layered on `srinandan/agent-harness`, a read-only Go Cloud Run MCP server (`cmd/mcp-server`, `pkg/mcpserver`), and the Go BFF (`frontend/server/`) holding all Firestore writes and Alpaca execution.
+  - Enabled Native Cloud Run IAP, CSRF-protected BFF 3LO OAuth callback proxy (`/auth/callback` -> `/v1/auth/finalize`) with `HttpOnly` cookie auto-resume, zero-`v-html` AST Markdown rendering, and per-skill Agent Registry IAM ACLs.
+
 ## [0.5] - 2026-11-27
 
 ### Added
