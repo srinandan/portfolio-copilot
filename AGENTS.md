@@ -8,7 +8,7 @@ Portfolio Copilot is a personal finance and investment governance reference impl
 
 > **Archive branch:** The legacy Python ADK, Agent Runtime, and Managed Agents implementation lives on branch `agent-runtime` (tag `v0.5-agent-runtime-archive`). Do not re-introduce Python orchestrator or Agent Runtime code on `main`.
 
-Read [`docs/spec/00-overview.md`](docs/spec/00-overview.md) and [ADR-0034](docs/adr/0034-agent-harness-cloud-run-and-go-core.md), [ADR-0035](docs/adr/0035-readonly-mcp-and-oauth-3lo-bindings.md), and [ADR-0036](docs/adr/0036-two-agent-a2a-streaming-and-go-hitl-gate.md) before making architectural changes.
+Read [`docs/spec/00-overview.md`](docs/spec/00-overview.md) and [ADR-0034](docs/adr/0034-agent-harness-cloud-run-and-go-core.md), [ADR-0035](docs/adr/0035-readonly-mcp-and-oauth-3lo-bindings.md), [ADR-0036](docs/adr/0036-two-agent-a2a-streaming-and-go-hitl-gate.md), [ADR-0038](docs/adr/0038-iap-per-user-isolation-obo-mcp-and-bq-rls.md), and [ADR-0039](docs/adr/0039-adversarial-logged-in-user-hardening-and-reviewer-scope-tokens.md) before making architectural changes.
 
 ## Skills Directories
 
