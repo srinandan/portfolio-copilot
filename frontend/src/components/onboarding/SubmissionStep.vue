@@ -126,7 +126,7 @@
       </div>
       <p class="font-sans text-meta max-w-[65ch]">
         {{
-          submitting ? 'Writing InvestmentPolicyStatement and LiabilitiesSnapshot to Firestore.' :
+          submitting ? 'Saving your Investment Policy Statement and liabilities to your account.' :
           submissionSuccess ? 'Your policy reference plan is now active. All portfolio reviews, drift checks, and proposed actions validate against this IPS.' :
           submissionError
         }}

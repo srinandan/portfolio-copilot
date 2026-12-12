@@ -7,10 +7,13 @@ describe('UploadDropzone.vue', () => {
     cleanup();
   });
 
-  it('renders dropzone instructions and privacy badge', () => {
-    render(UploadDropzone);
+  it('renders dropzone instructions and privacy badge without leaking backend store names', () => {
+    const { container } = render(UploadDropzone);
     expect(screen.getByText('Drop File Here')).toBeDefined();
     expect(screen.getByText(/Validation & Privacy:/i)).toBeDefined();
+    expect(container.textContent).not.toMatch(/bigquery|firestore/i);
+    expect(screen.getByText(/Checking \/ Card Transactions \(CSV\)/)).toBeDefined();
+    expect(screen.getByText(/Brokerage Holdings Snapshot \(JSON\)/)).toBeDefined();
   });
 
   it('updates filename display and emits file-selected event when file is selected via input', async () => {

@@ -35,8 +35,8 @@ describe('PortfolioSummaryBar.vue', () => {
 
     expect(screen.getByTestId('summary-net-worth').textContent).toContain('$1,248,500.00');
     expect(screen.getByTestId('summary-cash').textContent).toContain('$62,400.00');
-    expect(screen.getByText('Asset Allocation')).toBeDefined();
-    expect(screen.getByText('Current mix')).toBeDefined();
+    expect(screen.getByText('Asset allocation')).toBeDefined();
+    expect(screen.getByText(/As of Oct 24, 2026|Current mix/)).toBeDefined();
     expect(screen.getByTestId('btn-toggle-holdings').textContent).toContain('Holdings (2)');
     expect(screen.queryByTestId('holdings-drawer')).toBeNull();
   });

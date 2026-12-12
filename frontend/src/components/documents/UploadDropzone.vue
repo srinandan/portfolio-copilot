@@ -9,38 +9,22 @@
     </div>
 
     <div class="p-lg flex flex-col gap-md">
-      <div class="grid grid-cols-1 md:grid-cols-2 gap-md">
-        <div class="flex flex-col gap-1.5">
-          <label for="document-type-select" class="font-sans text-meta font-medium text-on-surface-variant">
-            Document type
-          </label>
-          <select
-            id="document-type-select"
-            v-model="documentType"
-            class="bg-surface text-on-surface border border-outline-variant rounded-md px-3 py-2 text-body font-sans transition-colors duration-200 ease-desk focus:bg-surface-container-lowest"
-            data-testid="account-type-select"
-            @change="selectedFile = null"
-          >
-            <option value="transactions">Checking / Card Transactions (CSV to BigQuery)</option>
-            <option value="holdings">Brokerage Holdings Snapshot (JSON to Firestore)</option>
-            <option value="liabilities">Debts &amp; Liabilities (JSON to Firestore)</option>
-            <option value="ips">Investment Policy Statement (JSON to Firestore)</option>
-          </select>
-        </div>
-
-        <div v-if="documentType === 'transactions'" class="flex flex-col gap-1.5">
-          <label for="target-table-select" class="font-sans text-meta font-medium text-on-surface-variant">
-            Target BigQuery table
-          </label>
-          <select
-            id="target-table-select"
-            v-model="targetTable"
-            class="bg-surface text-on-surface border border-outline-variant rounded-md px-3 py-2 text-body font-sans transition-colors duration-200 ease-desk focus:bg-surface-container-lowest"
-            data-testid="target-table-select"
-          >
-            <option value="checking_transactions">checking_transactions</option>
-          </select>
-        </div>
+      <div class="flex flex-col gap-1.5 max-w-[28rem]">
+        <label for="document-type-select" class="font-sans text-meta font-medium text-on-surface-variant">
+          Document type
+        </label>
+        <select
+          id="document-type-select"
+          v-model="documentType"
+          class="bg-surface text-on-surface border border-outline-variant rounded-md px-3 py-2 text-body font-sans transition-colors duration-200 ease-desk focus:bg-surface-container-lowest"
+          data-testid="account-type-select"
+          @change="selectedFile = null"
+        >
+          <option value="transactions">Checking / Card Transactions (CSV)</option>
+          <option value="holdings">Brokerage Holdings Snapshot (JSON)</option>
+          <option value="liabilities">Debts &amp; Liabilities (JSON)</option>
+          <option value="ips">Investment Policy Statement (JSON)</option>
+        </select>
       </div>
 
       <div
@@ -85,8 +69,8 @@
         <p class="font-sans text-body text-on-surface-variant mb-4 max-w-[46ch] tabular-nums">
           {{
             selectedFile
-              ? `${(selectedFile.size / 1024 / 1024).toFixed(2)} MB · ${documentType} (${destinationLabel})`
-              : `Accepted format: ${acceptedExtensions} for ${documentTypeLabel}.`
+              ? `${(selectedFile.size / 1024 / 1024).toFixed(2)} MB · ${documentTypeLabel} (${formatLabel})`
+              : `Accepted format: ${formatLabel} (${acceptedExtensions}) for ${documentTypeLabel}.`
           }}
         </p>
         <button
@@ -104,7 +88,7 @@
       </span>
       <p class="font-sans text-meta text-on-surface-variant max-w-[65ch]">
         <span class="font-semibold text-on-surface">Validation &amp; Privacy:</span>
-        Files are strictly validated against authoritative JSON and schema contracts before updating long-term stores.
+        Files are validated against schema contracts before saving to your account.
       </p>
     </div>
   </section>
@@ -121,10 +105,14 @@ const isDragging = ref(false);
 const selectedFile = ref<File | null>(null);
 const fileInputRef = ref<HTMLInputElement | null>(null);
 const documentType = ref<'transactions' | 'holdings' | 'liabilities' | 'ips'>('transactions');
-const targetTable = ref<'checking_transactions'>('checking_transactions');
+const DEFAULT_TRANSACTIONS_TABLE = 'checking_transactions';
 
 const acceptedExtensions = computed(() => {
   return documentType.value === 'transactions' ? '.csv' : '.json';
+});
+
+const formatLabel = computed(() => {
+  return documentType.value === 'transactions' ? 'CSV' : 'JSON';
 });
 
 const documentTypeLabel = computed(() => {
@@ -140,19 +128,6 @@ const documentTypeLabel = computed(() => {
   }
 });
 
-const destinationLabel = computed(() => {
-  switch (documentType.value) {
-    case 'transactions':
-      return `BigQuery: ${targetTable.value}`;
-    case 'holdings':
-      return 'Firestore: holdings/{user_id}';
-    case 'liabilities':
-      return 'Firestore: liabilities/{user_id}';
-    case 'ips':
-      return 'Firestore: ips/{ips_id}';
-  }
-});
-
 function triggerFileInput() {
   fileInputRef.value?.click();
 }
@@ -163,7 +138,7 @@ function handleFile(file: File) {
     'file-selected',
     file,
     documentType.value,
-    documentType.value === 'transactions' ? targetTable.value : undefined
+    documentType.value === 'transactions' ? DEFAULT_TRANSACTIONS_TABLE : undefined
   );
 }
 

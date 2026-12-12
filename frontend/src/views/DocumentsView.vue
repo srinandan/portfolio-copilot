@@ -3,7 +3,7 @@
     <header class="flex flex-col gap-1">
       <h1 class="font-display text-page-title font-medium text-on-background">Documents &amp; File Ingestion</h1>
       <p class="font-sans text-body text-on-surface-variant max-w-[65ch]">
-        Upload bank transactions (CSV) or balance and IPS snapshots (JSON). Every file is validated against schema contracts before writing to BigQuery or Firestore.
+        Upload bank transactions (CSV) or holdings, liabilities, and policy snapshots (JSON). Every file is validated before saving to your account.
       </p>
     </header>
 
@@ -18,8 +18,7 @@
         <div class="font-sans text-body tabular-nums">
           <span class="font-semibold">Ingestion successful:</span>
           Parsed <span class="font-semibold">{{ uploadSuccess.records_parsed ?? 0 }}</span> records from
-          <span class="font-medium">{{ uploadSuccess.filename }}</span> into
-          {{ uploadSuccess.target_table || uploadSuccess.document_type || uploadSuccess.account_type }}.
+          <span class="font-medium">{{ uploadSuccess.filename }}</span> ({{ formatFileType(uploadSuccess) }}).
         </div>
       </div>
       <button
@@ -128,7 +127,7 @@
             <tr class="bg-surface-container-low/50 font-sans text-meta font-medium text-on-surface-variant border-b border-outline-variant">
               <th class="py-2.5 pl-lg pr-4">Filename</th>
               <th class="py-2.5 px-4">Type</th>
-              <th class="py-2.5 px-4">Target</th>
+              <th class="py-2.5 px-4">Format</th>
               <th class="py-2.5 px-4">Size</th>
               <th class="py-2.5 px-4">Status</th>
               <th class="py-2.5 pl-4 pr-lg text-right">Records parsed</th>
@@ -153,7 +152,7 @@
                 {{ doc.document_type || doc.account_type || '--' }}
               </td>
               <td class="py-3 px-4 text-meta text-on-surface-variant">
-                {{ doc.target_table || 'firestore' }}
+                {{ formatFileType(doc) }}
               </td>
               <td class="py-3 px-4 text-meta text-on-surface-variant">
                 {{ formatBytes(doc.size_bytes) }}
@@ -216,6 +215,13 @@ async function onFileSelected(file: File, documentType: string, targetTable?: st
   } finally {
     isUploading.value = false;
   }
+}
+
+function formatFileType(doc: DocumentItem): string {
+  if (doc.filename?.toLowerCase().endsWith('.csv') || doc.document_type === 'transactions') {
+    return 'CSV';
+  }
+  return 'JSON';
 }
 
 function formatBytes(bytes: number): string {

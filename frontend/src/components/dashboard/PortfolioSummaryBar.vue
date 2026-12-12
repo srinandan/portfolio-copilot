@@ -4,85 +4,81 @@
     aria-label="Portfolio summary"
     data-testid="portfolio-summary-bar"
   >
-    <!-- Compact Top Strip -->
-    <div class="px-md py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-md">
-      <!-- Primary Metrics + Inline Allocation Mix -->
-      <div class="flex flex-col sm:flex-row sm:items-center gap-md lg:gap-lg min-w-0 flex-1">
+    <!-- Compact Architectural Summary Ribbon -->
+    <div class="flex flex-col lg:flex-row lg:items-stretch divide-y lg:divide-y-0 lg:divide-x divide-outline-variant">
+      <!-- Primary Monetary Figures: Net Worth & Cash -->
+      <div class="grid grid-cols-2 divide-x divide-outline-variant lg:flex lg:items-stretch lg:shrink-0">
         <!-- Net Worth -->
-        <div class="flex flex-col shrink-0">
-          <span class="font-sans text-meta text-on-surface-variant">Total Net Worth</span>
+        <div class="px-md sm:px-lg py-3.5 flex flex-col justify-center gap-0.5 lg:min-w-[12.5rem]">
+          <span class="font-sans text-meta text-on-surface-variant whitespace-nowrap">Total net worth</span>
           <span
-            class="font-display text-[1.5rem] leading-tight font-medium text-on-surface tabular-nums tracking-tight"
+            class="font-display text-[1.625rem] leading-tight font-medium text-on-surface tabular-nums tracking-tight whitespace-nowrap"
             data-testid="summary-net-worth"
           >
             {{ formattedNetWorth }}
           </span>
         </div>
 
-        <span class="hidden sm:block w-px h-8 bg-outline-variant shrink-0" aria-hidden="true"></span>
-
         <!-- Cash -->
-        <div class="flex flex-col shrink-0">
-          <span class="font-sans text-meta text-on-surface-variant">Cash</span>
+        <div class="px-md sm:px-lg py-3.5 flex flex-col justify-center gap-0.5 lg:min-w-[9.5rem]">
+          <span class="font-sans text-meta text-on-surface-variant whitespace-nowrap">Cash</span>
           <span
-            class="font-sans text-body font-semibold text-on-surface tabular-nums"
+            class="font-sans text-heading font-semibold text-on-surface tabular-nums whitespace-nowrap"
             data-testid="summary-cash"
           >
             {{ formattedCash }}
           </span>
         </div>
-
-        <span class="hidden lg:block w-px h-8 bg-outline-variant shrink-0" aria-hidden="true"></span>
-
-        <!-- Compact Allocation Bar & Inline Legend -->
-        <div class="flex flex-col gap-1.5 min-w-0 flex-1 lg:max-w-md">
-          <div class="flex items-baseline justify-between gap-sm">
-            <span class="font-sans text-meta text-on-surface-variant">Asset Allocation</span>
-            <span class="font-sans text-meta text-on-surface-variant tabular-nums">
-              {{ hasLiveHoldings ? 'Current mix' : 'No holdings yet' }}
-            </span>
-          </div>
-          <div
-            class="h-2 w-full flex rounded-full overflow-hidden bg-surface-container-low gap-[2px]"
-            role="img"
-            aria-label="Asset allocation breakdown"
-          >
-            <div
-              v-for="item in allocations"
-              :key="item.label"
-              :class="[item.colorClass, 'h-full transition-[width] duration-200 ease-desk first:rounded-l-full last:rounded-r-full']"
-              :style="{ width: `${item.percent}%` }"
-              :title="`${item.label}: ${item.percent}%`"
-            ></div>
-          </div>
-          <div v-if="allocations.length > 0" class="flex flex-wrap items-center gap-x-3 gap-y-0.5 tabular-nums">
-            <span
-              v-for="item in allocations.slice(0, 4)"
-              :key="item.label"
-              class="inline-flex items-center gap-1.5 font-sans text-meta text-on-surface-variant"
-            >
-              <span :class="['w-2 h-2 rounded-sm shrink-0', item.colorClass]" aria-hidden="true"></span>
-              <span class="truncate max-w-[14ch]">{{ item.label }}</span>
-              <span class="font-medium text-on-surface">{{ item.percent }}%</span>
-            </span>
-          </div>
-          <p v-else class="font-sans text-meta text-on-surface-variant">
-            Upload holdings on
-            <a
-              href="/documents"
-              class="font-medium text-primary hover:text-primary-fixed underline underline-offset-2"
-              @click="navigateTo($event, '/documents')"
-            >Documents</a>
-            to populate your portfolio.
-          </p>
-        </div>
       </div>
 
-      <!-- Strip Actions: Collapsible Holdings Drawer + Full Portfolio Link -->
-      <div class="flex items-center justify-between sm:justify-end gap-3 shrink-0 pt-2 lg:pt-0 border-t lg:border-t-0 border-outline-variant/60">
+      <!-- Center Flexible Track: Segmented Asset Allocation Bar & Legend -->
+      <div class="px-md sm:px-lg py-3.5 flex flex-col justify-center gap-2 min-w-0 flex-1">
+        <div class="flex items-baseline justify-between gap-md">
+          <span class="font-sans text-meta text-on-surface-variant whitespace-nowrap">Asset allocation</span>
+          <span class="font-sans text-meta text-on-surface-variant tabular-nums whitespace-nowrap">
+            {{ hasLiveHoldings ? (formattedAsOf || 'Current mix') : 'No holdings yet' }}
+          </span>
+        </div>
+        <div
+          class="h-2.5 w-full flex rounded-full overflow-hidden bg-surface-container-low gap-[2px]"
+          role="img"
+          aria-label="Asset allocation breakdown"
+        >
+          <div
+            v-for="item in allocations"
+            :key="item.label"
+            :class="[item.colorClass, 'h-full transition-[width] duration-200 ease-desk first:rounded-l-full last:rounded-r-full']"
+            :style="{ width: `${item.percent}%` }"
+            :title="`${item.label}: ${item.percent}%`"
+          ></div>
+        </div>
+        <div v-if="allocations.length > 0" class="flex flex-wrap items-center gap-x-5 gap-y-1 tabular-nums">
+          <span
+            v-for="item in allocations.slice(0, 4)"
+            :key="item.label"
+            class="inline-flex items-center gap-1.5 font-sans text-meta text-on-surface-variant whitespace-nowrap"
+          >
+            <span :class="['w-2.5 h-2.5 rounded-sm shrink-0', item.colorClass]" aria-hidden="true"></span>
+            <span>{{ item.label }}</span>
+            <span class="font-semibold text-on-surface">{{ item.percent }}%</span>
+          </span>
+        </div>
+        <p v-else class="font-sans text-meta text-on-surface-variant">
+          Upload holdings on
+          <a
+            href="/documents"
+            class="font-medium text-primary hover:text-primary-fixed underline underline-offset-2"
+            @click="navigateTo($event, '/documents')"
+          >Documents</a>
+          to populate your portfolio.
+        </p>
+      </div>
+
+      <!-- Right Actions: Collapsible Holdings Drawer + Full Portfolio Link -->
+      <div class="px-md sm:px-lg py-3 lg:py-3.5 flex items-center justify-between lg:justify-end gap-4 shrink-0 bg-surface-container-low/25 lg:bg-transparent">
         <button
           type="button"
-          class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-outline-variant bg-surface-container-lowest hover:bg-surface-container-low font-sans text-meta font-medium text-on-surface transition-colors duration-150 ease-desk"
+          class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-outline-variant bg-surface-container-lowest hover:bg-surface-container-low font-sans text-meta font-medium text-on-surface transition-colors duration-150 ease-desk whitespace-nowrap"
           :aria-expanded="isExpanded"
           data-testid="btn-toggle-holdings"
           @click="isExpanded = !isExpanded"
@@ -253,7 +249,7 @@ const allocations = computed(() => {
     buckets[cls] = (buckets[cls] || 0) + positionValue(pos);
   }
   if (props.holdings.cash_usd > 0) {
-    buckets['Cash/Equiv'] = (buckets['Cash/Equiv'] || 0) + props.holdings.cash_usd;
+    buckets['Cash'] = (buckets['Cash'] || 0) + props.holdings.cash_usd;
   }
 
   const total = Object.values(buckets).reduce((sum, v) => sum + v, 0);
