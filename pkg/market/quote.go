@@ -22,6 +22,12 @@ type QuoteProvider interface {
 	GetQuote(ctx context.Context, ticker string) (float64, error)
 }
 
+// CredentialedQuoteProvider fetches a live trade price using caller-supplied
+// per-user brokerage credentials, never falling back to synthetic mock quotes.
+type CredentialedQuoteProvider interface {
+	GetQuoteWithCredentials(ctx context.Context, ticker, apiKeyID, apiSecret string) (float64, error)
+}
+
 // AlpacaQuoteConfig configures an AlpacaQuoteClient.
 type AlpacaQuoteConfig struct {
 	APIKeyID          string
@@ -85,17 +91,35 @@ func (c *AlpacaQuoteClient) GetQuote(ctx context.Context, ticker string) (float6
 	return 0, fmt.Errorf("fetch live quote for %s: %w", symbol, err)
 }
 
+// GetQuoteWithCredentials fetches a strictly live trade price using explicit per-user
+// credentials. Unlike GetQuote, it never falls back to finance.MockQuote.
+func (c *AlpacaQuoteClient) GetQuoteWithCredentials(ctx context.Context, ticker, apiKeyID, apiSecret string) (float64, error) {
+	symbol := strings.ToUpper(strings.TrimSpace(ticker))
+	if symbol == "" {
+		return 0, fmt.Errorf("ticker must not be empty")
+	}
+	price, err := c.fetchLiveQuoteWithCredentials(ctx, symbol, strings.TrimSpace(apiKeyID), strings.TrimSpace(apiSecret))
+	if err != nil {
+		return 0, fmt.Errorf("fetch live quote for %s: %w", symbol, err)
+	}
+	return price, nil
+}
+
 func (c *AlpacaQuoteClient) fetchLiveQuote(ctx context.Context, symbol string) (float64, error) {
-	if c.apiKeyID == "" || c.apiSecret == "" {
-		return 0, fmt.Errorf("Alpaca credentials not set (ALPACA_API_KEY_ID / ALPACA_API_SECRET)")
+	return c.fetchLiveQuoteWithCredentials(ctx, symbol, c.apiKeyID, c.apiSecret)
+}
+
+func (c *AlpacaQuoteClient) fetchLiveQuoteWithCredentials(ctx context.Context, symbol, key, secret string) (float64, error) {
+	if key == "" || secret == "" {
+		return 0, fmt.Errorf("live market quote unavailable: connect your Alpaca paper API key in Profile (/profile?tab=brokerage) or specify a limit order with limit_price_usd")
 	}
 	endpoint := fmt.Sprintf("%s/v2/stocks/%s/trades/latest", c.baseURL, url.PathEscape(symbol))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return 0, err
 	}
-	req.Header.Set("APCA-API-KEY-ID", c.apiKeyID)
-	req.Header.Set("APCA-API-SECRET-KEY", c.apiSecret)
+	req.Header.Set("APCA-API-KEY-ID", key)
+	req.Header.Set("APCA-API-SECRET-KEY", secret)
 	req.Header.Set("Accept", "application/json")
 
 	resp, err := c.httpClient.Do(req)

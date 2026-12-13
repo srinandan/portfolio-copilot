@@ -232,4 +232,37 @@ func TestAlpacaQuoteClient(t *testing.T) {
 			t.Fatal("expected error when fallback disabled")
 		}
 	})
+
+	t.Run("GetQuoteWithCredentials uses explicit creds and never falls back to mock", func(t *testing.T) {
+		var gotKey, gotSecret string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotKey = r.Header.Get("APCA-API-KEY-ID")
+			gotSecret = r.Header.Get("APCA-API-SECRET-KEY")
+			if gotKey == "bad-key" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(`{"symbol":"SPY","trade":{"p":590.25}}`))
+		}))
+		defer srv.Close()
+
+		c := NewAlpacaQuoteClient(AlpacaQuoteConfig{
+			BaseURL:           srv.URL,
+			AllowMockFallback: true, // even if true, GetQuoteWithCredentials must never mock
+			HTTPClient:        srv.Client(),
+		})
+		price, err := c.GetQuoteWithCredentials(context.Background(), "spy", "user-pk", "user-sec")
+		if err != nil || price != 590.25 {
+			t.Fatalf("expected 590.25, got %v (err=%v)", price, err)
+		}
+		if gotKey != "user-pk" || gotSecret != "user-sec" {
+			t.Fatalf("unexpected headers: key=%q secret=%q", gotKey, gotSecret)
+		}
+		if _, err := c.GetQuoteWithCredentials(context.Background(), "SPY", "bad-key", "sec"); err == nil {
+			t.Fatal("expected GetQuoteWithCredentials to fail closed on upstream 401")
+		}
+		if _, err := c.GetQuoteWithCredentials(context.Background(), "SPY", "", ""); err == nil {
+			t.Fatal("expected GetQuoteWithCredentials to fail closed on empty creds")
+		}
+	})
 }

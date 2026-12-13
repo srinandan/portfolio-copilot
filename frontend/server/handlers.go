@@ -130,7 +130,10 @@ func NewServer() *Server {
 		fundamentalsProvider = market.NewMockFundamentalsProvider(nil)
 		slog.Info("No SEC_EDGAR_USER_AGENT configured; using MockFundamentalsProvider for dev/test")
 	}
-	quoteProvider := market.NewAlpacaQuoteClient(market.AlpacaQuoteConfig{AllowMockFallback: true})
+	requireIAP := strings.EqualFold(strings.TrimSpace(os.Getenv("REQUIRE_IAP")), "true")
+	// In production (REQUIRE_IAP=true), never silently fall back to synthetic $100 mock quotes:
+	// market-order valuation must use live BYO Alpaca quotes or fail closed (issue #420).
+	quoteProvider := market.NewAlpacaQuoteClient(market.AlpacaQuoteConfig{AllowMockFallback: !requireIAP})
 	alpacaExec, err := alpaca.NewPaperExecutor(alpaca.Config{})
 	if err != nil {
 		slog.Warn("Failed to initialize Alpaca paper executor", "error", err)

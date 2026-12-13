@@ -60,7 +60,7 @@ func (s *Server) HandleAnalyzeEquity(ctx *gin.Context) {
 		return
 	}
 	if snapshot.LatestPriceUSD == nil && s.Quotes != nil {
-		price, qErr := s.Quotes.GetQuote(reqCtx, ticker)
+		price, qErr := s.fetchAuthoritativeQuote(reqCtx, validUID, ticker)
 		if qErr != nil {
 			slog.WarnContext(reqCtx, "no live quote available; DCF verdict will be unknown", "ticker", ticker, "error", qErr)
 		} else {

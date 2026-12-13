@@ -23,6 +23,7 @@ import (
 	"google.golang.org/api/idtoken"
 	"portfolio-copilot/pkg/contracts"
 	"portfolio-copilot/pkg/finance"
+	"portfolio-copilot/pkg/market"
 )
 
 // PlanRequest is the JSON body the Vue SPA POSTs to /api/plan and /api/plan/resume.
@@ -552,6 +553,22 @@ func (s *Server) HandlePlanA2A(ctx *gin.Context, req PlanRequest) {
 	}
 }
 
+// fetchAuthoritativeQuote retrieves a live quote for ticker, preferring the user's
+// decrypted BYO Alpaca credentials when connected and falling back to s.Quotes.GetQuote.
+func (s *Server) fetchAuthoritativeQuote(ctx context.Context, userID, ticker string) (float64, error) {
+	if s.Quotes == nil {
+		return 0, fmt.Errorf("quote provider is not configured")
+	}
+	if userID != "" && s.brokerEncryptionReady() {
+		if cqp, ok := s.Quotes.(market.CredentialedQuoteProvider); ok {
+			if creds, err := s.resolveUserAlpacaCredentials(ctx, userID); err == nil {
+				return cqp.GetQuoteWithCredentials(ctx, ticker, creds.APIKeyID, creds.APISecret)
+			}
+		}
+	}
+	return s.Quotes.GetQuote(ctx, ticker)
+}
+
 // recomputeActionValuation replaces LLM- or client-supplied notional estimates
 // with server-computed pricing so concentration and approval checks cannot be
 // bypassed via spoofed or omitted estimated_value_usd fields.
@@ -578,7 +595,7 @@ func (s *Server) recomputeActionValuation(ctx context.Context, action *contracts
 		if s.Quotes == nil {
 			return fmt.Errorf("quote provider is not configured; cannot verify market order notional value")
 		}
-		price, err := s.Quotes.GetQuote(ctx, action.Ticker)
+		price, err := s.fetchAuthoritativeQuote(ctx, action.UserID, action.Ticker)
 		if err != nil || price <= 0 {
 			return fmt.Errorf("failed to fetch authoritative quote for %s: %w", action.Ticker, err)
 		}
