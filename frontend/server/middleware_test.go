@@ -161,4 +161,3 @@ func TestSameOriginMiddleware_AndRequireJSON(t *testing.T) {
 		})
 	}
 }
-

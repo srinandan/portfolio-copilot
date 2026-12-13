@@ -23,7 +23,7 @@ help:
 	@echo ""
 	@echo "Testing & Linting:"
 	@echo "  make test                     - Run test suites across Go (cmd, pkg, frontend/server) and Vue"
-	@echo "  make lint                     - Run Go vet and schema-sync checks"
+	@echo "  make lint                     - Run schema-sync, gofmt check, go vet, and golangci-lint (if installed)"
 	@echo "  make check                    - Run all linters and all test suites before push"
 	@echo ""
 	@echo "Cloud Deployment:"
@@ -115,6 +115,20 @@ test: test-go test-frontend
 
 lint:
 	./scripts/sync-schemas.sh --check
+	@go_files=$$(find pkg cmd frontend/server scripts -name '*.go' 2>/dev/null); \
+	if [ -n "$$go_files" ]; then \
+		unformatted=$$(gofmt -l $$go_files); \
+		if [ -n "$$unformatted" ]; then \
+			echo "Unformatted Go files:"; echo "$$unformatted"; exit 1; \
+		fi; \
+	fi
 	go vet ./...
+	@if [ "$${SKIP_GOLANGCI_LINT:-0}" != "1" ]; then \
+		if command -v golangci-lint >/dev/null 2>&1; then \
+			golangci-lint run ./...; \
+		else \
+			echo "golangci-lint not found in PATH; skipping (CI runs golangci-lint v2.16.0)."; \
+		fi; \
+	fi
 
 check: lint test

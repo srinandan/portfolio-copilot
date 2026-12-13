@@ -27,14 +27,14 @@ type W2Employee struct {
 type W2Wages struct {
 	Box1WagesTipsOtherCompUSD     float64  `json:"box1_wages_tips_other_comp_usd" firestore:"box1_wages_tips_other_comp_usd"`
 	Box2FederalIncomeTaxUSD       *float64 `json:"box2_federal_income_tax_withheld_usd,omitempty" firestore:"box2_federal_income_tax_withheld_usd,omitempty"`
-	Box3SocialSecurityWagesUSD     *float64 `json:"box3_social_security_wages_usd,omitempty" firestore:"box3_social_security_wages_usd,omitempty"`
-	Box4SocialSecurityTaxUSD       *float64 `json:"box4_social_security_tax_withheld_usd,omitempty" firestore:"box4_social_security_tax_withheld_usd,omitempty"`
-	Box5MedicareWagesTipsUSD       *float64 `json:"box5_medicare_wages_and_tips_usd,omitempty" firestore:"box5_medicare_wages_and_tips_usd,omitempty"`
-	Box6MedicareTaxWithheldUSD     *float64 `json:"box6_medicare_tax_withheld_usd,omitempty" firestore:"box6_medicare_tax_withheld_usd,omitempty"`
-	Box7SocialSecurityTipsUSD      *float64 `json:"box7_social_security_tips_usd,omitempty" firestore:"box7_social_security_tips_usd,omitempty"`
-	Box8AllocatedTipsUSD           *float64 `json:"box8_allocated_tips_usd,omitempty" firestore:"box8_allocated_tips_usd,omitempty"`
-	Box10DependentCareBenefitsUSD  *float64 `json:"box10_dependent_care_benefits_usd,omitempty" firestore:"box10_dependent_care_benefits_usd,omitempty"`
-	Box11NonqualifiedPlansUSD      *float64 `json:"box11_nonqualified_plans_usd,omitempty" firestore:"box11_nonqualified_plans_usd,omitempty"`
+	Box3SocialSecurityWagesUSD    *float64 `json:"box3_social_security_wages_usd,omitempty" firestore:"box3_social_security_wages_usd,omitempty"`
+	Box4SocialSecurityTaxUSD      *float64 `json:"box4_social_security_tax_withheld_usd,omitempty" firestore:"box4_social_security_tax_withheld_usd,omitempty"`
+	Box5MedicareWagesTipsUSD      *float64 `json:"box5_medicare_wages_and_tips_usd,omitempty" firestore:"box5_medicare_wages_and_tips_usd,omitempty"`
+	Box6MedicareTaxWithheldUSD    *float64 `json:"box6_medicare_tax_withheld_usd,omitempty" firestore:"box6_medicare_tax_withheld_usd,omitempty"`
+	Box7SocialSecurityTipsUSD     *float64 `json:"box7_social_security_tips_usd,omitempty" firestore:"box7_social_security_tips_usd,omitempty"`
+	Box8AllocatedTipsUSD          *float64 `json:"box8_allocated_tips_usd,omitempty" firestore:"box8_allocated_tips_usd,omitempty"`
+	Box10DependentCareBenefitsUSD *float64 `json:"box10_dependent_care_benefits_usd,omitempty" firestore:"box10_dependent_care_benefits_usd,omitempty"`
+	Box11NonqualifiedPlansUSD     *float64 `json:"box11_nonqualified_plans_usd,omitempty" firestore:"box11_nonqualified_plans_usd,omitempty"`
 }
 
 // W2Box12Item represents elective deferrals and benefits reported in Box 12 (e.g. 401k, HSA).
@@ -59,10 +59,10 @@ type W2OtherItem struct {
 
 // W2StateTax represents state wage and tax withholdings (Boxes 15-17).
 type W2StateTax struct {
-	State              string  `json:"state" firestore:"state"`
-	EmployerStateID    string  `json:"employer_state_id,omitempty" firestore:"employer_state_id,omitempty"`
-	StateWagesUSD      float64 `json:"state_wages_usd" firestore:"state_wages_usd"`
-	StateIncomeTaxUSD  float64 `json:"state_income_tax_usd" firestore:"state_income_tax_usd"`
+	State             string  `json:"state" firestore:"state"`
+	EmployerStateID   string  `json:"employer_state_id,omitempty" firestore:"employer_state_id,omitempty"`
+	StateWagesUSD     float64 `json:"state_wages_usd" firestore:"state_wages_usd"`
+	StateIncomeTaxUSD float64 `json:"state_income_tax_usd" firestore:"state_income_tax_usd"`
 }
 
 // W2LocalTax represents local wage and tax withholdings (Boxes 18-20).

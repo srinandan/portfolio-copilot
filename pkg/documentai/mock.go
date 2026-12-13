@@ -68,8 +68,8 @@ func (m *MockW2Parser) ParseW2(ctx context.Context, fileBytes []byte, mimeType s
 			Address:   "1024 Mission Street, San Francisco, CA 94103",
 		},
 		WagesAndCompensation: contracts.W2Wages{
-			Box1WagesTipsOtherCompUSD: 220000.0,
-			Box2FederalIncomeTaxUSD:   &fedTax,
+			Box1WagesTipsOtherCompUSD:  220000.0,
+			Box2FederalIncomeTaxUSD:    &fedTax,
 			Box3SocialSecurityWagesUSD: &ssWages,
 			Box4SocialSecurityTaxUSD:   &ssTax,
 			Box5MedicareWagesTipsUSD:   &medWages,

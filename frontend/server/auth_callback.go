@@ -306,6 +306,7 @@ func (s *Server) HandleAuthCallbackGet(ctx *gin.Context) {
 		return
 	}
 
+	//nolint:gosec // G124: Secure is derived dynamically via isHTTPS so Cloud Run enforces Secure=true while localhost HTTP dev remains usable.
 	http.SetCookie(ctx.Writer, &http.Cookie{
 		Name:     authCallbackCSRFCookie,
 		Value:    csrfToken,
@@ -357,6 +358,7 @@ func (s *Server) HandleAuthCallbackPost(ctx *gin.Context) {
 		return
 	}
 
+	//nolint:gosec // G124: Secure is derived dynamically via isHTTPS so Cloud Run enforces Secure=true while localhost HTTP dev remains usable.
 	http.SetCookie(ctx.Writer, &http.Cookie{
 		Name:     authCallbackCSRFCookie,
 		Value:    "",
@@ -479,6 +481,7 @@ func (s *Server) setAuthResumeCookie(ctx *gin.Context, pending pendingConsent) {
 	if len(signed) > maxAuthResumeCookieLen {
 		return
 	}
+	//nolint:gosec // G124: Secure is derived dynamically via isHTTPS so Cloud Run enforces Secure=true while localhost HTTP dev remains usable.
 	http.SetCookie(ctx.Writer, &http.Cookie{
 		Name:     authResumeCookie,
 		Value:    signed,
@@ -506,6 +509,7 @@ func (s *Server) HandleAuthResume(ctx *gin.Context) {
 		ctx.Status(http.StatusNoContent)
 		return
 	}
+	//nolint:gosec // G124: Secure is derived dynamically via isHTTPS so Cloud Run enforces Secure=true while localhost HTTP dev remains usable.
 	http.SetCookie(ctx.Writer, &http.Cookie{
 		Name:     authResumeCookie,
 		Value:    "",

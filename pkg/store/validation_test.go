@@ -365,6 +365,3 @@ func TestRejectProposedAction_InputValidation(t *testing.T) {
 		})
 	}
 }
-
-
-

@@ -27,16 +27,16 @@ func TestHandleGetMe(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	tests := []struct {
-		name           string
-		query          string
-		headers        map[string]string
-		store          *mockStore
-		nilStore       bool
-		wantStatus     int
-		wantFirstName  string
-		wantFullName   string
-		wantEmail      string
-		wantSource     string
+		name          string
+		query         string
+		headers       map[string]string
+		store         *mockStore
+		nilStore      bool
+		wantStatus    int
+		wantFirstName string
+		wantFullName  string
+		wantEmail     string
+		wantSource    string
 	}{
 		{
 			name: "prefers caller's own profile full_name while surfacing IAP email",

@@ -17,6 +17,7 @@ import (
 
 const (
 	// ReviewerScopeTokenHeader carries an optional BFF-signed scope token for headless reviewer MCP calls.
+	//nolint:gosec // G101: HTTP header name constant, not a hardcoded credential.
 	ReviewerScopeTokenHeader = "X-Reviewer-Scope-Token"
 	defaultScopeTokenTTL     = 5 * time.Minute
 )

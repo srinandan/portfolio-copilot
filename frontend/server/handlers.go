@@ -44,12 +44,12 @@ func validateUserID(userID string) (string, error) {
 
 // Server holds dependencies for HTTP handlers, using interfaces for testability.
 type Server struct {
-	Store          store.Store
-	BQRunner       bigquery.Runner
-	DocAIParser    documentai.Parser
-	Fundamentals   market.FundamentalsProvider
-	Quotes         market.QuoteProvider
-	Alpaca         alpaca.Executor
+	Store            store.Store
+	BQRunner         bigquery.Runner
+	DocAIParser      documentai.Parser
+	Fundamentals     market.FundamentalsProvider
+	Quotes           market.QuoteProvider
+	Alpaca           alpaca.Executor
 	Agent            *A2AClient
 	Reviewer         *A2AClient
 	ReviewerScopeKey []byte
@@ -76,7 +76,9 @@ func NewServer() *Server {
 		// store.NewClient reads PROJECT_ID from the environment; set it once at server initialization
 		// if not already present.
 		if os.Getenv("PROJECT_ID") == "" {
-			os.Setenv("PROJECT_ID", projectID)
+			if err := os.Setenv("PROJECT_ID", projectID); err != nil {
+				slog.Warn("Failed to set PROJECT_ID environment variable", "error", err)
+			}
 		}
 		client, err := store.NewClient(ctx)
 		if err != nil {
@@ -1281,8 +1283,4 @@ func defaultUserProfile() *contracts.UserProfile {
 		FinancialGoalsNotes:      "Build a $1.5M nest egg for retirement by 2041 and maintain 6 months of liquid emergency reserves.",
 		UpdatedAt:                "2026-08-01T00:00:00Z",
 	}
-}
-
-func ptrString(s string) *string {
-	return &s
 }

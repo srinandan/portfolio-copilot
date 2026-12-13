@@ -129,7 +129,7 @@ func (c *AlpacaQuoteClient) fetchLiveQuoteWithCredentials(ctx context.Context, s
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return 0, fmt.Errorf("Alpaca data API returned status %d", resp.StatusCode)
+		return 0, fmt.Errorf("alpaca data API returned status %d", resp.StatusCode)
 	}
 	var payload struct {
 		Trade struct {
@@ -140,7 +140,7 @@ func (c *AlpacaQuoteClient) fetchLiveQuoteWithCredentials(ctx context.Context, s
 		return 0, fmt.Errorf("decode Alpaca quote JSON: %w", err)
 	}
 	if payload.Trade.Price <= 0 {
-		return 0, fmt.Errorf("Alpaca returned non-positive price (%g) for %s", payload.Trade.Price, symbol)
+		return 0, fmt.Errorf("alpaca returned non-positive price (%g) for %s", payload.Trade.Price, symbol)
 	}
 	return payload.Trade.Price, nil
 }

@@ -14,16 +14,16 @@ func TestW2Document_JSONRoundtrip(t *testing.T) {
 	conf := 0.98
 
 	w2 := W2Document{
-		ID:         "w2-2024-test-1",
-		UserID:     "user-123",
-		TaxYear:    2024,
-		DocumentID: "doc-999",
-		Filename:   "w2_2024.pdf",
-		SizeBytes:  102400,
-		UploadedAt: "2026-08-01T12:00:00Z",
-		ParsedAt:   "2026-08-01T12:00:05Z",
+		ID:              "w2-2024-test-1",
+		UserID:          "user-123",
+		TaxYear:         2024,
+		DocumentID:      "doc-999",
+		Filename:        "w2_2024.pdf",
+		SizeBytes:       102400,
+		UploadedAt:      "2026-08-01T12:00:00Z",
+		ParsedAt:        "2026-08-01T12:00:05Z",
 		ConfidenceScore: &conf,
-		Status:     W2StatusSuccess,
+		Status:          W2StatusSuccess,
 		Employer: &W2Employer{
 			Name:    "Acme Corporation",
 			EIN:     "12-3456789",
@@ -35,8 +35,8 @@ func TestW2Document_JSONRoundtrip(t *testing.T) {
 			Address:   "123 Main St, San Francisco, CA 94105",
 		},
 		WagesAndCompensation: W2Wages{
-			Box1WagesTipsOtherCompUSD: 220000.0,
-			Box2FederalIncomeTaxUSD:   &fedTax,
+			Box1WagesTipsOtherCompUSD:  220000.0,
+			Box2FederalIncomeTaxUSD:    &fedTax,
 			Box3SocialSecurityWagesUSD: &ssWages,
 			Box4SocialSecurityTaxUSD:   &ssTax,
 			Box5MedicareWagesTipsUSD:   &medWages,
