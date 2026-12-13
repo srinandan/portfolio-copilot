@@ -13,7 +13,10 @@ import (
 	"google.golang.org/api/idtoken"
 )
 
-const callerIdentityContextKey = "pc_caller_identity"
+const (
+	callerIdentityContextKey = "pc_caller_identity"
+	expectedIAPIssuer        = "https://cloud.google.com/iap"
+)
 
 // CallerIdentity holds the authoritative tenant identity resolved for a request.
 // When Authenticated is true (derived from Cloud Run IAP), UserID is immutable
@@ -99,6 +102,13 @@ func extractCallerFromIAP(c *gin.Context, jwtAudience string) (CallerIdentity, e
 		payload, err := validateIAPJWT(c.Request.Context(), jwtAssertion, audience)
 		if err != nil {
 			return CallerIdentity{}, err
+		}
+		if payload == nil || payload.Issuer != expectedIAPIssuer {
+			gotIssuer := ""
+			if payload != nil {
+				gotIssuer = payload.Issuer
+			}
+			return CallerIdentity{}, fmt.Errorf("unexpected IAP JWT issuer %q", gotIssuer)
 		}
 		jwtSub := stripIdentityPrefix(payload.Subject)
 		var jwtEmail string

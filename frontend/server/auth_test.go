@@ -94,13 +94,30 @@ func TestIAPIdentityMiddlewareAndTenantIsolation(t *testing.T) {
 		orig := validateIAPJWT
 		defer func() { validateIAPJWT = orig }()
 		validateIAPJWT = func(ctx context.Context, jwtToken, audience string) (*idtoken.Payload, error) {
-			if jwtToken == "good.jwt.token" && audience == "/projects/123/global/backendServices/456" {
+			if audience != "/projects/123/global/backendServices/456" {
+				return nil, errors.New("invalid audience")
+			}
+			switch jwtToken {
+			case "good.jwt.token":
+				return &idtoken.Payload{
+					Issuer:  expectedIAPIssuer,
+					Subject: "999888777",
+					Claims:  map[string]any{"email": "verified@example.com"},
+				}, nil
+			case "accounts.issuer.jwt":
+				return &idtoken.Payload{
+					Issuer:  "https://accounts.google.com",
+					Subject: "999888777",
+					Claims:  map[string]any{"email": "verified@example.com"},
+				}, nil
+			case "empty.issuer.jwt":
 				return &idtoken.Payload{
 					Subject: "999888777",
 					Claims:  map[string]any{"email": "verified@example.com"},
 				}, nil
+			default:
+				return nil, errors.New("invalid signature")
 			}
-			return nil, errors.New("invalid signature")
 		}
 
 		srv := &Server{Store: newMockStore(), RequireIAP: true, IAPJWTAudience: "/projects/123/global/backendServices/456"}
@@ -115,6 +132,24 @@ func TestIAPIdentityMiddlewareAndTenantIsolation(t *testing.T) {
 		r.ServeHTTP(wBad, badReq)
 		if wBad.Code != http.StatusUnauthorized {
 			t.Fatalf("invalid JWT status = %d, want 401", wBad.Code)
+		}
+
+		// Non-IAP issuer (e.g. Google OIDC token with https://accounts.google.com) -> 401
+		wrongIssReq := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+		wrongIssReq.Header.Set("X-Goog-IAP-JWT-Assertion", "accounts.issuer.jwt")
+		wWrongIss := httptest.NewRecorder()
+		r.ServeHTTP(wWrongIss, wrongIssReq)
+		if wWrongIss.Code != http.StatusUnauthorized {
+			t.Fatalf("non-IAP issuer JWT status = %d, want 401", wWrongIss.Code)
+		}
+
+		// Missing issuer -> 401
+		emptyIssReq := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+		emptyIssReq.Header.Set("X-Goog-IAP-JWT-Assertion", "empty.issuer.jwt")
+		wEmptyIss := httptest.NewRecorder()
+		r.ServeHTTP(wEmptyIss, emptyIssReq)
+		if wEmptyIss.Code != http.StatusUnauthorized {
+			t.Fatalf("empty issuer JWT status = %d, want 401", wEmptyIss.Code)
 		}
 
 		// Raw X-Goog-Authenticated-User-ID without JWT fails closed when IAP_JWT_AUDIENCE is configured

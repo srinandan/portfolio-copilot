@@ -62,9 +62,9 @@ func TestSecurityRedTeamSuite(t *testing.T) {
 		}
 		switch jwtToken {
 		case "jwt-user-a":
-			return &idtoken.Payload{Subject: "111111111111111111111", Claims: map[string]any{"email": "usera@example.com"}}, nil
+			return &idtoken.Payload{Issuer: expectedIAPIssuer, Subject: "111111111111111111111", Claims: map[string]any{"email": "usera@example.com"}}, nil
 		case "jwt-user-b":
-			return &idtoken.Payload{Subject: "222222222222222222222", Claims: map[string]any{"email": "userb@example.com"}}, nil
+			return &idtoken.Payload{Issuer: expectedIAPIssuer, Subject: "222222222222222222222", Claims: map[string]any{"email": "userb@example.com"}}, nil
 		default:
 			return nil, fmt.Errorf("invalid signature")
 		}

@@ -87,6 +87,7 @@ describe('Frontend Views', () => {
     expect(authLink.getAttribute('href')).toBe('https://accounts.google.com/o/oauth2/v2/auth?state=xyz');
 
     const stored = JSON.parse(window.localStorage.getItem('pc_pending_auth_resume') || '{}');
+    expect(stored.user_id).toBe('demo_user');
     expect(stored.prompt).toBe('Analyze my portfolio drift');
     expect(stored.session_id).toBe('sess-oauth-1');
     expect(stored.server_name).toBe('portfolio_copilot_mcp');
@@ -96,6 +97,7 @@ describe('Frontend Views', () => {
     window.localStorage.setItem(
       'pc_pending_auth_resume',
       JSON.stringify({
+        user_id: 'demo_user',
         prompt: 'Analyze my portfolio drift',
         session_id: 'sess-oauth-1',
         server_name: 'portfolio_copilot_mcp',
@@ -127,6 +129,68 @@ describe('Frontend Views', () => {
     });
     expect(window.location.search).toBe('');
     expect(window.localStorage.getItem('pc_pending_auth_resume')).toBeNull();
+  });
+
+  it('DashboardView ignores localStorage auth resume entry belonging to another user after identity resolves', async () => {
+    let resolveMe: (v: any) => void = () => {};
+    vi.spyOn(apiService, 'getMe').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveMe = resolve;
+        })
+    );
+    window.localStorage.setItem(
+      'pc_pending_auth_resume',
+      JSON.stringify({
+        user_id: 'user_a',
+        prompt: 'Secret prompt from user A',
+        session_id: 'sess-user-a',
+        server_name: 'portfolio_copilot_mcp',
+        expires_at: Date.now() + 60_000
+      })
+    );
+    window.history.replaceState({}, '', '/?auth_finalized=1&server=portfolio_copilot_mcp');
+
+    const streamPlanSpy = vi.spyOn(apiService, 'streamPlan').mockResolvedValue();
+
+    render(DashboardView);
+
+    // Resolve identity as a different user (user_b) asynchronously.
+    resolveMe({
+      user_id: 'user_b',
+      first_name: 'Blake',
+      full_name: 'Blake Stone',
+      email: 'blake@example.com',
+      source: 'iap'
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('welcome-heading').textContent).toContain('Welcome back, Blake');
+      expect(window.localStorage.getItem('pc_pending_auth_resume')).toBeNull();
+    });
+    expect(streamPlanSpy).not.toHaveBeenCalled();
+  });
+
+  it('DashboardView ignores unscoped localStorage auth resume entry missing user_id', async () => {
+    window.localStorage.setItem(
+      'pc_pending_auth_resume',
+      JSON.stringify({
+        prompt: 'Legacy unscoped prompt',
+        session_id: 'sess-legacy',
+        expires_at: Date.now() + 60_000
+      })
+    );
+    window.history.replaceState({}, '', '/?auth_finalized=1');
+
+    const streamPlanSpy = vi.spyOn(apiService, 'streamPlan').mockResolvedValue();
+
+    render(DashboardView);
+
+    await waitFor(() => {
+      expect(window.location.search).toBe('');
+      expect(window.localStorage.getItem('pc_pending_auth_resume')).toBeNull();
+    });
+    expect(streamPlanSpy).not.toHaveBeenCalled();
   });
 
   it('DashboardView resumes via server auth cookie when returning on a different Cloud Run origin alias', async () => {
@@ -543,6 +607,66 @@ describe('Frontend Views', () => {
       expect.any(Function),
       expect.any(Function)
     );
+  });
+
+  it('DashboardView reverts status and surfaces error when approve streamPlanResume rejects', async () => {
+    vi.spyOn(apiService, 'streamPlanResume').mockRejectedValue(new Error('HTTP 503: upstream unavailable'));
+    await seedApprovalCard();
+
+    await fireEvent.click(screen.getByTestId('btn-approve'));
+
+    await waitFor(() => {
+      expect(screen.getByText(/\[Action Failed\]: HTTP 503: upstream unavailable/)).toBeDefined();
+    });
+    // Action status reverted to pending so approval buttons remain available and no false APPROVED banner appears.
+    expect(screen.getByTestId('btn-approve')).toBeDefined();
+    expect(screen.queryByText(/APPROVED: Execution Triggered/i)).toBeNull();
+    expect(screen.queryByText(/\[Approval Recorded\]/)).toBeNull();
+  });
+
+  it('DashboardView reverts status and surfaces error when reject streamPlanResume rejects or emits SSE error', async () => {
+    vi.spyOn(apiService, 'streamPlanResume').mockRejectedValue(new Error('Network timeout'));
+    await seedApprovalCard();
+
+    await fireEvent.click(screen.getByTestId('btn-reject'));
+
+    await waitFor(() => {
+      expect(screen.getByText(/\[Action Failed\]: Network timeout/)).toBeDefined();
+    });
+    expect(screen.getByTestId('btn-reject')).toBeDefined();
+    expect(screen.queryByText(/REJECTED: Trade Aborted/i)).toBeNull();
+    expect(screen.queryByText(/\[Rejection Recorded\]/)).toBeNull();
+
+    // Also verify SSE stream error reverts status on reject.
+    vi.spyOn(apiService, 'streamPlanResume').mockImplementation(async (_req, onEvent) => {
+      onEvent({ error_message: 'Action ownership mismatch' });
+    });
+    await fireEvent.click(screen.getByTestId('btn-reject'));
+
+    await waitFor(() => {
+      expect(screen.getByText(/\[Error\]: Action ownership mismatch/)).toBeDefined();
+    });
+    expect(screen.getByTestId('btn-reject')).toBeDefined();
+    expect(screen.queryByText(/REJECTED: Trade Aborted/i)).toBeNull();
+  });
+
+  it('DashboardView reverts edited action fields and surfaces error when edit streamPlanResume rejects', async () => {
+    vi.spyOn(apiService, 'streamPlanResume').mockRejectedValue(new Error('HTTP 500: internal server error'));
+    await seedApprovalCard('Original rationale');
+
+    await fireEvent.click(screen.getByTestId('btn-edit'));
+    await fireEvent.update(screen.getByTestId('edit-quantity-input'), '99');
+    await fireEvent.update(screen.getByTestId('edit-rationale-input'), 'Edited rationale');
+    await fireEvent.click(screen.getByText('Save Changes'));
+
+    await waitFor(() => {
+      expect(screen.getByText(/\[Action Failed\]: HTTP 500: internal server error/)).toBeDefined();
+    });
+    // Action quantity and rationale reverted to original values.
+    expect(screen.getByText('20')).toBeDefined();
+    expect(screen.getByText('Original rationale')).toBeDefined();
+    expect(screen.queryByText('Edited rationale')).toBeNull();
+    expect(screen.queryByText(/\[Edit Saved\]/)).toBeNull();
   });
 
   it('PortfolioView renders total value chart and top holdings list', async () => {
