@@ -95,12 +95,14 @@ func (v *GoogleUserInfoVerifier) VerifyAccessToken(ctx context.Context, accessTo
 	}
 	v.mu.RUnlock()
 
+	//nolint:gosec // G704: userInfoURL is a server-configured endpoint constant, not user-controlled input.
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, v.userInfoURL, nil)
 	if err != nil {
 		return CallerPrincipal{}, fmt.Errorf("build userinfo request: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 
+	//nolint:gosec // G704: request targets the server-configured Google userinfo endpoint.
 	resp, err := v.httpClient.Do(req)
 	if err != nil {
 		return CallerPrincipal{}, fmt.Errorf("userinfo request failed: %w", err)

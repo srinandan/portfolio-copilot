@@ -19,7 +19,8 @@ const (
 	collectionDocuments       = "documents"
 	collectionProposedActions = "proposed_actions"
 	collectionUserProfiles    = "user_profiles"
-	collectionBrokerCreds     = "user_broker_credentials"
+	//nolint:gosec // G101: Firestore collection name constant, not a hardcoded credential.
+	collectionBrokerCreds = "user_broker_credentials"
 )
 
 // IsNotFound returns true if the error is a Firestore/gRPC NotFound error.
@@ -337,4 +338,3 @@ func (c *Client) GetBrokerCredentials(ctx context.Context, userID string) (*cont
 	}
 	return &rec, nil
 }
-

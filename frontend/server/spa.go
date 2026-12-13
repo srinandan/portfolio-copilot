@@ -28,6 +28,11 @@ func setupSPARoutes(r *gin.Engine, staticDir string) {
 		slog.Info("no static directory found, SPA serving disabled")
 		return
 	}
+	root, err := os.OpenRoot(staticDir)
+	if err != nil {
+		slog.Warn("failed to open SPA static root; SPA serving disabled", "dir", staticDir, "error", err)
+		return
+	}
 	slog.Info("serving SPA static files", "dir", staticDir)
 
 	r.NoRoute(func(c *gin.Context) {
@@ -39,10 +44,12 @@ func setupSPARoutes(r *gin.Engine, staticDir string) {
 			return
 		}
 
-		cleanPath := filepath.Join(staticDir, filepath.Clean(reqPath))
-		if info, err := os.Stat(cleanPath); err == nil && !info.IsDir() {
-			c.File(cleanPath)
-			return
+		relPath := strings.TrimPrefix(filepath.Clean("/"+reqPath), "/")
+		if relPath != "" && relPath != "." {
+			if info, err := root.Stat(relPath); err == nil && !info.IsDir() {
+				c.FileFromFS(relPath, http.FS(root.FS()))
+				return
+			}
 		}
 
 		// If the requested path has a file extension (e.g. .js, .css, .png) and doesn't exist,
@@ -53,9 +60,8 @@ func setupSPARoutes(r *gin.Engine, staticDir string) {
 		}
 
 		// Client-side routing fallback: serve index.html
-		indexPath := filepath.Join(staticDir, "index.html")
-		if _, err := os.Stat(indexPath); err == nil {
-			c.File(indexPath)
+		if data, err := root.ReadFile("index.html"); err == nil {
+			c.Data(http.StatusOK, "text/html; charset=utf-8", data)
 			return
 		}
 

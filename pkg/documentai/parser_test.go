@@ -166,5 +166,3 @@ func TestParseBox12Entity(t *testing.T) {
 		}
 	}
 }
-
-

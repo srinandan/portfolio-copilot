@@ -72,6 +72,9 @@ jobs:
               frontend/*)
                 frontend=true
                 ;;
+              .golangci.yaml|Makefile)
+                go=true
+                ;;
               .github/workflows/ci.yml)
                 go=true
                 store=true
@@ -100,8 +103,16 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Verify schema sync
-        run: ./scripts/sync-schemas.sh --check
+      - name: Run golangci-lint
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.16.0
+
+      - name: Verify schema sync and Go lint
+        env:
+          DOCUMENT_AI_PROCESSOR_ID: none
+          SKIP_GOLANGCI_LINT: "1"
+        run: make lint
 
       - name: Start Firestore emulator
         if: needs.changes.outputs.store == 'true'
@@ -109,13 +120,12 @@ jobs:
           docker run -d --name firestore-emulator -p 8080:8080 gcr.io/google.com/cloudsdktool/cloud-sdk gcloud emulators firestore start --host-port=0.0.0.0:8080
           sleep 5
 
-      - name: Build, vet, test with coverage
+      - name: Build and test with coverage
         env:
           FIRESTORE_EMULATOR_HOST: ${{ needs.changes.outputs.store == 'true' && 'localhost:8080' || '' }}
         run: |
           go build ./...
-          go vet ./...
-          go test ./... -coverprofile=coverage.out
+          go test -race ./... -coverprofile=coverage.out
           go tool cover -func=coverage.out
 
   frontend:

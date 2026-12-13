@@ -16,7 +16,7 @@ import (
 )
 
 var (
-	errBrokerNotConnected       = errors.New("Alpaca paper API key not connected. Connect your paper trading key in Profile (/profile?tab=brokerage) to execute trades")
+	errBrokerNotConnected       = errors.New("alpaca paper API key not connected: connect your paper trading key in Profile (/profile?tab=brokerage) to execute trades")
 	errBrokerEncryptionDisabled = errors.New("per-user brokerage credential encryption is not configured on this server")
 )
 

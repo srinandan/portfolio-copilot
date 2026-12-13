@@ -77,7 +77,7 @@ func (p *GCPW2Parser) ParseW2(ctx context.Context, fileBytes []byte, mimeType st
 
 	resp, err := p.client.ProcessDocument(ctx, req)
 	if err != nil {
-		return nil, fmt.Errorf("Document AI process request failed: %w", err)
+		return nil, fmt.Errorf("document AI process request failed: %w", err)
 	}
 
 	document := resp.GetDocument()
@@ -89,16 +89,16 @@ func (p *GCPW2Parser) ParseW2(ctx context.Context, fileBytes []byte, mimeType st
 	docID := fmt.Sprintf("w2-%d", time.Now().UnixNano())
 
 	w2 := &contracts.W2Document{
-		ID:         docID,
-		UserID:     userID,
-		TaxYear:    ParseTaxYear(filename, time.Now().Year()-1),
-		Filename:   filename,
-		SizeBytes:  int64(len(fileBytes)),
-		UploadedAt: nowStr,
-		ParsedAt:   nowStr,
-		Status:     contracts.W2StatusSuccess,
-		Employer:   &contracts.W2Employer{},
-		Employee:   &contracts.W2Employee{},
+		ID:          docID,
+		UserID:      userID,
+		TaxYear:     ParseTaxYear(filename, time.Now().Year()-1),
+		Filename:    filename,
+		SizeBytes:   int64(len(fileBytes)),
+		UploadedAt:  nowStr,
+		ParsedAt:    nowStr,
+		Status:      contracts.W2StatusSuccess,
+		Employer:    &contracts.W2Employer{},
+		Employee:    &contracts.W2Employee{},
 		RawEntities: make(map[string]string),
 	}
 

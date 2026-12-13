@@ -641,7 +641,7 @@ func (s *Server) stagePendingProposal(ctx context.Context, userID, sessionID, ta
 		return fmt.Errorf("proposed action %q failed contract validation", action.ActionID)
 	}
 	if s.Store == nil {
-		return fmt.Errorf("Firestore store is not configured")
+		return fmt.Errorf("firestore store is not configured")
 	}
 	if err := s.Store.CreateProposedAction(ctx, action); err != nil {
 		return fmt.Errorf("persist proposed action: %w", err)

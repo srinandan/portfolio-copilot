@@ -94,6 +94,7 @@ func (c *CloudKMSCipher) Encrypt(ctx context.Context, userID string, creds alpac
 		return "", fmt.Errorf("api_key_id and api_secret are required")
 	}
 
+	//nolint:gosec // G117: marshaling transient plaintext strictly for immediate Cloud KMS AEAD encryption.
 	plaintext, err := json.Marshal(clean)
 	if err != nil {
 		return "", fmt.Errorf("marshal broker credentials: %w", err)
@@ -120,7 +121,7 @@ func (c *CloudKMSCipher) Encrypt(ctx context.Context, userID string, creds alpac
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("Cloud KMS encrypt request failed: %w", err)
+		return "", fmt.Errorf("cloud KMS encrypt request failed: %w", err)
 	}
 	defer resp.Body.Close()
 
@@ -129,7 +130,7 @@ func (c *CloudKMSCipher) Encrypt(ctx context.Context, userID string, creds alpac
 		return "", fmt.Errorf("read Cloud KMS encrypt response: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("Cloud KMS encrypt failed (status %d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return "", fmt.Errorf("cloud KMS encrypt failed (status %d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 
 	var decoded struct {
@@ -139,7 +140,7 @@ func (c *CloudKMSCipher) Encrypt(ctx context.Context, userID string, creds alpac
 		return "", fmt.Errorf("decode Cloud KMS encrypt response: %w", err)
 	}
 	if strings.TrimSpace(decoded.Ciphertext) == "" {
-		return "", fmt.Errorf("Cloud KMS encrypt response missing ciphertext")
+		return "", fmt.Errorf("cloud KMS encrypt response missing ciphertext")
 	}
 	return strings.TrimSpace(decoded.Ciphertext), nil
 }
@@ -177,7 +178,7 @@ func (c *CloudKMSCipher) Decrypt(ctx context.Context, userID, ciphertextB64 stri
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return alpaca.Credentials{}, fmt.Errorf("Cloud KMS decrypt request failed: %w", err)
+		return alpaca.Credentials{}, fmt.Errorf("cloud KMS decrypt request failed: %w", err)
 	}
 	defer resp.Body.Close()
 
@@ -186,7 +187,7 @@ func (c *CloudKMSCipher) Decrypt(ctx context.Context, userID, ciphertextB64 stri
 		return alpaca.Credentials{}, fmt.Errorf("read Cloud KMS decrypt response: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return alpaca.Credentials{}, fmt.Errorf("Cloud KMS decrypt failed (status %d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return alpaca.Credentials{}, fmt.Errorf("cloud KMS decrypt failed (status %d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 
 	var decoded struct {

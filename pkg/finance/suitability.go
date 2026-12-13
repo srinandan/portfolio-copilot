@@ -132,9 +132,10 @@ func Recommend(
 		valDetail += fmt.Sprintf(" (%.0f%% DCF upside)", *upside)
 	}
 	var valFav *bool
-	if verdict == contracts.ValuationVerdictUndervalued {
+	switch verdict {
+	case contracts.ValuationVerdictUndervalued:
 		valFav = boolPtr(true)
-	} else if verdict == contracts.ValuationVerdictOvervalued {
+	case contracts.ValuationVerdictOvervalued:
 		valFav = boolPtr(false)
 	}
 	factors = append(factors, contracts.SuitabilityFactor{

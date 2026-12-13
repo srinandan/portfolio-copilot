@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	//nolint:staticcheck // SA1019: native Cloud Trace exporter remains default until OTLP collector migration completes.
 	texporter "github.com/GoogleCloudPlatform/opentelemetry-operations-go/exporter/trace"
 	"github.com/gin-gonic/gin"
 	"go.opentelemetry.io/otel"
@@ -93,6 +94,7 @@ func newSpanExporter(ctx context.Context) (sdktrace.SpanExporter, string, error)
 		}
 		return exp, "otlp", nil
 	}
+	//nolint:staticcheck // SA1019: native Cloud Trace exporter remains default until OTLP collector migration completes.
 	exp, err := texporter.New(texporter.WithProjectID(resolveProjectID()))
 	if err != nil {
 		return nil, "cloudtrace", fmt.Errorf("cloud trace exporter init: %w", err)

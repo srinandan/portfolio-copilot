@@ -115,7 +115,7 @@ func (e *PaperExecutor) credentials() (string, string, error) {
 		secret = strings.TrimSpace(os.Getenv("ALPACA_API_SECRET"))
 	}
 	if key == "" || secret == "" {
-		return "", "", fmt.Errorf("Alpaca credentials not configured: set ALPACA_API_KEY_ID and ALPACA_API_SECRET")
+		return "", "", fmt.Errorf("alpaca credentials not configured: set ALPACA_API_KEY_ID and ALPACA_API_SECRET")
 	}
 	return key, secret, nil
 }
@@ -169,7 +169,7 @@ func (e *PaperExecutor) SubmitOrderWithCredentials(ctx context.Context, action *
 	key := strings.TrimSpace(creds.APIKeyID)
 	secret := strings.TrimSpace(creds.APISecret)
 	if key == "" || secret == "" {
-		return nil, fmt.Errorf("Alpaca paper credentials are required")
+		return nil, fmt.Errorf("alpaca paper credentials are required")
 	}
 	payload, err := buildOrderPayload(action)
 	if err != nil {
@@ -195,7 +195,7 @@ func (e *PaperExecutor) SubmitOrderWithCredentials(ctx context.Context, action *
 
 	resp, err := e.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("Alpaca submit order failed for %s: %w", action.ActionID, err)
+		return nil, fmt.Errorf("alpaca submit order failed for %s: %w", action.ActionID, err)
 	}
 	defer resp.Body.Close()
 
@@ -204,7 +204,7 @@ func (e *PaperExecutor) SubmitOrderWithCredentials(ctx context.Context, action *
 		return nil, fmt.Errorf("read Alpaca order response for %s: %w", action.ActionID, err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("Alpaca API rejected order %s (status %d): %s", action.ActionID, resp.StatusCode, strings.TrimSpace(string(respBody)))
+		return nil, fmt.Errorf("alpaca API rejected order %s (status %d): %s", action.ActionID, resp.StatusCode, strings.TrimSpace(string(respBody)))
 	}
 
 	var parsed struct {
@@ -216,7 +216,7 @@ func (e *PaperExecutor) SubmitOrderWithCredentials(ctx context.Context, action *
 		return nil, fmt.Errorf("decode Alpaca order response for %s: %w", action.ActionID, err)
 	}
 	if parsed.ID == "" {
-		return nil, fmt.Errorf("Alpaca order response missing id for %s", action.ActionID)
+		return nil, fmt.Errorf("alpaca order response missing id for %s", action.ActionID)
 	}
 	rawStatus := parsed.Status
 	if rawStatus == "" {
@@ -259,10 +259,10 @@ func (e *PaperExecutor) VerifyCredentials(ctx context.Context, creds Credentials
 		return nil, fmt.Errorf("read Alpaca account response: %w", err)
 	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return nil, fmt.Errorf("Alpaca paper API rejected these credentials (status %d) — make sure you are using a Paper Trading key, not a Live key", resp.StatusCode)
+		return nil, fmt.Errorf("alpaca paper API rejected these credentials (status %d) — make sure you are using a Paper Trading key, not a Live key", resp.StatusCode)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("Alpaca account check failed (status %d): %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+		return nil, fmt.Errorf("alpaca account check failed (status %d): %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
 	}
 
 	var acct AccountInfo
@@ -270,11 +270,11 @@ func (e *PaperExecutor) VerifyCredentials(ctx context.Context, creds Credentials
 		return nil, fmt.Errorf("decode Alpaca account response: %w", err)
 	}
 	if strings.TrimSpace(acct.Status) == "" {
-		return nil, fmt.Errorf("Alpaca account response missing status")
+		return nil, fmt.Errorf("alpaca account response missing status")
 	}
 	upperStatus := strings.ToUpper(strings.TrimSpace(acct.Status))
 	if upperStatus == "REJECTED" || upperStatus == "ACCOUNT_CLOSED" || upperStatus == "DISABLED" {
-		return nil, fmt.Errorf("Alpaca paper account is not active (status: %s)", acct.Status)
+		return nil, fmt.Errorf("alpaca paper account is not active (status: %s)", acct.Status)
 	}
 	return &acct, nil
 }

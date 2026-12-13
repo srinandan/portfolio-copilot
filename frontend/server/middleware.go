@@ -42,10 +42,8 @@ func InitLogger() {
 		// We can add GCP specific keys like "severity" via ReplaceAttr if needed.
 		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
 			if a.Key == slog.LevelKey {
-				// GCP expects "severity" instead of "level"
+				// GCP expects "severity" instead of "level".
 				a.Key = "severity"
-			} else if a.Key == slog.MessageKey {
-				// GCP expects "message" which slog uses by default.
 			}
 			return a
 		},
@@ -200,4 +198,3 @@ func RequireJSONContentTypeMiddleware() gin.HandlerFunc {
 		c.Next()
 	}
 }
-

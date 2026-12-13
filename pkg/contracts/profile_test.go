@@ -9,25 +9,25 @@ import (
 
 func TestUserProfileRoundTrip(t *testing.T) {
 	profile := contracts.UserProfile{
-		UserID:                  "demo_user",
-		FullName:                "Alex Mercer",
-		Email:                   "alex.mercer@example.com",
-		DateOfBirth:             "1980-06-15",
-		Age:                     46,
-		MaritalStatus:           "married",
-		DependentsCount:         2,
+		UserID:          "demo_user",
+		FullName:        "Alex Mercer",
+		Email:           "alex.mercer@example.com",
+		DateOfBirth:     "1980-06-15",
+		Age:             46,
+		MaritalStatus:   "married",
+		DependentsCount: 2,
 		FamilyMembers: []contracts.FamilyMember{
 			{Name: "Sarah Mercer", Relationship: "spouse", Age: 44},
 			{Name: "Leo Mercer", Relationship: "child", Age: 12},
 		},
-		EmploymentStatus:        "employed",
-		Occupation:              "Staff Systems Engineer",
-		AnnualIncomeUSD:         220000,
-		TargetRetirementAge:     61,
+		EmploymentStatus:         "employed",
+		Occupation:               "Staff Systems Engineer",
+		AnnualIncomeUSD:          220000,
+		TargetRetirementAge:      61,
 		MonthlyHousingPaymentUSD: 4200,
-		RiskToleranceNotes:      "Moderate volatility comfort.",
-		FinancialGoalsNotes:     "Early retirement by 2041.",
-		UpdatedAt:               "2026-08-01T00:00:00Z",
+		RiskToleranceNotes:       "Moderate volatility comfort.",
+		FinancialGoalsNotes:      "Early retirement by 2041.",
+		UpdatedAt:                "2026-08-01T00:00:00Z",
 	}
 
 	data, err := json.Marshal(profile)
