@@ -597,4 +597,74 @@ func TestHandlePlanResumeA2A_SecurityHardening(t *testing.T) {
 			t.Errorf("expected profile brokerage link in SSE error, got %s", w.Body.String())
 		}
 	})
+
+	t.Run("market order valuation uses live BYO Alpaca quotes and fails closed without mock fallback", func(t *testing.T) {
+		var gotKey string
+		quoteSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotKey = r.Header.Get("APCA-API-KEY-ID")
+			_, _ = w.Write([]byte(`{"symbol":"SPY","trade":{"p":600.0}}`))
+		}))
+		defer quoteSrv.Close()
+
+		strictQuotes := market.NewAlpacaQuoteClient(market.AlpacaQuoteConfig{
+			BaseURL:           quoteSrv.URL,
+			AllowMockFallback: false,
+			HTTPClient:        quoteSrv.Client(),
+		})
+
+		ms := newMockStore()
+		seedComplianceStore(ms)
+		srv := &Server{
+			Store:        ms,
+			Alpaca:       &fakeAlpacaExecutor{},
+			Quotes:       strictQuotes,
+			BrokerCipher: newTestBrokerCipher(),
+		}
+
+		// 1. Without user BYO creds, market-order valuation must fail closed (never $100 mock).
+		action := &contracts.ProposedAction{
+			ActionID:  "act_mkt_1",
+			UserID:    "demo_user",
+			Ticker:    "SPY",
+			Side:      contracts.ActionSideBuy,
+			Quantity:  50,
+			OrderType: contracts.OrderTypeMarket,
+		}
+		if err := srv.recomputeActionValuation(context.Background(), action); err == nil {
+			t.Fatal("expected market-order valuation to fail closed without BYO creds in strict mode")
+		}
+
+		// 2. Limit orders still succeed without live quote credentials.
+		lp := 595.0
+		limitAction := &contracts.ProposedAction{
+			ActionID:      "act_lmt_1",
+			UserID:        "demo_user",
+			Ticker:        "SPY",
+			Side:          contracts.ActionSideBuy,
+			Quantity:      10,
+			OrderType:     contracts.OrderTypeLimit,
+			LimitPriceUSD: &lp,
+		}
+		if err := srv.recomputeActionValuation(context.Background(), limitAction); err != nil {
+			t.Fatalf("expected limit order valuation to succeed without quotes, got %v", err)
+		}
+		if limitAction.EstimatedValueUSD == nil || *limitAction.EstimatedValueUSD != 5950.0 {
+			t.Fatalf("limit order valuation = %v, want 5950", limitAction.EstimatedValueUSD)
+		}
+
+		// 3. Once user connects BYO Alpaca key, market-order valuation uses their live quote ($600, not $100 mock).
+		seedUserBrokerCreds(ms, "demo_user", "PKBYOQUOTE1234", "byo-quote-secret")
+		if err := srv.recomputeActionValuation(context.Background(), action); err != nil {
+			t.Fatalf("expected BYO live quote valuation to succeed, got %v", err)
+		}
+		if gotKey != "PKBYOQUOTE1234" {
+			t.Errorf("expected BYO key header PKBYOQUOTE1234, got %q", gotKey)
+		}
+		if action.EstimatedPriceUSD == nil || *action.EstimatedPriceUSD != 600.0 {
+			t.Errorf("estimated_price_usd = %v, want 600.0", action.EstimatedPriceUSD)
+		}
+		if action.EstimatedValueUSD == nil || *action.EstimatedValueUSD != 30000.0 {
+			t.Errorf("estimated_value_usd = %v, want 30000.0", action.EstimatedValueUSD)
+		}
+	})
 }
