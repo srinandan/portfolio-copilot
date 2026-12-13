@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
@@ -16,6 +18,7 @@ import (
 	"net/url"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -394,7 +397,7 @@ func (s *Server) HandleAuthCallbackPost(ctx *gin.Context) {
 	}
 
 	s.Agent.deletePendingConsent(key)
-	setAuthResumeCookie(ctx, pending)
+	s.setAuthResumeCookie(ctx, pending)
 	redirectTarget := "/?auth_finalized=1"
 	if pending.ServerName != "" {
 		redirectTarget += "&server=" + url.QueryEscape(pending.ServerName)
@@ -403,13 +406,68 @@ func (s *Server) HandleAuthCallbackPost(ctx *gin.Context) {
 	ctx.Redirect(http.StatusSeeOther, redirectTarget)
 }
 
-func setAuthResumeCookie(ctx *gin.Context, pending pendingConsent) {
+var (
+	fallbackAuthResumeKeyOnce sync.Once
+	fallbackAuthResumeKey     []byte
+)
+
+func getFallbackAuthResumeKey() []byte {
+	fallbackAuthResumeKeyOnce.Do(func() {
+		key := make([]byte, 32)
+		if _, err := rand.Read(key); err != nil {
+			panic("crypto/rand failed generating auth resume signing key: " + err.Error())
+		}
+		fallbackAuthResumeKey = key
+	})
+	return fallbackAuthResumeKey
+}
+
+func (s *Server) authResumeSigningKey() []byte {
+	if s != nil && len(s.ReviewerScopeKey) > 0 {
+		mac := hmac.New(sha256.New, s.ReviewerScopeKey)
+		mac.Write([]byte("pc_auth_resume_v1"))
+		return mac.Sum(nil)
+	}
+	return getFallbackAuthResumeKey()
+}
+
+func signAuthResumeValue(key, rawPayload []byte) string {
+	encodedPayload := base64.RawURLEncoding.EncodeToString(rawPayload)
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(encodedPayload))
+	encodedMAC := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	return encodedPayload + "." + encodedMAC
+}
+
+func verifyAuthResumeValue(key []byte, cookieVal string) ([]byte, bool) {
+	encodedPayload, encodedMAC, ok := strings.Cut(strings.TrimSpace(cookieVal), ".")
+	if !ok || encodedPayload == "" || encodedMAC == "" || strings.Contains(encodedMAC, ".") {
+		return nil, false
+	}
+	gotMAC, err := base64.RawURLEncoding.DecodeString(encodedMAC)
+	if err != nil {
+		return nil, false
+	}
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(encodedPayload))
+	if !hmac.Equal(gotMAC, mac.Sum(nil)) {
+		return nil, false
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(encodedPayload)
+	if err != nil {
+		return nil, false
+	}
+	return raw, true
+}
+
+func (s *Server) setAuthResumeCookie(ctx *gin.Context, pending pendingConsent) {
 	prompt := strings.TrimSpace(pending.Prompt)
-	if prompt == "" {
+	ownerUserID := strings.TrimSpace(pending.InitiatorUserID)
+	if prompt == "" || ownerUserID == "" {
 		return
 	}
 	raw, err := json.Marshal(authResumePayload{
-		OwnerUserID: pending.InitiatorUserID,
+		OwnerUserID: ownerUserID,
 		Prompt:      prompt,
 		SessionID:   pending.SessionID,
 		ServerName:  pending.ServerName,
@@ -417,13 +475,13 @@ func setAuthResumeCookie(ctx *gin.Context, pending pendingConsent) {
 	if err != nil {
 		return
 	}
-	encoded := base64.RawURLEncoding.EncodeToString(raw)
-	if len(encoded) > maxAuthResumeCookieLen {
+	signed := signAuthResumeValue(s.authResumeSigningKey(), raw)
+	if len(signed) > maxAuthResumeCookieLen {
 		return
 	}
 	http.SetCookie(ctx.Writer, &http.Cookie{
 		Name:     authResumeCookie,
-		Value:    encoded,
+		Value:    signed,
 		Path:     "/api/auth/resume",
 		MaxAge:   120,
 		HttpOnly: true,
@@ -457,8 +515,8 @@ func (s *Server) HandleAuthResume(ctx *gin.Context) {
 		Secure:   isHTTPS(ctx.Request),
 		SameSite: http.SameSiteLaxMode,
 	})
-	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(c.Value))
-	if err != nil {
+	raw, ok := verifyAuthResumeValue(s.authResumeSigningKey(), c.Value)
+	if !ok {
 		ctx.Status(http.StatusNoContent)
 		return
 	}
@@ -467,7 +525,7 @@ func (s *Server) HandleAuthResume(ctx *gin.Context) {
 		ctx.Status(http.StatusNoContent)
 		return
 	}
-	if payload.OwnerUserID != "" && payload.OwnerUserID != caller.UserID {
+	if payload.OwnerUserID == "" || payload.OwnerUserID != caller.UserID {
 		ctx.Status(http.StatusNoContent)
 		return
 	}

@@ -263,6 +263,7 @@ const PENDING_AUTH_TTL_MS = 15 * 60 * 1000;
 const DEFAULT_STATUS_TEXT = 'Analyzing portfolio and discovering authorized skills...';
 
 interface PendingAuthResume {
+  user_id?: string;
   prompt: string;
   session_id?: string;
   server_name?: string;
@@ -322,19 +323,28 @@ function isSafeConsentUrl(raw: string): boolean {
 
 function savePendingAuthResume(entry: PendingAuthResume) {
   try {
-    window.localStorage.setItem(PENDING_AUTH_STORAGE_KEY, JSON.stringify(entry));
+    const scoped: PendingAuthResume = {
+      ...entry,
+      user_id: entry.user_id || currentUserId.value
+    };
+    window.localStorage.setItem(PENDING_AUTH_STORAGE_KEY, JSON.stringify(scoped));
   } catch {
     // Ignore storage quota / private-browsing errors
   }
 }
 
-function consumePendingAuthResume(): PendingAuthResume | null {
+function consumePendingAuthResume(expectedUserId: string): PendingAuthResume | null {
   try {
     const raw = window.localStorage.getItem(PENDING_AUTH_STORAGE_KEY);
     if (!raw) return null;
     window.localStorage.removeItem(PENDING_AUTH_STORAGE_KEY);
     const parsed = JSON.parse(raw) as PendingAuthResume;
     if (!parsed?.prompt || (parsed.expires_at && Date.now() > parsed.expires_at)) {
+      return null;
+    }
+    const expected = expectedUserId.trim();
+    const entryUserId = (parsed.user_id || '').trim();
+    if (!expected || !entryUserId || entryUserId !== expected) {
       return null;
     }
     return parsed;
@@ -344,7 +354,7 @@ function consumePendingAuthResume(): PendingAuthResume | null {
 }
 
 onMounted(async () => {
-  void loadUserIdentity();
+  const identityPromise = loadUserIdentity();
   void apiService
     .getAlpacaBrokerStatus()
     .then((st) => {
@@ -365,7 +375,8 @@ onMounted(async () => {
   const params = new URLSearchParams(window.location.search);
   if (params.get('auth_finalized') === '1') {
     window.history.replaceState({}, '', window.location.pathname);
-    const localPending = consumePendingAuthResume();
+    await identityPromise;
+    const localPending = consumePendingAuthResume(currentUserId.value);
     const serverPending = await apiService.consumeAuthResume().catch(() => null);
     const pending = serverPending?.prompt ? serverPending : localPending;
     if (pending) {
@@ -492,6 +503,7 @@ function handleStreamEvent(event: Record<string, any>, currentMsg: ChatMessage) 
     currentMsg.authRequired = { serverName, consentUrl };
     if (lastPrompt.value) {
       savePendingAuthResume({
+        user_id: currentUserId.value,
         prompt: lastPrompt.value,
         session_id: event.session_id || currentSessionId.value,
         server_name: serverName,
@@ -603,16 +615,17 @@ async function triggerPlan(promptText?: string, initialStatusText?: string) {
   }
 }
 
-async function onApproveAction(msg: ChatMessage) {
-  const prevStatus = msg.action?.status;
-  if (msg.action) {
-    msg.action.status = 'APPROVED';
-  }
+async function runHitlResume(
+  msg: ChatMessage,
+  decision: 'approve' | 'reject' | 'edit',
+  payload: Record<string, any>,
+  rollback: () => void
+) {
   let hadError = false;
   isStreaming.value = true;
   try {
     await runWithSpan(
-      startSpan('hitl_decision_submitted', { decision: 'approve', 'action.id': msg.action?.action_id || '' }),
+      startSpan('hitl_decision_submitted', { decision, 'action.id': msg.action?.action_id || '' }),
       () =>
         apiService.streamPlanResume(
           {
@@ -620,10 +633,7 @@ async function onApproveAction(msg: ChatMessage) {
             session_id: msg.session_id || currentSessionId.value || '',
             invocation_id: msg.invocation_id || '',
             interrupt_id: msg.interrupt_id || '',
-            payload: {
-              decision: 'approve',
-              user_id: currentUserId.value
-            }
+            payload
           },
           (event) => {
             if (event.error || event.error_message) {
@@ -637,85 +647,76 @@ async function onApproveAction(msg: ChatMessage) {
           }
         )
     );
-    if (hadError && msg.action && prevStatus) {
-      msg.action.status = prevStatus;
+    if (hadError) {
+      rollback();
     }
-  } catch {
-    msg.text += `\n[Approval Recorded]`;
+  } catch (err: any) {
+    rollback();
+    msg.text += `\n[Action Failed]: ${err?.message || err}`;
   } finally {
     isStreaming.value = false;
     msg.progressActive = false;
   }
+}
+
+async function onApproveAction(msg: ChatMessage) {
+  const prevStatus = msg.action?.status;
+  if (msg.action) {
+    msg.action.status = 'APPROVED';
+  }
+  await runHitlResume(
+    msg,
+    'approve',
+    {
+      decision: 'approve',
+      user_id: currentUserId.value
+    },
+    () => {
+      if (msg.action && prevStatus !== undefined) {
+        msg.action.status = prevStatus;
+      }
+    }
+  );
 }
 
 async function onRejectAction(msg: ChatMessage) {
+  const prevStatus = msg.action?.status;
   if (msg.action) {
     msg.action.status = 'REJECTED';
   }
-  isStreaming.value = true;
-  try {
-    await runWithSpan(
-      startSpan('hitl_decision_submitted', { decision: 'reject', 'action.id': msg.action?.action_id || '' }),
-      () =>
-        apiService.streamPlanResume(
-          {
-            user_id: currentUserId.value,
-            session_id: msg.session_id || currentSessionId.value || '',
-            invocation_id: msg.invocation_id || '',
-            interrupt_id: msg.interrupt_id || '',
-            payload: {
-              decision: 'reject',
-              reason: 'User rejected proposed trade',
-              user_id: currentUserId.value
-            }
-          },
-          (event) => handleStreamEvent(event, msg),
-          (err) => {
-            msg.text += `\n[Resume Error]: ${err.message || err}`;
-          }
-        )
-    );
-  } catch {
-    msg.text += `\n[Rejection Recorded]`;
-  } finally {
-    isStreaming.value = false;
-    msg.progressActive = false;
-  }
+  await runHitlResume(
+    msg,
+    'reject',
+    {
+      decision: 'reject',
+      reason: 'User rejected proposed trade',
+      user_id: currentUserId.value
+    },
+    () => {
+      if (msg.action && prevStatus !== undefined) {
+        msg.action.status = prevStatus;
+      }
+    }
+  );
 }
 
 async function onUpdateAction(msg: ChatMessage, updated: ProposedAction) {
+  const prevAction = msg.action ? { ...msg.action } : undefined;
   msg.action = updated;
-  isStreaming.value = true;
-  try {
-    await runWithSpan(
-      startSpan('hitl_decision_submitted', { decision: 'edit', 'action.id': msg.action?.action_id || '' }),
-      () =>
-        apiService.streamPlanResume(
-          {
-            user_id: currentUserId.value,
-            session_id: msg.session_id || currentSessionId.value || '',
-            invocation_id: msg.invocation_id || '',
-            interrupt_id: msg.interrupt_id || '',
-            payload: {
-              decision: 'edit',
-              changes: {
-                quantity: updated.quantity,
-                rationale: updated.rationale
-              },
-              user_id: currentUserId.value
-            }
-          },
-          (event) => handleStreamEvent(event, msg),
-          (err) => {
-            msg.text += `\n[Resume Error]: ${err.message || err}`;
-          }
-        )
-    );
-  } catch {
-    msg.text += `\n[Edit Saved]`;
-  } finally {
-    isStreaming.value = false;
-    msg.progressActive = false;
-  }
+  await runHitlResume(
+    msg,
+    'edit',
+    {
+      decision: 'edit',
+      changes: {
+        quantity: updated.quantity,
+        rationale: updated.rationale
+      },
+      user_id: currentUserId.value
+    },
+    () => {
+      msg.action = prevAction;
+    }
+  );
 }
 </script>

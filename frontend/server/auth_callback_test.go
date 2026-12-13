@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -436,5 +437,147 @@ func TestAuthCallback_CrossTenantIsolation(t *testing.T) {
 	r.ServeHTTP(resB, resReqB)
 	if resB.Code != http.StatusNoContent {
 		t.Fatalf("User B /api/auth/resume status = %d, want 204; body=%s", resB.Code, resB.Body.String())
+	}
+}
+
+func TestHandleAuthResume_CookieSignatureAndOwnerValidation(t *testing.T) {
+	mustMarshal := func(p authResumePayload) []byte {
+		t.Helper()
+		b, err := json.Marshal(p)
+		if err != nil {
+			t.Fatalf("marshal payload: %v", err)
+		}
+		return b
+	}
+
+	srvWithKey := &Server{
+		Store:            newMockStore(),
+		ReviewerScopeKey: []byte("test-reviewer-scope-secret-key-32b"),
+		RequireIAP:       true,
+	}
+	srvFallback := &Server{
+		Store:      newMockStore(),
+		RequireIAP: true,
+	}
+
+	validPayload := mustMarshal(authResumePayload{
+		OwnerUserID: "111111111111111111111",
+		Prompt:      "Analyze my portfolio drift",
+		SessionID:   "sess-signed-1",
+		ServerName:  "portfolio-copilot-mcp",
+	})
+	emptyOwnerPayload := mustMarshal(authResumePayload{
+		OwnerUserID: "",
+		Prompt:      "Forged empty owner prompt",
+		SessionID:   "sess-empty-owner",
+	})
+	otherOwnerPayload := mustMarshal(authResumePayload{
+		OwnerUserID: "222222222222222222222",
+		Prompt:      "Other user prompt",
+		SessionID:   "sess-other",
+	})
+
+	signedWithKey := signAuthResumeValue(srvWithKey.authResumeSigningKey(), validPayload)
+	signedPayloadPart, signedMACPart, _ := strings.Cut(signedWithKey, ".")
+	tamperedPayload := base64.RawURLEncoding.EncodeToString(otherOwnerPayload) + "." + signedMACPart
+	tamperedMAC := signedPayloadPart + "." + base64.RawURLEncoding.EncodeToString([]byte("bad-mac-bytes-0123456789abcdef01"))
+	extraSegment := signedWithKey + ".extra"
+
+	tests := []struct {
+		name       string
+		srv        *Server
+		cookieVal  string
+		wantStatus int
+		wantPrompt string
+	}{
+		{
+			name:       "valid signed cookie with ReviewerScopeKey succeeds",
+			srv:        srvWithKey,
+			cookieVal:  signedWithKey,
+			wantStatus: http.StatusOK,
+			wantPrompt: "Analyze my portfolio drift",
+		},
+		{
+			name:       "valid signed cookie with fallback random key succeeds",
+			srv:        srvFallback,
+			cookieVal:  signAuthResumeValue(srvFallback.authResumeSigningKey(), validPayload),
+			wantStatus: http.StatusOK,
+			wantPrompt: "Analyze my portfolio drift",
+		},
+		{
+			name:       "unsigned raw base64url JSON cookie rejected",
+			srv:        srvWithKey,
+			cookieVal:  base64.RawURLEncoding.EncodeToString(validPayload),
+			wantStatus: http.StatusNoContent,
+		},
+		{
+			name:       "unsigned cookie rejected even without ReviewerScopeKey",
+			srv:        srvFallback,
+			cookieVal:  base64.RawURLEncoding.EncodeToString(validPayload),
+			wantStatus: http.StatusNoContent,
+		},
+		{
+			name:       "tampered payload rejected",
+			srv:        srvWithKey,
+			cookieVal:  tamperedPayload,
+			wantStatus: http.StatusNoContent,
+		},
+		{
+			name:       "tampered HMAC rejected",
+			srv:        srvWithKey,
+			cookieVal:  tamperedMAC,
+			wantStatus: http.StatusNoContent,
+		},
+		{
+			name:       "extra dot segment rejected",
+			srv:        srvWithKey,
+			cookieVal:  extraSegment,
+			wantStatus: http.StatusNoContent,
+		},
+		{
+			name:       "cookie signed with different key rejected",
+			srv:        srvWithKey,
+			cookieVal:  signAuthResumeValue([]byte("wrong-signing-key"), validPayload),
+			wantStatus: http.StatusNoContent,
+		},
+		{
+			name:       "validly signed cookie with empty OwnerUserID fails closed",
+			srv:        srvWithKey,
+			cookieVal:  signAuthResumeValue(srvWithKey.authResumeSigningKey(), emptyOwnerPayload),
+			wantStatus: http.StatusNoContent,
+		},
+		{
+			name:       "validly signed cookie with mismatched OwnerUserID fails closed",
+			srv:        srvWithKey,
+			cookieVal:  signAuthResumeValue(srvWithKey.authResumeSigningKey(), otherOwnerPayload),
+			wantStatus: http.StatusNoContent,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newTestAuthCallbackRouter(tc.srv)
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, "/api/auth/resume", nil)
+			req.Header.Set("X-Goog-Authenticated-User-ID", "accounts.google.com:111111111111111111111")
+			req.AddCookie(&http.Cookie{Name: authResumeCookie, Value: tc.cookieVal})
+			r.ServeHTTP(w, req)
+
+			if w.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d; body=%s", w.Code, tc.wantStatus, w.Body.String())
+			}
+			if tc.wantStatus == http.StatusOK {
+				var got authResumePayload
+				if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+					t.Fatalf("unmarshal response: %v", err)
+				}
+				if got.Prompt != tc.wantPrompt {
+					t.Errorf("Prompt = %q, want %q", got.Prompt, tc.wantPrompt)
+				}
+				if got.OwnerUserID != "" {
+					t.Errorf("OwnerUserID leaked in JSON response: %q", got.OwnerUserID)
+				}
+			}
+		})
 	}
 }
