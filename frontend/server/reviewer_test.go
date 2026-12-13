@@ -296,4 +296,29 @@ func TestHandlePlanA2A_IndependentReviewerVerdictAndFailClosed(t *testing.T) {
 			t.Fatalf("VerifyScopeToken failed: principal=%+v err=%v", principal, err)
 		}
 	})
+
+	t.Run("fails closed when RequireIAP is true and ReviewerScopeKey is missing", func(t *testing.T) {
+		called := false
+		reviewerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			called = true
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer reviewerSrv.Close()
+
+		ms := newMockStore()
+		seedComplianceStore(ms)
+		srv := &Server{
+			Store:      ms,
+			Quotes:     defaultTestQuotes(),
+			RequireIAP: true,
+			Reviewer:   &A2AClient{baseURL: reviewerSrv.URL, authMode: "none", httpClient: reviewerSrv.Client()},
+		}
+		verdict := srv.reviewProposedAction(t.Context(), nil, "demo_user", ms.proposedActions["act_1"])
+		if verdict == nil || verdict.OverallPass {
+			t.Fatalf("expected fail-closed verdict when ReviewerScopeKey missing in IAP mode, got %+v", verdict)
+		}
+		if called {
+			t.Fatal("reviewer agent must not be called when ReviewerScopeKey is missing in IAP mode")
+		}
+	})
 }

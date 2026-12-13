@@ -246,22 +246,25 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
-			if len(s.reviewerScopeSecret) > 0 {
-				scopeTok := strings.TrimSpace(r.Header.Get(ReviewerScopeTokenHeader))
-				if scopeTok == "" {
-					var params toolCallParams
-					if err := json.Unmarshal(req.Params, &params); err == nil {
-						scopeTok = extractScopeTokenFromArgs(params.Arguments)
-					}
-				}
-				principal, err := VerifyScopeToken(s.reviewerScopeSecret, scopeTok, s.nowFn())
-				if err != nil {
-					slog.WarnContext(ctx, "headless reviewer scope token verification failed", "error", err)
-					writeUnauthorizedRPC(w, req.ID, "unauthorized: valid reviewer scope_token required")
-					return
-				}
-				ctx = withCallerPrincipal(ctx, principal)
+			if len(s.reviewerScopeSecret) == 0 {
+				slog.ErrorContext(ctx, "headless MCP call rejected: REVIEWER_SCOPE_HMAC_KEY is not configured")
+				writeUnauthorizedRPC(w, req.ID, "unauthorized: headless reviewer scope verification is not configured")
+				return
 			}
+			scopeTok := strings.TrimSpace(r.Header.Get(ReviewerScopeTokenHeader))
+			if scopeTok == "" {
+				var params toolCallParams
+				if err := json.Unmarshal(req.Params, &params); err == nil {
+					scopeTok = extractScopeTokenFromArgs(params.Arguments)
+				}
+			}
+			principal, err := VerifyScopeToken(s.reviewerScopeSecret, scopeTok, s.nowFn())
+			if err != nil {
+				slog.WarnContext(ctx, "headless reviewer scope token verification failed", "error", err)
+				writeUnauthorizedRPC(w, req.ID, "unauthorized: valid reviewer scope_token required")
+				return
+			}
+			ctx = withCallerPrincipal(ctx, principal)
 		}
 	}
 
