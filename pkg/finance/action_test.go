@@ -115,3 +115,109 @@ func TestCalculateDraftAction(t *testing.T) {
 		}
 	})
 }
+
+func TestCalculateDraftAction_DriftTrimBandResolution(t *testing.T) {
+	now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+
+	tests := []struct {
+		name           string
+		holdings       *contracts.HoldingsSnapshot
+		bands          []contracts.AllocationBand
+		wantTicker     string
+		wantTrimUSD    float64
+		wantBandInText string
+	}{
+		{
+			name: "case-insensitive Equity holding matches lowercase equity IPS band",
+			holdings: &contracts.HoldingsSnapshot{
+				UserID: "demo_user",
+				AsOf:   now,
+				Positions: []contracts.Position{
+					{Ticker: "AAPL", Quantity: 400, AssetClass: "Equity", MarketValueUSD: 60000},
+					{Ticker: "MSFT", Quantity: 200, AssetClass: "Equity", MarketValueUSD: 20000},
+					{Ticker: "BND", Quantity: 150, AssetClass: "Bonds", MarketValueUSD: 15000},
+				},
+				CashUSD:       fptr(5000),
+				TotalValueUSD: fptr(100000),
+			},
+			bands: []contracts.AllocationBand{
+				{AssetClass: "equity", TargetPercent: 60, MinPercent: 50, MaxPercent: 70},
+				{AssetClass: "bonds", TargetPercent: 30, MinPercent: 20, MaxPercent: 40},
+				{AssetClass: "cash", TargetPercent: 10, MinPercent: 5, MaxPercent: 15},
+			},
+			wantTicker:     "AAPL",
+			wantTrimUSD:    20000,
+			wantBandInText: "equity",
+		},
+		{
+			name: "synonym Equity holding matches Equities (US & Global) IPS band",
+			holdings: &contracts.HoldingsSnapshot{
+				UserID: "demo_user",
+				AsOf:   now,
+				Positions: []contracts.Position{
+					{Ticker: "VTI", Quantity: 600, AssetClass: "Equity", MarketValueUSD: 60000},
+					{Ticker: "AAPL", Quantity: 150, AssetClass: "Equity", MarketValueUSD: 20000},
+					{Ticker: "BND", Quantity: 150, AssetClass: "Bonds", MarketValueUSD: 15000},
+				},
+				CashUSD:       fptr(5000),
+				TotalValueUSD: fptr(100000),
+			},
+			bands: []contracts.AllocationBand{
+				{AssetClass: "Equities (US & Global)", TargetPercent: 60, MinPercent: 50, MaxPercent: 65},
+				{AssetClass: "Fixed Income (Bonds)", TargetPercent: 30, MinPercent: 25, MaxPercent: 35},
+				{AssetClass: "Cash & Equivalents", TargetPercent: 10, MinPercent: 5, MaxPercent: 15},
+			},
+			wantTicker:     "VTI",
+			wantTrimUSD:    20000,
+			wantBandInText: "Equities (US & Global)",
+		},
+		{
+			name: "US Equity holding matches split Equities (US) IPS band",
+			holdings: &contracts.HoldingsSnapshot{
+				UserID: "demo_user",
+				AsOf:   now,
+				Positions: []contracts.Position{
+					{Ticker: "VTI", Quantity: 600, AssetClass: "US Equity", MarketValueUSD: 60000},
+					{Ticker: "VXUS", Quantity: 150, AssetClass: "International Equity", MarketValueUSD: 15000},
+					{Ticker: "BND", Quantity: 250, AssetClass: "Fixed Income", MarketValueUSD: 25000},
+				},
+				TotalValueUSD: fptr(100000),
+			},
+			bands: []contracts.AllocationBand{
+				{AssetClass: "Equities (US)", TargetPercent: 45, MinPercent: 35, MaxPercent: 55},
+				{AssetClass: "Equities (Intl)", TargetPercent: 25, MinPercent: 15, MaxPercent: 35},
+				{AssetClass: "Bonds", TargetPercent: 30, MinPercent: 20, MaxPercent: 40},
+			},
+			wantTicker:     "VTI",
+			wantTrimUSD:    15000,
+			wantBandInText: "Equities (US)",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ips := sampleIPS()
+			ips.TargetAllocation = tc.bands
+			drift := CalculateDrift(tc.holdings, ips)
+			if !drift.RebalanceRecommended {
+				t.Fatalf("expected drift.RebalanceRecommended=true, got %+v", drift)
+			}
+			got, err := CalculateDraftAction(&drift, nil, tc.holdings, ips, nil, nil)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got == nil {
+				t.Fatalf("expected non-nil draft action")
+			}
+			if got.Ticker != tc.wantTicker || got.Side != contracts.ActionSideSell {
+				t.Errorf("got (%s, %s), want (%s, sell)", got.Ticker, got.Side, tc.wantTicker)
+			}
+			if math.Abs(got.EstimatedValueUSD-tc.wantTrimUSD) > 1e-6 {
+				t.Errorf("EstimatedValueUSD=%v, want %v", got.EstimatedValueUSD, tc.wantTrimUSD)
+			}
+			if !strings.Contains(got.Rationale, tc.wantBandInText) {
+				t.Errorf("Rationale=%q, want band name %q", got.Rationale, tc.wantBandInText)
+			}
+		})
+	}
+}

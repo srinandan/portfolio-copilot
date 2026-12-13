@@ -21,14 +21,37 @@ var cashAssetClassSynonyms = map[string]bool{
 	"money_market":       true,
 }
 
-var equityAssetClassSynonyms = map[string]bool{
+var usEquityAssetClassSynonyms = map[string]bool{
+	"us equity":         true,
+	"us_equity":         true,
+	"us equities":       true,
+	"u.s. equity":       true,
+	"u.s. equities":     true,
+	"equities (us)":     true,
+	"domestic equity":   true,
+	"domestic equities": true,
+	"us stocks":         true,
+}
+
+var intlEquityAssetClassSynonyms = map[string]bool{
+	"equities (intl)":        true,
+	"intl equity":            true,
+	"intl equities":          true,
+	"international equity":   true,
+	"international_equity":   true,
+	"international equities": true,
+	"non-us equity":          true,
+	"foreign equity":         true,
+	"emerging markets":       true,
+	"emerging_markets":       true,
+}
+
+var globalEquityAssetClassSynonyms = map[string]bool{
 	"equity":                 true,
 	"equities":               true,
-	"us equity":              true,
-	"us equities":            true,
 	"equities (us & global)": true,
-	"equities (us)":          true,
-	"equities (intl)":        true,
+	"global equity":          true,
+	"global equities":        true,
 	"stocks":                 true,
 	"stock":                  true,
 }
@@ -45,15 +68,19 @@ func isCashAssetClass(name string) bool {
 	return cashAssetClassSynonyms[strings.ToLower(strings.TrimSpace(name))]
 }
 
-// canonicalAssetClass maps common brokerage/IPS display labels to a canonical
-// asset-class bucket so holdings labeled "Equity" or "Bonds" align with IPS
-// bands labeled "Equities (US & Global)" or "Fixed Income (Bonds)".
+// canonicalAssetClass maps common brokerage/IPS display labels to a specific
+// canonical bucket, keeping US equity and international equity distinct so
+// split IPS bands ("Equities (US)" vs "Equities (Intl)") match unambiguously.
 func canonicalAssetClass(name string) string {
 	norm := strings.ToLower(strings.TrimSpace(name))
 	switch {
 	case cashAssetClassSynonyms[norm]:
 		return "cash"
-	case equityAssetClassSynonyms[norm]:
+	case usEquityAssetClassSynonyms[norm]:
+		return "equity_us"
+	case intlEquityAssetClassSynonyms[norm]:
+		return "equity_intl"
+	case globalEquityAssetClassSynonyms[norm]:
 		return "equity"
 	case bondAssetClassSynonyms[norm]:
 		return "bonds"
@@ -62,32 +89,63 @@ func canonicalAssetClass(name string) string {
 	}
 }
 
-// buildIPSBandResolver builds an exact-first, unambiguous-canonical-fallback
-// lookup from position asset class names to the IPS's declared band labels.
-// When an IPS defines multiple bands in the same canonical bucket (for example,
-// separate "Equities (US)" and "Equities (Intl)" bands), canonical fallback is
-// disabled for that bucket so positions are never assigned ambiguously.
-func buildIPSBandResolver(bands []contracts.AllocationBand) func(string) (string, bool) {
-	exact := make(map[string]string, len(bands))
-	canonical := make(map[string]string, len(bands))
-	canonicalCount := make(map[string]int, len(bands))
-	for _, alloc := range bands {
-		exact[strings.ToLower(strings.TrimSpace(alloc.AssetClass))] = alloc.AssetClass
-		canon := canonicalAssetClass(alloc.AssetClass)
-		canonical[canon] = alloc.AssetClass
-		canonicalCount[canon]++
+// broadAssetClass collapses equity sub-buckets into "equity" for fallback
+// matching when an IPS defines a single combined equity band (e.g. "Equity"
+// or "Equities (US & Global)").
+func broadAssetClass(canon string) string {
+	switch canon {
+	case "equity_us", "equity_intl", "equity":
+		return "equity"
+	default:
+		return canon
+	}
+}
+
+// buildBandNameResolver builds an exact-first, specific-canonical-second,
+// unambiguous-broad-canonical-third lookup from asset class labels to declared
+// band names. When an IPS defines separate "Equities (US)" and "Equities (Intl)"
+// bands, US and international labels resolve unambiguously to their respective
+// bands while generic "Equity" remains unmatched instead of collapsing both.
+func buildBandNameResolver(names []string) func(string) (string, bool) {
+	exact := make(map[string]string, len(names))
+	specific := make(map[string]string, len(names))
+	specificCount := make(map[string]int, len(names))
+	broad := make(map[string]string, len(names))
+	broadCount := make(map[string]int, len(names))
+	for _, name := range names {
+		exact[strings.ToLower(strings.TrimSpace(name))] = name
+		spec := canonicalAssetClass(name)
+		specific[spec] = name
+		specificCount[spec]++
+		br := broadAssetClass(spec)
+		broad[br] = name
+		broadCount[br]++
 	}
 	return func(assetClass string) (string, bool) {
 		norm := strings.ToLower(strings.TrimSpace(assetClass))
 		if target, ok := exact[norm]; ok {
 			return target, true
 		}
-		canon := canonicalAssetClass(assetClass)
-		if canonicalCount[canon] == 1 {
-			return canonical[canon], true
+		spec := canonicalAssetClass(assetClass)
+		if specificCount[spec] == 1 {
+			return specific[spec], true
+		}
+		br := broadAssetClass(spec)
+		if broadCount[br] == 1 {
+			return broad[br], true
 		}
 		return "", false
 	}
+}
+
+// buildIPSBandResolver builds a band lookup from position asset class names to
+// the IPS's declared band labels.
+func buildIPSBandResolver(bands []contracts.AllocationBand) func(string) (string, bool) {
+	names := make([]string, len(bands))
+	for i, alloc := range bands {
+		names[i] = alloc.AssetClass
+	}
+	return buildBandNameResolver(names)
 }
 
 func formatAsOf(t time.Time) string {
@@ -111,16 +169,12 @@ func portfolioTotalValue(holdings *contracts.HoldingsSnapshot) float64 {
 	return sum
 }
 
-// CalculateDrift computes portfolio allocation drift against an active InvestmentPolicyStatement.
-func CalculateDrift(holdings *contracts.HoldingsSnapshot, ips *contracts.InvestmentPolicyStatement) contracts.DriftReport {
-	asOf := formatAsOf(holdings.AsOf)
-
+func computeReconciledTotals(holdings *contracts.HoldingsSnapshot) (totalValue, netCash, computedTotal float64, mismatched bool) {
 	var cashAmount float64
 	if holdings.CashUSD != nil {
 		cashAmount = *holdings.CashUSD
 	}
-	var cashInPositions float64
-	var positionsTotal float64
+	var cashInPositions, positionsTotal float64
 	for _, p := range holdings.Positions {
 		positionsTotal += p.MarketValueUSD
 		if isCashAssetClass(p.AssetClass) {
@@ -129,22 +183,33 @@ func CalculateDrift(holdings *contracts.HoldingsSnapshot, ips *contracts.Investm
 	}
 
 	// Reconcile cash to avoid double-counting when cash appears in both positions and cash_usd.
-	netCash := cashAmount
+	netCash = cashAmount
 	if cashInPositions > 0 {
 		netCash = math.Max(0.0, cashAmount-cashInPositions)
 	}
-	computedTotal := positionsTotal + netCash
+	computedTotal = positionsTotal + netCash
 
-	totalValue := computedTotal
+	totalValue = computedTotal
 	if holdings.TotalValueUSD != nil {
 		reported := *holdings.TotalValueUSD
 		denom := math.Max(math.Max(reported, computedTotal), 1.0)
 		if math.Abs(reported-computedTotal) > 0.001*denom {
-			slog.Warn("holdings total_value_usd disagrees with computed sum; using computed total",
-				"reported", reported, "computed", computedTotal)
+			mismatched = true
 		} else {
 			totalValue = reported
 		}
+	}
+	return totalValue, netCash, computedTotal, mismatched
+}
+
+// CalculateDrift computes portfolio allocation drift against an active InvestmentPolicyStatement.
+func CalculateDrift(holdings *contracts.HoldingsSnapshot, ips *contracts.InvestmentPolicyStatement) contracts.DriftReport {
+	asOf := formatAsOf(holdings.AsOf)
+
+	totalValue, netCash, computedTotal, mismatched := computeReconciledTotals(holdings)
+	if mismatched {
+		slog.Warn("holdings total_value_usd disagrees with computed sum; using computed total",
+			"reported", *holdings.TotalValueUSD, "computed", computedTotal)
 	}
 
 	if totalValue == 0 {

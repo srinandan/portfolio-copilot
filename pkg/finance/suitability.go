@@ -67,23 +67,18 @@ func findDriftBand(drift *contracts.DriftReport, assetClass string) *contracts.D
 	if drift == nil {
 		return nil
 	}
-	norm := strings.ToLower(strings.TrimSpace(assetClass))
+	names := make([]string, len(drift.Bands))
+	for i, b := range drift.Bands {
+		names[i] = b.AssetClass
+	}
+	target, ok := buildBandNameResolver(names)(assetClass)
+	if !ok {
+		return nil
+	}
 	for i := range drift.Bands {
-		if strings.ToLower(strings.TrimSpace(drift.Bands[i].AssetClass)) == norm {
+		if drift.Bands[i].AssetClass == target {
 			return &drift.Bands[i]
 		}
-	}
-	canon := canonicalAssetClass(assetClass)
-	var match *contracts.DriftBandItem
-	matches := 0
-	for i := range drift.Bands {
-		if canonicalAssetClass(drift.Bands[i].AssetClass) == canon {
-			match = &drift.Bands[i]
-			matches++
-		}
-	}
-	if matches == 1 {
-		return match
 	}
 	return nil
 }

@@ -2,6 +2,7 @@ package finance
 
 import (
 	"fmt"
+	"math"
 	"strings"
 
 	"portfolio-copilot/pkg/contracts"
@@ -115,18 +116,28 @@ func RuleConcentrationLimit(inp ReviewInput) contracts.RuleResult {
 	return contracts.RuleResult{RuleID: id, Description: desc, Passed: true}
 }
 
-// RuleAllocationBandDirection rejects buys into already over-allocated asset classes
-// and sells from already under-allocated asset classes.
+// RuleAllocationBandDirection rejects buys into already over-allocated asset classes,
+// sells from already under-allocated asset classes, and trades whose projected
+// post-trade weight would breach the IPS [MinPercent, MaxPercent] band.
 func RuleAllocationBandDirection(inp ReviewInput) contracts.RuleResult {
 	const id = "allocation_band_direction"
 	const desc = "Trade must move asset class toward IPS target band, not away"
+	pos := findPosition(inp.Holdings, inp.Action.Ticker)
 	assetClass := ""
-	if pos := findPosition(inp.Holdings, inp.Action.Ticker); pos != nil {
+	if pos != nil && strings.TrimSpace(pos.AssetClass) != "" {
 		assetClass = pos.AssetClass
 	} else {
 		assetClass = inferAssetClassForTicker(inp.Action.Ticker)
 	}
 	if assetClass == "" {
+		if inp.Action.Side == contracts.ActionSideBuy {
+			return contracts.RuleResult{
+				RuleID:      id,
+				Description: desc,
+				Passed:      false,
+				Detail:      strPtr(fmt.Sprintf("Cannot classify asset class for %s; allocation band direction fails closed for unclassified buys.", inp.Action.Ticker)),
+			}
+		}
 		return contracts.RuleResult{
 			RuleID:      id,
 			Description: desc,
@@ -144,37 +155,107 @@ func RuleAllocationBandDirection(inp ReviewInput) contracts.RuleResult {
 			Detail:      strPtr(fmt.Sprintf("Asset class %s isn't in IPS bands; direction rule not applicable.", assetClass)),
 		}
 	}
-	if inp.Action.Side == contracts.ActionSideBuy && band.CurrentPercent > band.MaxPercent {
-		return contracts.RuleResult{
-			RuleID:      id,
-			Description: desc,
-			Passed:      false,
-			Detail:      strPtr(fmt.Sprintf("Cannot BUY into %s which is already over-allocated at %.2f%% (max %g%%)", assetClass, band.CurrentPercent, band.MaxPercent)),
-		}
-	}
-	if inp.Action.Side == contracts.ActionSideSell && band.CurrentPercent < band.MinPercent {
-		return contracts.RuleResult{
-			RuleID:      id,
-			Description: desc,
-			Passed:      false,
-			Detail:      strPtr(fmt.Sprintf("Cannot SELL from %s which is already under-allocated at %.2f%% (min %g%%)", assetClass, band.CurrentPercent, band.MinPercent)),
-		}
+	total, _, _, _ := computeReconciledTotals(inp.Holdings)
+	tradeVal := estimatedTradeValueUSD(inp.Action, pos)
+	if msg := bandDirectionViolation(band, inp.Action.Side, tradeVal, total); msg != "" {
+		return contracts.RuleResult{RuleID: id, Description: desc, Passed: false, Detail: strPtr(msg)}
 	}
 	return contracts.RuleResult{RuleID: id, Description: desc, Passed: true}
 }
 
+func bandDirectionViolation(band *contracts.DriftBandItem, side contracts.ActionSide, tradeVal, total float64) string {
+	const bandEps = 1e-9
+	switch side {
+	case contracts.ActionSideBuy:
+		if band.CurrentPercent > band.MaxPercent {
+			return fmt.Sprintf("Cannot BUY into %s which is already over-allocated at %.2f%% (max %g%%)", band.AssetClass, band.CurrentPercent, band.MaxPercent)
+		}
+		if total > 0 && tradeVal > 0 {
+			projected := band.CurrentPercent + (tradeVal/total)*100.0
+			if projected > band.MaxPercent+bandEps {
+				return fmt.Sprintf("Cannot BUY into %s: projected allocation %.2f%% exceeds max %g%% (current %.2f%%)", band.AssetClass, projected, band.MaxPercent, band.CurrentPercent)
+			}
+		}
+	case contracts.ActionSideSell:
+		if band.CurrentPercent < band.MinPercent {
+			return fmt.Sprintf("Cannot SELL from %s which is already under-allocated at %.2f%% (min %g%%)", band.AssetClass, band.CurrentPercent, band.MinPercent)
+		}
+		if total > 0 && tradeVal > 0 {
+			projected := math.Max(0.0, band.CurrentPercent-(tradeVal/total)*100.0)
+			if projected < band.MinPercent-bandEps {
+				return fmt.Sprintf("Cannot SELL from %s: projected allocation %.2f%% falls below min %g%% (current %.2f%%)", band.AssetClass, projected, band.MinPercent, band.CurrentPercent)
+			}
+		}
+	}
+	return ""
+}
+
+func estimatedTradeValueUSD(action *contracts.ProposedAction, pos *contracts.Position) float64 {
+	if action.EstimatedValueUSD != nil && *action.EstimatedValueUSD > 0 {
+		return *action.EstimatedValueUSD
+	}
+	if action.Quantity > 0 {
+		if action.EstimatedPriceUSD != nil && *action.EstimatedPriceUSD > 0 {
+			return action.Quantity * *action.EstimatedPriceUSD
+		}
+		if action.LimitPriceUSD != nil && *action.LimitPriceUSD > 0 {
+			return action.Quantity * *action.LimitPriceUSD
+		}
+		if pos != nil && pos.Quantity > 0 && pos.MarketValueUSD > 0 {
+			return action.Quantity * (pos.MarketValueUSD / pos.Quantity)
+		}
+	}
+	return 0
+}
+
 func inferAssetClassForTicker(ticker string) string {
-	sector := MockSector(ticker)
-	switch sector {
-	case "Unknown":
+	sym := strings.ToUpper(strings.TrimSpace(ticker))
+	if sym == "" {
 		return ""
+	}
+	sector := MockSector(sym)
+	switch sector {
 	case "Fixed Income":
 		return "Fixed Income"
 	case "International Equity", "Emerging Markets":
 		return "Equities (Intl)"
+	case "Unknown":
+		if isEquityLikeTicker(sym) {
+			return "US Equity"
+		}
+		return ""
 	default:
 		return "US Equity"
 	}
+}
+
+// isEquityLikeTicker reports whether an upper-cased, trimmed symbol matches a
+// standard US equity/ETF ticker (1-5 ASCII letters with an optional 1-2 letter
+// share-class suffix such as BRK.B or BRK-B).
+func isEquityLikeTicker(sym string) bool {
+	if sym == "" || strings.Contains(sym, "/") {
+		return false
+	}
+	base, suffix, hasSep := sym, "", false
+	if idx := strings.IndexAny(sym, ".-"); idx >= 0 {
+		base, suffix, hasSep = sym[:idx], sym[idx+1:], true
+	}
+	if len(base) < 1 || len(base) > 5 || !isAllASCIIUpper(base) {
+		return false
+	}
+	if hasSep && (len(suffix) < 1 || len(suffix) > 2 || !isAllASCIIUpper(suffix)) {
+		return false
+	}
+	return true
+}
+
+func isAllASCIIUpper(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 'A' || s[i] > 'Z' {
+			return false
+		}
+	}
+	return len(s) > 0
 }
 
 // RuleIPSVersionCurrent verifies ProposedAction references the active IPS ID and version.

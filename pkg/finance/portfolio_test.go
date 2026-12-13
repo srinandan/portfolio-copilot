@@ -257,5 +257,11 @@ func TestCalculateDrift_AssetClassSynonymNormalization(t *testing.T) {
 		if band := findDriftBand(&report, "Equity"); band != nil {
 			t.Errorf("findDriftBand(Equity) should be nil when split equity bands exist, got %+v", band)
 		}
+		if band := findDriftBand(&report, "US Equity"); band == nil || band.AssetClass != "Equities (US)" {
+			t.Errorf("findDriftBand(US Equity) = %+v, want Equities (US)", band)
+		}
+		if band := findDriftBand(&report, "International Equity"); band == nil || band.AssetClass != "Equities (Intl)" {
+			t.Errorf("findDriftBand(International Equity) = %+v, want Equities (Intl)", band)
+		}
 	})
 }
