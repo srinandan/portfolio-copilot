@@ -45,6 +45,14 @@ spec:
               value: "${HARNESS_MODEL}"
             - name: HARNESS_AGENT_FILE
               value: "/app/agents/reviewer.md"
+            - name: HARNESS_OUTPUT_SCHEMA_FILE
+              value: "/app/schemas/reviewer-verdict.schema.json"
+            - name: HARNESS_OUTPUT_SCHEMA_MODE
+              value: "required"
+            - name: HARNESS_OUTPUT_ARTIFACT_NAME
+              value: "reviewer_verdict"
+            - name: HARNESS_OUTPUT_MAX_RETRIES
+              value: "2"
             - name: HARNESS_MAX_ACTIVE_SESSIONS
               value: "2"
             - name: HARNESS_SESSION_MAX_AGE

@@ -335,4 +335,140 @@ func TestHandlePlanA2A_IndependentReviewerVerdictAndFailClosed(t *testing.T) {
 			t.Fatal("reviewer agent must not be called when ReviewerScopeKey is missing in IAP mode")
 		}
 	})
+
+	t.Run("parses structured reviewer_verdict A2A DataPart artifact without text fences", func(t *testing.T) {
+		verdictData := map[string]any{
+			"verdict_id": "v-struct-1",
+			"action_id":  "act_rev_1",
+			"ips_version_checked_against": map[string]any{
+				"ips_id":  "ips_demo_001",
+				"version": 1,
+			},
+			"rule_results": []map[string]any{{
+				"rule_id":     "qualitative_rationale_check",
+				"description": "Rationale aligns with target band drift",
+				"passed":      true,
+				"detail":      nil,
+			}},
+			"overall_pass":            true,
+			"requires_human_approval": true,
+			"reviewer_skill_version": map[string]any{
+				"skill_name":    "private-reviewer",
+				"skill_version": "0.1.0",
+			},
+			"reviewed_at": "2026-08-01T00:00:00Z",
+		}
+
+		reviewerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			frames := []map[string]any{
+				{
+					"jsonrpc": "2.0",
+					"id":      "r1",
+					"result": map[string]any{
+						"artifactUpdate": map[string]any{
+							"taskId":    "task-rev-struct",
+							"contextId": "sess-rev-struct",
+							"artifact": map[string]any{
+								"artifactId": "art-verdict",
+								"name":       "reviewer_verdict",
+								"parts": []map[string]any{{
+									"data":      verdictData,
+									"mediaType": "application/json",
+								}},
+								"metadata": map[string]any{
+									"schema_id": "https://portfolio-copilot/schemas/reviewer-verdict.schema.json",
+								},
+							},
+							"lastChunk": true,
+						},
+					},
+				},
+				{
+					"jsonrpc": "2.0",
+					"id":      "r1",
+					"result": map[string]any{
+						"statusUpdate": map[string]any{
+							"taskId":    "task-rev-struct",
+							"contextId": "sess-rev-struct",
+							"status": map[string]any{
+								"state": "TASK_STATE_COMPLETED",
+								"message": map[string]any{
+									"parts": []map[string]any{{
+										"data":      verdictData,
+										"mediaType": "application/json",
+									}},
+								},
+							},
+						},
+					},
+				},
+			}
+			for _, f := range frames {
+				b, _ := json.Marshal(f)
+				_, _ = fmt.Fprintf(w, "data: %s\n\n", b)
+			}
+		}))
+		defer reviewerSrv.Close()
+
+		client := &A2AClient{baseURL: reviewerSrv.URL, authMode: "none", httpClient: reviewerSrv.Client()}
+		ms := newMockStore()
+		seedComplianceStore(ms)
+		verdict, taskID, err := client.invokeReviewer(t.Context(), "demo_user", ms.proposedActions["act_1"], "")
+		if err != nil {
+			t.Fatalf("invokeReviewer returned error: %v", err)
+		}
+		if taskID != "task-rev-struct" || verdict == nil || verdict.VerdictID != "v-struct-1" || !verdict.OverallPass {
+			t.Fatalf("unexpected structured verdict: taskID=%q verdict=%+v", taskID, verdict)
+		}
+		if len(verdict.RuleResults) != 1 || verdict.RuleResults[0].RuleID != "qualitative_rationale_check" {
+			t.Fatalf("unexpected rule_results: %+v", verdict.RuleResults)
+		}
+	})
+
+	t.Run("fails closed when reviewer ends with output_schema_violation", func(t *testing.T) {
+		reviewerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			payload, _ := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      "r-fail",
+				"result": map[string]any{
+					"statusUpdate": map[string]any{
+						"taskId":    "task-rev-violation",
+						"contextId": "sess-rev-violation",
+						"status": map[string]any{
+							"state":   "TASK_STATE_FAILED",
+							"message": map[string]any{"parts": []map[string]any{{"text": "required structured output missing after retries"}}},
+						},
+						"metadata": map[string]any{
+							"error_code": "output_schema_violation",
+						},
+					},
+				},
+			})
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", payload)
+		}))
+		defer reviewerSrv.Close()
+
+		ms := newMockStore()
+		seedComplianceStore(ms)
+		srv := &Server{
+			Store:    ms,
+			Quotes:   defaultTestQuotes(),
+			Reviewer: &A2AClient{baseURL: reviewerSrv.URL, authMode: "none", httpClient: reviewerSrv.Client()},
+		}
+		merged := srv.reviewProposedAction(t.Context(), nil, "demo_user", ms.proposedActions["act_1"])
+		if merged == nil || merged.OverallPass {
+			t.Fatalf("expected fail-closed verdict on output_schema_violation, got %+v", merged)
+		}
+		var sawViolationDetail bool
+		for _, rr := range merged.RuleResults {
+			if rr.RuleID == "reviewer_service_availability" && !rr.Passed && rr.Detail != nil && strings.Contains(*rr.Detail, "output_schema_violation") {
+				sawViolationDetail = true
+			}
+		}
+		if !sawViolationDetail {
+			t.Fatalf("expected reviewer_service_availability detail mentioning output_schema_violation, got %+v", merged.RuleResults)
+		}
+	})
 }

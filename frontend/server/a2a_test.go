@@ -461,3 +461,184 @@ func TestHandlePlanA2A_SessionOwnerIsolation(t *testing.T) {
 		t.Fatalf("expected unissued session_id to be stripped before A2A call, got seenContextIDs=%v", seenContextIDs)
 	}
 }
+
+func TestHandlePlanA2A_StructuredDataPartProposal(t *testing.T) {
+	actionData := map[string]any{
+		"action_id":           "act_llm_supplied",
+		"session_id":          "sess-struct",
+		"type":                "trade",
+		"ticker":              "BND",
+		"side":                "buy",
+		"quantity":            50,
+		"order_type":          "market",
+		"limit_price_usd":     nil,
+		"estimated_price_usd": 72.0,
+		"estimated_value_usd": 3600.0,
+		"rationale":           "Rebalance underweight Bonds toward 30% target",
+		"ips_version_referenced": map[string]any{
+			"ips_id":  "ips_demo_001",
+			"version": 1,
+		},
+		"proposed_by_skill_version": map[string]any{
+			"skill_name":    "action-drafting",
+			"skill_version": "0.1.0",
+		},
+		"status":     "drafted",
+		"created_at": "2026-08-01T00:00:00Z",
+	}
+
+	fakeAgent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		frames := []map[string]any{
+			{
+				"jsonrpc": "2.0",
+				"id":      "1",
+				"result": map[string]any{
+					"artifactUpdate": map[string]any{
+						"taskId":    "task-struct-1",
+						"contextId": "sess-struct",
+						"artifact": map[string]any{
+							"artifactId": "art-text",
+							"name":       "response",
+							"parts":      []map[string]any{{"text": "Bonds are underweight by 5%; I drafted a buy order for BND."}},
+						},
+						"lastChunk": true,
+					},
+				},
+			},
+			{
+				"jsonrpc": "2.0",
+				"id":      "1",
+				"result": map[string]any{
+					"artifactUpdate": map[string]any{
+						"taskId":    "task-struct-1",
+						"contextId": "sess-struct",
+						"artifact": map[string]any{
+							"artifactId": "art-proposal",
+							"name":       "hitl_proposal",
+							"parts": []map[string]any{{
+								"data":      actionData,
+								"mediaType": "application/json",
+							}},
+							"metadata": map[string]any{
+								"schema_id":     "https://portfolio-copilot/schemas/proposed-action.schema.json",
+								"schema_sha256": "deadbeef",
+							},
+						},
+						"lastChunk": true,
+					},
+				},
+			},
+			{
+				"jsonrpc": "2.0",
+				"id":      "1",
+				"result": map[string]any{
+					"statusUpdate": map[string]any{
+						"taskId":    "task-struct-1",
+						"contextId": "sess-struct",
+						"status": map[string]any{
+							"state": "TASK_STATE_COMPLETED",
+						},
+					},
+				},
+			},
+		}
+		for _, f := range frames {
+			b, _ := json.Marshal(f)
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", b)
+		}
+	}))
+	defer fakeAgent.Close()
+
+	ms := newMockStore()
+	seedComplianceStore(ms)
+	srv := &Server{
+		Store:  ms,
+		Quotes: defaultTestQuotes(),
+		Agent:  &A2AClient{baseURL: fakeAgent.URL, authMode: "none", httpClient: fakeAgent.Client()},
+	}
+	r := newTestA2ARouter(srv)
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/plan", bytes.NewBufferString(`{"user_id":"demo_user","message":"Rebalance my portfolio"}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+
+	events := parseSSEEvents(t, w.Body.String())
+	var sawNarrative, sawHITL bool
+	var mintedActionID string
+	for _, ev := range events {
+		if ev["kind"] == "hitl_approval_request" {
+			sawHITL = true
+			mintedActionID, _ = ev["id"].(string)
+			if mintedActionID == "" || mintedActionID == "act_llm_supplied" {
+				t.Errorf("expected server-minted action_id, got %q", mintedActionID)
+			}
+			act := ev["action"].(map[string]any)
+			if act["ticker"] != "BND" {
+				t.Errorf("ticker = %v, want BND", act["ticker"])
+			}
+		}
+		if c, ok := ev["content"].(map[string]any); ok {
+			parts := c["parts"].([]any)
+			txt := parts[0].(map[string]any)["text"].(string)
+			if strings.Contains(txt, "Bonds are underweight") {
+				sawNarrative = true
+			}
+		}
+	}
+	if !sawNarrative || !sawHITL {
+		t.Fatalf("expected narrative and hitl_approval_request from DataPart artifact; events=%v", events)
+	}
+	if _, leaked := ms.proposedActions["act_llm_supplied"]; leaked {
+		t.Fatal("LLM-supplied action_id must not be used as Firestore key")
+	}
+	if staged, ok := ms.proposedActions[mintedActionID]; !ok || staged.Status != contracts.ActionStatusPendingApproval {
+		t.Fatalf("expected staged pending_approval action %q, got %+v", mintedActionID, staged)
+	}
+}
+
+func TestHandlePlanA2A_OutputSchemaViolationSurfacesErrorCode(t *testing.T) {
+	fakeAgent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		payload, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      "1",
+			"result": map[string]any{
+				"statusUpdate": map[string]any{
+					"taskId":    "task-fail-schema",
+					"contextId": "sess-fail",
+					"status": map[string]any{
+						"state":   "TASK_STATE_FAILED",
+						"message": map[string]any{"parts": []map[string]any{{"text": "model did not emit required structured output"}}},
+					},
+					"metadata": map[string]any{
+						"error_code": "output_schema_violation",
+					},
+				},
+			},
+		})
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", payload)
+	}))
+	defer fakeAgent.Close()
+
+	srv := &Server{
+		Store: newMockStore(),
+		Agent: &A2AClient{baseURL: fakeAgent.URL, authMode: "none", httpClient: fakeAgent.Client()},
+	}
+	r := newTestA2ARouter(srv)
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/plan", bytes.NewBufferString(`{"user_id":"demo_user","message":"Draft trade"}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+
+	events := parseSSEEvents(t, w.Body.String())
+	var sawViolation bool
+	for _, ev := range events {
+		if msg, ok := ev["error"].(string); ok && strings.Contains(msg, "output_schema_violation") {
+			sawViolation = true
+		}
+	}
+	if !sawViolation {
+		t.Fatalf("expected SSE error containing output_schema_violation, got %v", events)
+	}
+}

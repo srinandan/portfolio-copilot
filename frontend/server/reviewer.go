@@ -16,6 +16,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -71,6 +72,25 @@ func extractReviewerVerdict(text string) (*contracts.ReviewerVerdict, bool) {
 	}
 	var verdict contracts.ReviewerVerdict
 	if err := json.Unmarshal([]byte(text[loc[2]:loc[3]]), &verdict); err != nil {
+		return nil, false
+	}
+	return &verdict, true
+}
+
+func isReviewerVerdictArtifact(name string) bool {
+	return name == "" || name == "reviewer_verdict" || name == "structured_output"
+}
+
+func decodeReviewerVerdictPart(p a2aWirePart) (*contracts.ReviewerVerdict, bool) {
+	raw := bytes.TrimSpace(p.Data)
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, false
+	}
+	var verdict contracts.ReviewerVerdict
+	if err := json.Unmarshal(raw, &verdict); err != nil {
+		return nil, false
+	}
+	if strings.TrimSpace(verdict.VerdictID) == "" || len(verdict.RuleResults) == 0 {
 		return nil, false
 	}
 	return &verdict, true
@@ -172,7 +192,7 @@ func (c *A2AClient) invokeReviewer(ctx context.Context, userID string, action *c
 		scopeDirective = fmt.Sprintf(" (pass scope_token=%q on every portfolio_copilot_mcp tool call)", strings.TrimSpace(scopeToken))
 	}
 	prompt := fmt.Sprintf(
-		"Audit this drafted ProposedAction for user_id=%s against their active IPS and holdings using portfolio_copilot_mcp%s, then emit one fenced reviewer_verdict JSON block:\n\n%s",
+		"Audit this drafted ProposedAction for user_id=%s against their active IPS and holdings using portfolio_copilot_mcp%s, then emit the canonical ReviewerVerdict using emit_structured_output:\n\n%s",
 		userID, scopeDirective, string(actionJSON),
 	)
 
@@ -188,8 +208,9 @@ func (c *A2AClient) invokeReviewer(ctx context.Context, userID string, action *c
 	}
 
 	var (
-		taskID    string
-		finalText strings.Builder
+		taskID            string
+		finalText         strings.Builder
+		structuredVerdict *contracts.ReviewerVerdict
 	)
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
@@ -220,6 +241,11 @@ func (c *A2AClient) invokeReviewer(ctx context.Context, userID string, action *c
 				taskID = au.TaskID
 			}
 			for _, p := range au.Artifact.Parts {
+				if isReviewerVerdictArtifact(au.Artifact.Name) && len(bytes.TrimSpace(p.Data)) > 0 {
+					if v, ok := decodeReviewerVerdictPart(p); ok {
+						structuredVerdict = v
+					}
+				}
 				if p.Text != "" {
 					if !au.Append {
 						finalText.Reset()
@@ -238,11 +264,21 @@ func (c *A2AClient) invokeReviewer(ctx context.Context, userID string, action *c
 				if su.Status.Message != nil && len(su.Status.Message.Parts) > 0 && su.Status.Message.Parts[0].Text != "" {
 					msg = su.Status.Message.Parts[0].Text
 				}
+				if code, ok := su.Metadata["error_code"].(string); ok && strings.TrimSpace(code) != "" {
+					return nil, taskID, fmt.Errorf("reviewer ended with %s: %s", strings.TrimSpace(code), msg)
+				}
 				return nil, taskID, fmt.Errorf("reviewer ended with %s", msg)
 			case "TASK_STATE_COMPLETED":
-				if finalText.Len() == 0 && su.Status.Message != nil {
+				if su.Status.Message != nil {
 					for _, p := range su.Status.Message.Parts {
-						finalText.WriteString(p.Text)
+						if structuredVerdict == nil && len(bytes.TrimSpace(p.Data)) > 0 {
+							if v, ok := decodeReviewerVerdictPart(p); ok {
+								structuredVerdict = v
+							}
+						}
+						if finalText.Len() == 0 && p.Text != "" {
+							finalText.WriteString(p.Text)
+						}
 					}
 				}
 			}
@@ -252,9 +288,12 @@ func (c *A2AClient) invokeReviewer(ctx context.Context, userID string, action *c
 		return nil, taskID, fmt.Errorf("read reviewer stream: %w", err)
 	}
 
+	if structuredVerdict != nil {
+		return structuredVerdict, taskID, nil
+	}
 	verdict, ok := extractReviewerVerdict(finalText.String())
 	if !ok {
-		return nil, taskID, fmt.Errorf("reviewer response missing valid reviewer_verdict JSON block")
+		return nil, taskID, fmt.Errorf("reviewer response missing valid reviewer_verdict structured DataPart or JSON block")
 	}
 	return verdict, taskID, nil
 }

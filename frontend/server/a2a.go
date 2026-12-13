@@ -208,8 +208,10 @@ type a2aStreamFrame struct {
 			TaskID    string `json:"taskId"`
 			ContextID string `json:"contextId"`
 			Artifact  struct {
-				Name  string        `json:"name,omitempty"`
-				Parts []a2aWirePart `json:"parts"`
+				ArtifactID string         `json:"artifactId,omitempty"`
+				Name       string         `json:"name,omitempty"`
+				Parts      []a2aWirePart  `json:"parts"`
+				Metadata   map[string]any `json:"metadata,omitempty"`
 			} `json:"artifact"`
 			Append    bool `json:"append,omitempty"`
 			LastChunk bool `json:"lastChunk,omitempty"`
@@ -222,8 +224,9 @@ type a2aStreamFrame struct {
 }
 
 type a2aWirePart struct {
-	Text string `json:"text,omitempty"`
-	Data any    `json:"data,omitempty"`
+	Text      string          `json:"text,omitempty"`
+	Data      json.RawMessage `json:"data,omitempty"`
+	MediaType string          `json:"mediaType,omitempty"`
 }
 
 var hitlProposalFenceRe = regexp.MustCompile("(?s)```hitl_proposal\\s*(\\{.*?\\})\\s*```")
@@ -240,6 +243,33 @@ func extractHITLProposal(text string) (*contracts.ProposedAction, string, bool) 
 	}
 	clean := strings.TrimSpace(text[:loc[0]] + text[loc[1]:])
 	return &action, clean, true
+}
+
+func stripHITLProposalFence(text string) string {
+	loc := hitlProposalFenceRe.FindStringSubmatchIndex(text)
+	if loc == nil {
+		return strings.TrimSpace(text)
+	}
+	return strings.TrimSpace(text[:loc[0]] + text[loc[1]:])
+}
+
+func isStructuredProposalArtifact(name string) bool {
+	return name == "" || name == "hitl_proposal" || name == "structured_output"
+}
+
+func decodeProposedActionPart(p a2aWirePart) (*contracts.ProposedAction, bool) {
+	raw := bytes.TrimSpace(p.Data)
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, false
+	}
+	var action contracts.ProposedAction
+	if err := json.Unmarshal(raw, &action); err != nil {
+		return nil, false
+	}
+	if strings.TrimSpace(action.Ticker) == "" || action.Quantity <= 0 {
+		return nil, false
+	}
+	return &action, true
 }
 
 func (c *A2AClient) targetAudience() string {
@@ -374,10 +404,11 @@ func (s *Server) HandlePlanA2A(ctx *gin.Context, req PlanRequest) {
 	}
 
 	var (
-		taskID      string
-		contextID   = req.SessionID
-		finalText   strings.Builder
-		hitlEmitted bool
+		taskID           string
+		contextID        = req.SessionID
+		finalText        strings.Builder
+		structuredAction *contracts.ProposedAction
+		hitlEmitted      bool
 	)
 
 	scanner := bufio.NewScanner(resp.Body)
@@ -435,6 +466,14 @@ func (s *Server) HandlePlanA2A(ctx *gin.Context, req PlanRequest) {
 				s.Agent.bindSessionOwner(contextID, req.UserID)
 			}
 			for _, p := range au.Artifact.Parts {
+				if isStructuredProposalArtifact(au.Artifact.Name) && len(bytes.TrimSpace(p.Data)) > 0 {
+					if act, ok := decodeProposedActionPart(p); ok {
+						structuredAction = act
+					} else {
+						slog.WarnContext(reqCtx, "ignoring malformed structured hitl_proposal DataPart",
+							"user_id", req.UserID, "task_id", taskID, "artifact", au.Artifact.Name)
+					}
+				}
 				if p.Text != "" {
 					if !au.Append {
 						finalText.Reset()
@@ -500,12 +539,22 @@ func (s *Server) HandlePlanA2A(ctx *gin.Context, req PlanRequest) {
 				if su.Status.Message != nil && len(su.Status.Message.Parts) > 0 && su.Status.Message.Parts[0].Text != "" {
 					errMsg = su.Status.Message.Parts[0].Text
 				}
+				if code, ok := su.Metadata["error_code"].(string); ok && strings.TrimSpace(code) != "" {
+					errMsg = fmt.Sprintf("%s: %s", strings.TrimSpace(code), errMsg)
+				}
 				logAndWriteSSEError(ctx, errMsg, "user_id", req.UserID, "task_id", taskID, "state", su.Status.State)
 				return
 			case "TASK_STATE_COMPLETED":
-				if finalText.Len() == 0 && su.Status.Message != nil {
+				if su.Status.Message != nil {
 					for _, p := range su.Status.Message.Parts {
-						finalText.WriteString(p.Text)
+						if structuredAction == nil && len(bytes.TrimSpace(p.Data)) > 0 {
+							if act, ok := decodeProposedActionPart(p); ok {
+								structuredAction = act
+							}
+						}
+						if finalText.Len() == 0 && p.Text != "" {
+							finalText.WriteString(p.Text)
+						}
 					}
 				}
 				writeSSEData(ctx, gin.H{
@@ -523,7 +572,19 @@ func (s *Server) HandlePlanA2A(ctx *gin.Context, req PlanRequest) {
 	}
 
 	fullText := strings.TrimSpace(finalText.String())
-	if action, cleanText, ok := extractHITLProposal(fullText); ok {
+	var (
+		action    *contracts.ProposedAction
+		cleanText string
+		hasAction bool
+	)
+	if structuredAction != nil {
+		action = structuredAction
+		cleanText = stripHITLProposalFence(fullText)
+		hasAction = true
+	} else {
+		action, cleanText, hasAction = extractHITLProposal(fullText)
+	}
+	if hasAction {
 		if persistErr := s.stagePendingProposal(reqCtx, req.UserID, contextID, taskID, action); persistErr != nil {
 			logAndWriteSSEError(ctx, fmt.Sprintf("failed to stage proposed action for approval: %v", persistErr),
 				"user_id", req.UserID, "action_id", action.ActionID, "error", persistErr)

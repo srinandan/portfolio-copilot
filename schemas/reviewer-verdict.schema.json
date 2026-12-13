@@ -43,7 +43,7 @@
           "description": { "type": "string" },
           "passed": { "type": "boolean" },
           "detail": {
-            "type": "string",
+            "type": ["string", "null"],
             "description": "Human-readable explanation, especially important on failure."
           }
         }
@@ -65,7 +65,7 @@
       "properties": {
         "skill_name": { "type": "string" },
         "skill_version": { "type": "string" },
-        "registry_entry_id": { "type": "string" }
+        "registry_entry_id": { "type": ["string", "null"] }
       }
     },
 

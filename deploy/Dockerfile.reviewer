@@ -28,6 +28,7 @@ RUN mkdir -p /out && \
 FROM ${BRAIN_BASE_IMAGE}
 
 COPY --chmod=0644 agents/reviewer.md /app/agents/reviewer.md
+COPY --chmod=0644 schemas/reviewer-verdict.schema.json /app/schemas/reviewer-verdict.schema.json
 COPY --from=mcp-config --chmod=0644 /out/mcp.json /app/deploy/mcp.json
 
 ENV HARNESS_AGENT_FILE=/app/agents/reviewer.md \
