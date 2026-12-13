@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"os"
+	"strings"
 
 	"cloud.google.com/go/bigquery"
 	"go.opentelemetry.io/otel"
@@ -41,12 +43,28 @@ type Runner interface {
 
 // BigQueryRunner executes fixed, parameterized BigQuery transaction queries and streaming inserts.
 type BigQueryRunner struct {
-	client *bigquery.Client
+	client  *bigquery.Client
+	dataset string
 }
 
-// NewBigQueryRunner creates a new BigQueryRunner
+// NewBigQueryRunner creates a new BigQueryRunner using BIGQUERY_DATASET (defaulting to portfolio_copilot).
 func NewBigQueryRunner(client *bigquery.Client) *BigQueryRunner {
-	return &BigQueryRunner{client: client}
+	dataset := strings.TrimSpace(os.Getenv("BIGQUERY_DATASET"))
+	if dataset == "" {
+		dataset = DefaultDataset
+	}
+	return &BigQueryRunner{
+		client:  client,
+		dataset: dataset,
+	}
+}
+
+// Close closes the underlying BigQuery client.
+func (r *BigQueryRunner) Close() error {
+	if r == nil || r.client == nil {
+		return nil
+	}
+	return r.client.Close()
 }
 
 // InsertTransactions streams rows into a BigQuery dataset table using deterministic insertIDs for deduplication.
@@ -80,11 +98,22 @@ func (r *BigQueryRunner) InsertTransactions(ctx context.Context, datasetName, ta
 	return nil
 }
 
-const userTransactionsSQL = `SELECT transaction_date, amount, description, normalized_category
-FROM portfolio_copilot.checking_transactions
+const userTransactionsSQLTemplate = `SELECT transaction_date, amount, description, normalized_category
+FROM %s.checking_transactions
 WHERE user_id = @user_id
 ORDER BY transaction_date DESC
 LIMIT @limit`
+
+func (r *BigQueryRunner) userTransactionsSQL() (string, error) {
+	dataset := strings.TrimSpace(r.dataset)
+	if dataset == "" {
+		dataset = DefaultDataset
+	}
+	if err := ValidateDataset(dataset); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf(userTransactionsSQLTemplate, dataset), nil
+}
 
 // QueryUserTransactions runs a fixed, parameterized query scoped strictly to userID
 // with a MaxBytesBilled ceiling.
@@ -96,11 +125,16 @@ func (r *BigQueryRunner) QueryUserTransactions(ctx context.Context, userID strin
 		span.RecordError(err)
 		return nil, err
 	}
+	querySQL, err := r.userTransactionsSQL()
+	if err != nil {
+		span.RecordError(err)
+		return nil, err
+	}
 	if r.client == nil {
 		return nil, fmt.Errorf("bigquery client is not initialized")
 	}
 
-	q := r.client.Query(userTransactionsSQL)
+	q := r.client.Query(querySQL)
 	q.Parameters = []bigquery.QueryParameter{
 		{Name: "user_id", Value: userID},
 		{Name: "limit", Value: normalizeQueryLimit(limit)},

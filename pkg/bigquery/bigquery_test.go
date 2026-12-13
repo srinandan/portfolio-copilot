@@ -48,3 +48,30 @@ func TestNormalizeQueryLimit(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateDataset(t *testing.T) {
+	tests := []struct {
+		name    string
+		dataset string
+		wantErr bool
+	}{
+		{name: "default dataset", dataset: "portfolio_copilot", wantErr: false},
+		{name: "custom alphanumeric underscore", dataset: "staging_portfolio_2026", wantErr: false},
+		{name: "max length 128", dataset: strings.Repeat("a", 128), wantErr: false},
+		{name: "empty", dataset: "", wantErr: true},
+		{name: "whitespace only", dataset: "   ", wantErr: true},
+		{name: "hyphen disallowed", dataset: "portfolio-copilot", wantErr: true},
+		{name: "dot disallowed", dataset: "proj.dataset", wantErr: true},
+		{name: "sql injection attempt", dataset: "portfolio_copilot; DROP TABLE x", wantErr: true},
+		{name: "too long", dataset: strings.Repeat("a", 129), wantErr: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateDataset(tc.dataset)
+			if (err != nil) != tc.wantErr {
+				t.Errorf("ValidateDataset(%q) error=%v, wantErr=%v", tc.dataset, err, tc.wantErr)
+			}
+		})
+	}
+}

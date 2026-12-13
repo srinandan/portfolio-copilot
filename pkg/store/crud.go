@@ -237,7 +237,8 @@ func (c *Client) SetW2Document(ctx context.Context, doc *contracts.W2Document) e
 	return nil
 }
 
-// DeleteW2Document deletes a W2 document for a given user from Firestore.
+// DeleteW2Document deletes a W2 document and its mirrored documents catalog row
+// for a given user from Firestore.
 func (c *Client) DeleteW2Document(ctx context.Context, userID string, docID string) error {
 	if err := ValidateUserID(userID); err != nil {
 		return err
@@ -246,25 +247,47 @@ func (c *Client) DeleteW2Document(ctx context.Context, userID string, docID stri
 		return fmt.Errorf("docID must not be empty")
 	}
 
-	docRef := c.fs.Collection(collectionW2Documents).Doc(docID)
-	doc, err := docRef.Get(ctx)
-	if err != nil {
-		return err
-	}
+	w2Ref := c.fs.Collection(collectionW2Documents).Doc(docID)
+	catalogRef := c.fs.Collection(collectionDocuments).Doc(docID)
 
-	var w2 contracts.W2Document
-	if err := doc.DataTo(&w2); err != nil {
-		return fmt.Errorf("failed to parse existing w2 document: %w", err)
-	}
-	if w2.UserID != userID {
-		return status.Error(codes.NotFound, fmt.Sprintf("w2 document %s not found", docID))
-	}
+	return c.fs.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
+		doc, err := tx.Get(w2Ref)
+		if err != nil {
+			return err
+		}
 
-	_, err = docRef.Delete(ctx)
-	if err != nil {
-		return fmt.Errorf("failed to delete w2 document from firestore: %w", err)
-	}
-	return nil
+		var w2 contracts.W2Document
+		if err := doc.DataTo(&w2); err != nil {
+			return fmt.Errorf("failed to parse existing w2 document: %w", err)
+		}
+		if w2.UserID != userID {
+			return status.Error(codes.NotFound, fmt.Sprintf("w2 document %s not found", docID))
+		}
+
+		deleteCatalog := false
+		catalogDoc, err := tx.Get(catalogRef)
+		if err != nil {
+			if !IsNotFound(err) {
+				return fmt.Errorf("failed to read mirrored document from firestore: %w", err)
+			}
+		} else {
+			var item contracts.DocumentItem
+			if err := catalogDoc.DataTo(&item); err != nil {
+				return fmt.Errorf("failed to parse mirrored document: %w", err)
+			}
+			deleteCatalog = item.UserID == userID
+		}
+
+		if err := tx.Delete(w2Ref); err != nil {
+			return fmt.Errorf("failed to delete w2 document from firestore: %w", err)
+		}
+		if deleteCatalog {
+			if err := tx.Delete(catalogRef); err != nil {
+				return fmt.Errorf("failed to delete mirrored document from firestore: %w", err)
+			}
+		}
+		return nil
+	})
 }
 
 // CreateProposedAction inserts a new ProposedAction in Firestore and fails if action_id already exists.

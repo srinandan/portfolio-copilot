@@ -357,6 +357,9 @@ func (m *mockStore) DeleteW2Document(ctx context.Context, userID string, docID s
 		return errors.New("permission denied")
 	}
 	delete(m.w2Docs, docID)
+	if docItem, ok := m.documents[docID]; ok && docItem.UserID == userID {
+		delete(m.documents, docID)
+	}
 	return nil
 }
 
@@ -364,10 +367,17 @@ func (m *mockStore) DeleteW2Document(ctx context.Context, userID string, docID s
 type mockBQRunner struct {
 	insertedRows []bigquery.TransactionRecord
 	failInsert   bool
+	closed       bool
+	closeErr     error
 }
 
 func newMockBQRunner() *mockBQRunner {
 	return &mockBQRunner{}
+}
+
+func (m *mockBQRunner) Close() error {
+	m.closed = true
+	return m.closeErr
 }
 
 func (m *mockBQRunner) QueryUserTransactions(ctx context.Context, userID string, limit int) ([]map[string]cloudbigquery.Value, error) {
@@ -1324,13 +1334,127 @@ func TestW2Handlers_FallbackMode_UnknownIDReturns404(t *testing.T) {
 	}
 }
 
-func TestServer_Close(t *testing.T) {
+func TestW2Handlers_DeleteRemovesMirroredDocumentEntry(t *testing.T) {
+	mock := newMockStore()
+	mockParser := documentai.NewMockW2Parser()
 	srv := &Server{
-		Store:       nil,
-		DocAIParser: documentai.NewMockW2Parser(),
+		Store:       mock,
+		DocAIParser: mockParser,
 	}
-	if err := srv.Close(); err != nil {
-		t.Errorf("expected srv.Close() to succeed, got %v", err)
+	r := setupTestRouterWithServer(srv)
+
+	// Seed an unrelated document for the same user to ensure it is not removed.
+	_ = mock.SetDocument(context.Background(), &contracts.DocumentItem{
+		ID:           "doc-keep",
+		UserID:       "user_abc",
+		Filename:     "checking.csv",
+		DocumentType: "transactions",
+		Status:       "SUCCESS",
+	})
+
+	// Upload a W-2; this records both w2_documents/{id} and documents/{id}.
+	uploadReq, err := createW2MultipartUpload("w2_2024.pdf", "user_abc", []byte("%PDF-1.4 test"))
+	if err != nil {
+		t.Fatalf("failed to create upload request: %v", err)
+	}
+	uploadW := httptest.NewRecorder()
+	r.ServeHTTP(uploadW, uploadReq)
+	if uploadW.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK on W-2 upload, got %d: %s", uploadW.Code, uploadW.Body.String())
+	}
+
+	var uploaded contracts.W2Document
+	if err := json.Unmarshal(uploadW.Body.Bytes(), &uploaded); err != nil {
+		t.Fatalf("failed to parse upload response: %v", err)
+	}
+	if _, ok := mock.documents[uploaded.ID]; !ok {
+		t.Fatalf("expected mirrored /documents entry %q to be created on W-2 upload", uploaded.ID)
+	}
+
+	// Delete the W-2 and verify both w2_documents and /documents entries are gone.
+	delReq, _ := http.NewRequest(http.MethodDelete, fmt.Sprintf("/api/profile/w2/%s?user_id=user_abc", uploaded.ID), nil)
+	delW := httptest.NewRecorder()
+	r.ServeHTTP(delW, delReq)
+	if delW.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK on W-2 delete, got %d: %s", delW.Code, delW.Body.String())
+	}
+
+	// Check /api/profile/w2 is empty.
+	w2Req, _ := http.NewRequest(http.MethodGet, "/api/profile/w2?user_id=user_abc", nil)
+	w2W := httptest.NewRecorder()
+	r.ServeHTTP(w2W, w2Req)
+	var w2List []contracts.W2Document
+	if err := json.Unmarshal(w2W.Body.Bytes(), &w2List); err != nil {
+		t.Fatalf("failed to unmarshal W-2 list: %v", err)
+	}
+	if len(w2List) != 0 {
+		t.Errorf("expected 0 W-2 records after delete, got %d", len(w2List))
+	}
+
+	// Check /api/documents no longer contains the deleted W-2, while keeping unrelated docs.
+	docsReq, _ := http.NewRequest(http.MethodGet, "/api/documents?user_id=user_abc", nil)
+	docsW := httptest.NewRecorder()
+	r.ServeHTTP(docsW, docsReq)
+	if docsW.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK on GET /api/documents, got %d", docsW.Code)
+	}
+	var docs []contracts.DocumentItem
+	if err := json.Unmarshal(docsW.Body.Bytes(), &docs); err != nil {
+		t.Fatalf("failed to unmarshal documents list: %v", err)
+	}
+	if len(docs) != 1 || docs[0].ID != "doc-keep" {
+		t.Fatalf("expected only doc-keep to remain in /documents, got %+v", docs)
+	}
+}
+
+func TestServer_Close(t *testing.T) {
+	t.Run("closes BQRunner cleanly", func(t *testing.T) {
+		bq := newMockBQRunner()
+		srv := &Server{
+			Store:       nil,
+			BQRunner:    bq,
+			DocAIParser: documentai.NewMockW2Parser(),
+		}
+		if err := srv.Close(); err != nil {
+			t.Errorf("expected srv.Close() to succeed, got %v", err)
+		}
+		if !bq.closed {
+			t.Errorf("expected srv.Close() to close BQRunner")
+		}
+	})
+
+	t.Run("propagates BQRunner close error", func(t *testing.T) {
+		bq := newMockBQRunner()
+		bq.closeErr = errors.New("bq close failed")
+		srv := &Server{
+			BQRunner:    bq,
+			DocAIParser: documentai.NewMockW2Parser(),
+		}
+		err := srv.Close()
+		if err == nil || !strings.Contains(err.Error(), "bigquery: bq close failed") {
+			t.Errorf("expected bigquery close error, got %v", err)
+		}
+	})
+}
+
+func TestNewHTTPServer_TimeoutsAndGracefulShutdown(t *testing.T) {
+	httpSrv := newHTTPServer("8080", http.NewServeMux())
+	if httpSrv.ReadHeaderTimeout != serverReadHeaderTimeout {
+		t.Errorf("ReadHeaderTimeout = %v, want %v", httpSrv.ReadHeaderTimeout, serverReadHeaderTimeout)
+	}
+	if httpSrv.IdleTimeout != serverIdleTimeout {
+		t.Errorf("IdleTimeout = %v, want %v", httpSrv.IdleTimeout, serverIdleTimeout)
+	}
+	if httpSrv.WriteTimeout != 0 {
+		t.Errorf("WriteTimeout = %v, want 0 so SSE streaming is never cut off", httpSrv.WriteTimeout)
+	}
+
+	// Verify serveWithGracefulShutdown exits cleanly when sigCtx is cancelled.
+	httpSrv.Addr = "127.0.0.1:0"
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := serveWithGracefulShutdown(ctx, httpSrv, serverShutdownTimeout); err != nil {
+		t.Errorf("expected clean shutdown on cancelled signal context, got %v", err)
 	}
 }
 
