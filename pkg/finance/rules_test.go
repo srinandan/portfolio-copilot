@@ -1,6 +1,7 @@
 package finance
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -172,4 +173,239 @@ func TestReviewerRules(t *testing.T) {
 			t.Fatal("trade above percent threshold must require approval")
 		}
 	})
+}
+
+func TestRuleAllocationBandDirection_SplitUSIntlBands(t *testing.T) {
+	now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	splitIPS := sampleIPS()
+	splitIPS.TargetAllocation = []contracts.AllocationBand{
+		{AssetClass: "Equities (US)", TargetPercent: 45, MinPercent: 35, MaxPercent: 55},
+		{AssetClass: "Equities (Intl)", TargetPercent: 25, MinPercent: 15, MaxPercent: 35},
+		{AssetClass: "Bonds", TargetPercent: 30, MinPercent: 20, MaxPercent: 40},
+	}
+	// US Equity is over-allocated (60% > 55%), Intl Equity is under-allocated (10% < 15%).
+	splitHoldings := &contracts.HoldingsSnapshot{
+		UserID: "demo_user",
+		AsOf:   now,
+		Positions: []contracts.Position{
+			{Ticker: "VTI", Quantity: 600, AssetClass: "Equities (US)", MarketValueUSD: 60000},
+			{Ticker: "VXUS", Quantity: 100, AssetClass: "Equities (Intl)", MarketValueUSD: 10000},
+			{Ticker: "BND", Quantity: 300, AssetClass: "Bonds", MarketValueUSD: 30000},
+		},
+		TotalValueUSD: fptr(100000),
+	}
+
+	tests := []struct {
+		name     string
+		ticker   string
+		side     contracts.ActionSide
+		val      float64
+		wantPass bool
+	}{
+		{name: "unheld US equity NVDA blocked when Equities (US) over-allocated", ticker: "NVDA", side: contracts.ActionSideBuy, val: 2000, wantPass: false},
+		{name: "unheld US equity AAPL blocked when Equities (US) over-allocated", ticker: "AAPL", side: contracts.ActionSideBuy, val: 2000, wantPass: false},
+		{name: "held US equity VTI blocked when Equities (US) over-allocated", ticker: "VTI", side: contracts.ActionSideBuy, val: 2000, wantPass: false},
+		{name: "unheld Intl equity VEA allowed when Equities (Intl) under-allocated", ticker: "VEA", side: contracts.ActionSideBuy, val: 5000, wantPass: true},
+		{name: "held Intl equity VXUS sell blocked when Equities (Intl) under-allocated", ticker: "VXUS", side: contracts.ActionSideSell, val: 2000, wantPass: false},
+		{name: "held US equity VTI trim allowed within min band", ticker: "VTI", side: contracts.ActionSideSell, val: 5000, wantPass: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			res := RuleAllocationBandDirection(ReviewInput{
+				Action:   sampleAction(tc.ticker, tc.side, tc.val),
+				IPS:      splitIPS,
+				Holdings: splitHoldings,
+			})
+			if res.Passed != tc.wantPass {
+				detail := ""
+				if res.Detail != nil {
+					detail = *res.Detail
+				}
+				t.Errorf("Passed=%v, want %v (detail=%q)", res.Passed, tc.wantPass, detail)
+			}
+		})
+	}
+
+	// Verify a single combined equity band still matches both US and Intl tickers.
+	combinedIPS := sampleIPS()
+	combinedIPS.TargetAllocation = []contracts.AllocationBand{
+		{AssetClass: "Equities (US & Global)", TargetPercent: 60, MinPercent: 50, MaxPercent: 65},
+		{AssetClass: "Fixed Income (Bonds)", TargetPercent: 30, MinPercent: 20, MaxPercent: 40},
+		{AssetClass: "Cash & Equivalents", TargetPercent: 10, MinPercent: 5, MaxPercent: 15},
+	}
+	combinedHoldings := &contracts.HoldingsSnapshot{
+		UserID: "demo_user",
+		AsOf:   now,
+		Positions: []contracts.Position{
+			{Ticker: "VTI", Quantity: 700, AssetClass: "Equity", MarketValueUSD: 70000},
+			{Ticker: "BND", Quantity: 200, AssetClass: "Bonds", MarketValueUSD: 20000},
+		},
+		CashUSD:       fptr(10000),
+		TotalValueUSD: fptr(100000),
+	}
+	for _, ticker := range []string{"NVDA", "VXUS", "AMZN"} {
+		t.Run("combined band blocks "+ticker, func(t *testing.T) {
+			res := RuleAllocationBandDirection(ReviewInput{
+				Action:   sampleAction(ticker, contracts.ActionSideBuy, 2000),
+				IPS:      combinedIPS,
+				Holdings: combinedHoldings,
+			})
+			if res.Passed {
+				t.Errorf("expected %s buy to fail against over-allocated Equities (US & Global)", ticker)
+			}
+		})
+	}
+}
+
+func TestRuleAllocationBandDirection_UnknownUnheldTickers(t *testing.T) {
+	now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	drifted := &contracts.HoldingsSnapshot{
+		UserID: "demo_user",
+		AsOf:   now,
+		Positions: []contracts.Position{
+			{Ticker: "AAPL", Quantity: 500, AssetClass: "US Equity", MarketValueUSD: 85000},
+			{Ticker: "BND", Quantity: 150, AssetClass: "Fixed Income", MarketValueUSD: 15000},
+		},
+		TotalValueUSD: fptr(100000),
+	}
+	balanced := &contracts.HoldingsSnapshot{
+		UserID: "demo_user",
+		AsOf:   now,
+		Positions: []contracts.Position{
+			{Ticker: "VOO", Quantity: 600, AssetClass: "US Equity", MarketValueUSD: 60000},
+			{Ticker: "BND", Quantity: 300, AssetClass: "Fixed Income", MarketValueUSD: 30000},
+		},
+		CashUSD:       fptr(10000),
+		TotalValueUSD: fptr(100000),
+	}
+
+	tests := []struct {
+		name     string
+		ticker   string
+		side     contracts.ActionSide
+		val      float64
+		holdings *contracts.HoldingsSnapshot
+		wantPass bool
+	}{
+		{name: "AMZN blocked on over-allocated US Equity", ticker: "AMZN", side: contracts.ActionSideBuy, val: 2000, holdings: drifted, wantPass: false},
+		{name: "GOOG blocked on over-allocated US Equity", ticker: "GOOG", side: contracts.ActionSideBuy, val: 2000, holdings: drifted, wantPass: false},
+		{name: "META blocked on over-allocated US Equity", ticker: "META", side: contracts.ActionSideBuy, val: 2000, holdings: drifted, wantPass: false},
+		{name: "AMD blocked on over-allocated US Equity", ticker: "AMD", side: contracts.ActionSideBuy, val: 2000, holdings: drifted, wantPass: false},
+		{name: "BRK.B blocked on over-allocated US Equity", ticker: "BRK.B", side: contracts.ActionSideBuy, val: 2000, holdings: drifted, wantPass: false},
+		{name: "AMZN allowed when US Equity in-band and stays within max", ticker: "AMZN", side: contracts.ActionSideBuy, val: 5000, holdings: balanced, wantPass: true},
+		{name: "AMZN blocked when US Equity in-band but trade pushes over max", ticker: "AMZN", side: contracts.ActionSideBuy, val: 15000, holdings: balanced, wantPass: false},
+		{name: "non-equity unknown symbol fails closed on BUY", ticker: "BTC-USD", side: contracts.ActionSideBuy, val: 2000, holdings: balanced, wantPass: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			res := RuleAllocationBandDirection(ReviewInput{
+				Action:   sampleAction(tc.ticker, tc.side, tc.val),
+				IPS:      sampleIPS(),
+				Holdings: tc.holdings,
+			})
+			if res.Passed != tc.wantPass {
+				detail := ""
+				if res.Detail != nil {
+					detail = *res.Detail
+				}
+				t.Errorf("Passed=%v, want %v (detail=%q)", res.Passed, tc.wantPass, detail)
+			}
+		})
+	}
+}
+
+func TestRuleAllocationBandDirection_ProjectedPostTradeBreach(t *testing.T) {
+	now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	ips := sampleIPS()
+	ips.TargetAllocation = []contracts.AllocationBand{
+		{AssetClass: "US Equity", TargetPercent: 60, MinPercent: 50, MaxPercent: 65},
+		{AssetClass: "Fixed Income", TargetPercent: 30, MinPercent: 20, MaxPercent: 40},
+		{AssetClass: "Cash", TargetPercent: 10, MinPercent: 5, MaxPercent: 15},
+	}
+	inBandHoldings := &contracts.HoldingsSnapshot{
+		UserID: "demo_user",
+		AsOf:   now,
+		Positions: []contracts.Position{
+			{Ticker: "AAPL", Quantity: 400, AssetClass: "US Equity", MarketValueUSD: 64000},
+			{Ticker: "BND", Quantity: 260, AssetClass: "Fixed Income", MarketValueUSD: 26000},
+		},
+		CashUSD:       fptr(10000),
+		TotalValueUSD: fptr(100000),
+	}
+
+	makeActionWithPrice := func(ticker string, side contracts.ActionSide, qty, price float64, limit bool) *contracts.ProposedAction {
+		act := sampleAction(ticker, side, 0)
+		act.EstimatedValueUSD = nil
+		act.Quantity = qty
+		if limit {
+			act.LimitPriceUSD = fptr(price)
+		} else {
+			act.EstimatedPriceUSD = fptr(price)
+		}
+		return act
+	}
+
+	tests := []struct {
+		name        string
+		action      *contracts.ProposedAction
+		wantPass    bool
+		wantSnippet string
+	}{
+		{
+			name:        "BUY pushes in-band US Equity from 64% to 70% (> 65% max)",
+			action:      sampleAction("MSFT", contracts.ActionSideBuy, 6000),
+			wantPass:    false,
+			wantSnippet: "projected allocation 70.00%",
+		},
+		{
+			name:        "BUY using qty*estimated_price pushes US Equity from 64% to 70%",
+			action:      makeActionWithPrice("MSFT", contracts.ActionSideBuy, 60, 100, false),
+			wantPass:    false,
+			wantSnippet: "projected allocation 70.00%",
+		},
+		{
+			name:     "BUY keeps US Equity at exact 65% max boundary",
+			action:   sampleAction("MSFT", contracts.ActionSideBuy, 1000),
+			wantPass: true,
+		},
+		{
+			name:        "SELL drops in-band US Equity from 64% to 49% (< 50% min)",
+			action:      sampleAction("AAPL", contracts.ActionSideSell, 15000),
+			wantPass:    false,
+			wantSnippet: "projected allocation 49.00%",
+		},
+		{
+			name:     "SELL keeps US Equity in-band at 54%",
+			action:   sampleAction("AAPL", contracts.ActionSideSell, 10000),
+			wantPass: true,
+		},
+		{
+			name:        "SELL using qty*limit_price drops Fixed Income from 26% to 19% (< 20% min)",
+			action:      makeActionWithPrice("BND", contracts.ActionSideSell, 70, 100, true),
+			wantPass:    false,
+			wantSnippet: "projected allocation 19.00%",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			res := RuleAllocationBandDirection(ReviewInput{
+				Action:   tc.action,
+				IPS:      ips,
+				Holdings: inBandHoldings,
+			})
+			if res.Passed != tc.wantPass {
+				detail := ""
+				if res.Detail != nil {
+					detail = *res.Detail
+				}
+				t.Errorf("Passed=%v, want %v (detail=%q)", res.Passed, tc.wantPass, detail)
+			}
+			if tc.wantSnippet != "" && (res.Detail == nil || !strings.Contains(*res.Detail, tc.wantSnippet)) {
+				t.Errorf("Detail=%v, want substring %q", res.Detail, tc.wantSnippet)
+			}
+		})
+	}
 }

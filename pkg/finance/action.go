@@ -151,9 +151,15 @@ func buildDriftTrimDraft(
 	totalValue float64,
 	quoteFn func(string) float64,
 ) (*DraftAction, error) {
+	resolveBand := buildIPSBandResolver(ips.TargetAllocation)
+
 	acValues := make(map[string]float64, len(holdings.Positions))
 	for _, p := range holdings.Positions {
-		acValues[p.AssetClass] += p.MarketValueUSD
+		if targetBand, ok := resolveBand(p.AssetClass); ok {
+			acValues[targetBand] += p.MarketValueUSD
+		} else {
+			acValues[p.AssetClass] += p.MarketValueUSD
+		}
 	}
 
 	var overAC string
@@ -175,7 +181,8 @@ func buildDriftTrimDraft(
 	var largest *contracts.Position
 	for i := range holdings.Positions {
 		p := &holdings.Positions[i]
-		if p.AssetClass == overAC && (largest == nil || p.MarketValueUSD > largest.MarketValueUSD) {
+		targetBand, ok := resolveBand(p.AssetClass)
+		if ok && targetBand == overAC && (largest == nil || p.MarketValueUSD > largest.MarketValueUSD) {
 			largest = p
 		}
 	}
