@@ -191,6 +191,11 @@ func (s *Server) Close() error {
 			errs = append(errs, fmt.Sprintf("store: %v", err))
 		}
 	}
+	if closer, ok := s.BQRunner.(io.Closer); ok && closer != nil {
+		if err := closer.Close(); err != nil {
+			errs = append(errs, fmt.Sprintf("bigquery: %v", err))
+		}
+	}
 	if len(errs) > 0 {
 		return fmt.Errorf("server close errors: %s", strings.Join(errs, "; "))
 	}

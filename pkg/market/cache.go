@@ -9,8 +9,12 @@ import (
 	"portfolio-copilot/pkg/contracts"
 )
 
-// DefaultCacheTTL is 24 hours because company fundamentals change at most quarterly.
-const DefaultCacheTTL = 24 * time.Hour
+const (
+	// DefaultCacheTTL is 24 hours because company fundamentals change at most quarterly.
+	DefaultCacheTTL = 24 * time.Hour
+	// DefaultMaxCacheEntries bounds in-memory fundamentals cache size.
+	DefaultMaxCacheEntries = 1024
+)
 
 // FundamentalsCache is a ticker-keyed TTL cache for FundamentalsSnapshot.
 type FundamentalsCache interface {
@@ -19,14 +23,15 @@ type FundamentalsCache interface {
 }
 
 type cacheEntry struct {
-	snapshot *contracts.FundamentalsSnapshot
-	storedAt time.Time
+	snapshot  *contracts.FundamentalsSnapshot
+	expiresAt time.Time
 }
 
-// InMemoryTTLCache is a thread-safe process-local TTL cache for FundamentalsSnapshot.
+// InMemoryTTLCache is a bounded, thread-safe process-local TTL cache for FundamentalsSnapshot.
 type InMemoryTTLCache struct {
-	ttl   time.Duration
-	clock func() time.Time
+	ttl        time.Duration
+	maxEntries int
+	clock      func() time.Time
 
 	mu    sync.RWMutex
 	store map[string]cacheEntry
@@ -41,9 +46,10 @@ func NewInMemoryTTLCache(ttl time.Duration, clock func() time.Time) *InMemoryTTL
 		clock = time.Now
 	}
 	return &InMemoryTTLCache{
-		ttl:   ttl,
-		clock: clock,
-		store: make(map[string]cacheEntry),
+		ttl:        ttl,
+		maxEntries: DefaultMaxCacheEntries,
+		clock:      clock,
+		store:      make(map[string]cacheEntry),
 	}
 }
 
@@ -56,9 +62,11 @@ func (c *InMemoryTTLCache) Get(ticker string) (*contracts.FundamentalsSnapshot, 
 	if !ok {
 		return nil, false
 	}
-	if c.clock().Sub(entry.storedAt) > c.ttl {
+	if c.clock().After(entry.expiresAt) {
 		c.mu.Lock()
-		delete(c.store, key)
+		if current, exists := c.store[key]; exists && c.clock().After(current.expiresAt) {
+			delete(c.store, key)
+		}
 		c.mu.Unlock()
 		return nil, false
 	}
@@ -66,14 +74,44 @@ func (c *InMemoryTTLCache) Get(ticker string) (*contracts.FundamentalsSnapshot, 
 }
 
 // Set stores a snapshot in the cache timestamped by the cache clock.
+// When inserting a new key at capacity, expired entries are pruned first;
+// if still full, the entry with the earliest expiresAt is evicted.
 func (c *InMemoryTTLCache) Set(ticker string, snapshot *contracts.FundamentalsSnapshot) {
 	if snapshot == nil {
 		return
 	}
 	key := strings.ToUpper(strings.TrimSpace(ticker))
+	now := c.clock()
+
 	c.mu.Lock()
-	c.store[key] = cacheEntry{snapshot: snapshot, storedAt: c.clock()}
-	c.mu.Unlock()
+	defer c.mu.Unlock()
+
+	maxEntries := c.maxEntries
+	if maxEntries <= 0 {
+		maxEntries = DefaultMaxCacheEntries
+	}
+	if _, exists := c.store[key]; !exists && len(c.store) >= maxEntries {
+		for k, entry := range c.store {
+			if now.After(entry.expiresAt) {
+				delete(c.store, k)
+			}
+		}
+		for len(c.store) >= maxEntries {
+			var oldestKey string
+			var oldestExp time.Time
+			first := true
+			for k, entry := range c.store {
+				if first || entry.expiresAt.Before(oldestExp) {
+					oldestKey = k
+					oldestExp = entry.expiresAt
+					first = false
+				}
+			}
+			delete(c.store, oldestKey)
+		}
+	}
+
+	c.store[key] = cacheEntry{snapshot: snapshot, expiresAt: now.Add(c.ttl)}
 }
 
 // CachedFundamentalsProvider decorates a FundamentalsProvider with a read-through TTL cache.

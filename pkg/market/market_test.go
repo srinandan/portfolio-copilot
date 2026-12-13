@@ -172,6 +172,70 @@ func TestMockAndCachedFundamentalsProvider(t *testing.T) {
 	}
 }
 
+func TestInMemoryTTLCache_CapacityAndExpiryPruning(t *testing.T) {
+	t.Run("evicts earliest expiresAt when full with live entries", func(t *testing.T) {
+		now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+		cache := NewInMemoryTTLCache(time.Hour, func() time.Time { return now })
+		cache.maxEntries = 3
+
+		cache.Set("AAPL", &contracts.FundamentalsSnapshot{Ticker: "AAPL"})
+		now = now.Add(1 * time.Minute)
+		cache.Set("MSFT", &contracts.FundamentalsSnapshot{Ticker: "MSFT"})
+		now = now.Add(1 * time.Minute)
+		cache.Set("GOOG", &contracts.FundamentalsSnapshot{Ticker: "GOOG"})
+
+		// Updating an existing key must not evict any entry.
+		now = now.Add(1 * time.Minute)
+		cache.Set("MSFT", &contracts.FundamentalsSnapshot{Ticker: "MSFT"})
+		if len(cache.store) != 3 {
+			t.Fatalf("expected 3 entries after in-place update, got %d", len(cache.store))
+		}
+
+		// Adding a 4th distinct key must evict AAPL (earliest expiresAt).
+		now = now.Add(1 * time.Minute)
+		cache.Set("NVDA", &contracts.FundamentalsSnapshot{Ticker: "NVDA"})
+
+		if len(cache.store) != 3 {
+			t.Fatalf("expected cache size capped at 3, got %d", len(cache.store))
+		}
+		if _, ok := cache.Get("AAPL"); ok {
+			t.Error("expected oldest entry AAPL to be evicted")
+		}
+		for _, ticker := range []string{"MSFT", "GOOG", "NVDA"} {
+			if _, ok := cache.Get(ticker); !ok {
+				t.Errorf("expected %s to remain cached", ticker)
+			}
+		}
+	})
+
+	t.Run("prunes expired entries before evicting live entries", func(t *testing.T) {
+		now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+		cache := NewInMemoryTTLCache(10*time.Minute, func() time.Time { return now })
+		cache.maxEntries = 2
+
+		cache.Set("OLD", &contracts.FundamentalsSnapshot{Ticker: "OLD"})
+		now = now.Add(8 * time.Minute)
+		cache.Set("FRESH", &contracts.FundamentalsSnapshot{Ticker: "FRESH"})
+
+		// Advance past OLD's TTL (t=11m) while FRESH is still valid (expires at t=18m).
+		now = now.Add(3 * time.Minute)
+		cache.Set("NEW", &contracts.FundamentalsSnapshot{Ticker: "NEW"})
+
+		if len(cache.store) != 2 {
+			t.Fatalf("expected 2 entries after pruning expired entry, got %d", len(cache.store))
+		}
+		if _, ok := cache.Get("OLD"); ok {
+			t.Error("expected expired entry OLD to be pruned")
+		}
+		if _, ok := cache.Get("FRESH"); !ok {
+			t.Error("expected live entry FRESH to be preserved")
+		}
+		if _, ok := cache.Get("NEW"); !ok {
+			t.Error("expected NEW to be cached")
+		}
+	})
+}
+
 type countingProvider struct {
 	fn func(ctx context.Context, ticker string) (*contracts.FundamentalsSnapshot, error)
 }

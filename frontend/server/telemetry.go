@@ -296,10 +296,9 @@ func spanKindFromString(k string) oteltrace.SpanKind {
 	}
 }
 
-// browserAttributes converts the SPA span's JSON attribute map into typed OTel
-// attributes. JSON numbers arrive as float64; everything else falls back to a
-// string rendering so no attribute is silently dropped.
-func browserAttributes(m map[string]interface{}) []attribute.KeyValue {
+// sanitizeBrowserAttributes applies the browser attribute count, key-length,
+// and value-length caps shared by both OTel span replay and log fallback.
+func sanitizeBrowserAttributes(m map[string]interface{}) map[string]any {
 	if len(m) == 0 {
 		return nil
 	}
@@ -307,21 +306,43 @@ func browserAttributes(m map[string]interface{}) []attribute.KeyValue {
 	if limit > maxBrowserSpanAttrs {
 		limit = maxBrowserSpanAttrs
 	}
-	attrs := make([]attribute.KeyValue, 0, limit)
+	sanitized := make(map[string]any, limit)
+	count := 0
 	for k, v := range m {
-		if len(attrs) >= maxBrowserSpanAttrs {
+		if count >= maxBrowserSpanAttrs {
 			break
 		}
+		count++
 		key := truncateStr(k, maxBrowserAttrKeyLen)
 		switch val := v.(type) {
 		case string:
-			attrs = append(attrs, attribute.String(key, truncateStr(val, maxBrowserAttrValLen)))
-		case bool:
-			attrs = append(attrs, attribute.Bool(key, val))
-		case float64:
-			attrs = append(attrs, attribute.Float64(key, val))
+			sanitized[key] = truncateStr(val, maxBrowserAttrValLen)
+		case bool, float64:
+			sanitized[key] = val
 		default:
-			attrs = append(attrs, attribute.String(key, truncateStr(fmt.Sprintf("%v", val), maxBrowserAttrValLen)))
+			sanitized[key] = truncateStr(fmt.Sprintf("%v", val), maxBrowserAttrValLen)
+		}
+	}
+	return sanitized
+}
+
+// browserAttributes converts the SPA span's JSON attribute map into typed OTel
+// attributes. JSON numbers arrive as float64; everything else falls back to a
+// string rendering so no attribute is silently dropped.
+func browserAttributes(m map[string]interface{}) []attribute.KeyValue {
+	sanitized := sanitizeBrowserAttributes(m)
+	if len(sanitized) == 0 {
+		return nil
+	}
+	attrs := make([]attribute.KeyValue, 0, len(sanitized))
+	for k, v := range sanitized {
+		switch val := v.(type) {
+		case string:
+			attrs = append(attrs, attribute.String(k, val))
+		case bool:
+			attrs = append(attrs, attribute.Bool(k, val))
+		case float64:
+			attrs = append(attrs, attribute.Float64(k, val))
 		}
 	}
 	return attrs
@@ -385,8 +406,8 @@ func (t *TelemetryIngest) logSpan(reqCtx context.Context, s browserSpan) {
 	if s.ParentSpanID != "" {
 		attrs = append(attrs, slog.String("span.parent_id", s.ParentSpanID))
 	}
-	if len(s.Attributes) > 0 {
-		attrs = append(attrs, slog.Any("span.attributes", s.Attributes))
+	if sanitized := sanitizeBrowserAttributes(s.Attributes); len(sanitized) > 0 {
+		attrs = append(attrs, slog.Any("span.attributes", sanitized))
 	}
 	logger.InfoContext(reqCtx, "browser_span", attrs...)
 }

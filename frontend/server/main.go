@@ -2,16 +2,64 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"go.opentelemetry.io/contrib/instrumentation/github.com/gin-gonic/gin/otelgin"
 )
 
+const (
+	serverReadHeaderTimeout = 10 * time.Second
+	serverIdleTimeout       = 120 * time.Second
+	serverShutdownTimeout   = 15 * time.Second
+)
+
+func newHTTPServer(port string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              ":" + port,
+		Handler:           handler,
+		ReadHeaderTimeout: serverReadHeaderTimeout,
+		IdleTimeout:       serverIdleTimeout,
+		// WriteTimeout is intentionally left at 0 so SSE streaming endpoints
+		// (/api/plan and /api/plan/resume) are never cut off mid-turn.
+	}
+}
+
+func serveWithGracefulShutdown(sigCtx context.Context, httpSrv *http.Server, shutdownTimeout time.Duration) error {
+	errCh := make(chan error, 1)
+	go func() {
+		slog.Info("starting portfolio-copilot-frontend server", "addr", httpSrv.Addr)
+		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+	}()
+
+	select {
+	case err := <-errCh:
+		return err
+	case <-sigCtx.Done():
+		slog.Info("shutting down portfolio-copilot-frontend")
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		defer cancel()
+		return httpSrv.Shutdown(shutdownCtx)
+	}
+}
+
 func main() {
+	if err := run(); err != nil {
+		slog.Error("frontend server exited with error", "error", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
 	InitLogger()
 
 	// Initialize OpenTelemetry: installs the W3C propagator (always) and, when a
@@ -23,7 +71,11 @@ func main() {
 	if err != nil {
 		slog.ErrorContext(ctx, "tracing init failed; continuing without span export", "error", err)
 	}
-	defer func() { _ = shutdownTracing(context.Background()) }()
+	defer func() {
+		if err := shutdownTracing(context.Background()); err != nil {
+			slog.Error("tracing shutdown failed", "error", err)
+		}
+	}()
 
 	r := gin.New()
 
@@ -47,7 +99,11 @@ func main() {
 	)
 
 	srv := NewServer()
-	defer func() { _ = srv.Close() }()
+	defer func() {
+		if err := srv.Close(); err != nil {
+			slog.Error("server close failed", "error", err)
+		}
+	}()
 	ti := NewTelemetryIngest(replayTP)
 
 	// Health check endpoint for Cloud Run
@@ -120,12 +176,15 @@ func main() {
 	// Mount SPA static file serving and Vue client route fallback
 	setupSPARoutes(r, "")
 
-	// Run on dynamic PORT (Cloud Run default: 8080)
+	// Run on dynamic PORT (Cloud Run default: 8080) with graceful SIGINT/SIGTERM drain.
 	port := os.Getenv("PORT")
 	if port == "" {
 		port = "8080"
 	}
-	if err := r.Run(":" + port); err != nil {
-		panic(err)
-	}
+	httpSrv := newHTTPServer(port, r)
+
+	sigCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	return serveWithGracefulShutdown(sigCtx, httpSrv, serverShutdownTimeout)
 }

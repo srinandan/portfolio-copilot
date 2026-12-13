@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -282,5 +284,58 @@ func TestHandlePlan_PropagatesTraceparentToOrchestrator(t *testing.T) {
 	}
 	if !strings.Contains(gotTraceparent, incomingTraceID) {
 		t.Errorf("expected propagated trace id %s in %q", incomingTraceID, gotTraceparent)
+	}
+}
+
+func TestLogSpan_CapsAttributes(t *testing.T) {
+	var buf bytes.Buffer
+	prevLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
+	ti := &TelemetryIngest{projectID: "test-project"}
+
+	// Build more than maxBrowserSpanAttrs attributes with oversized keys and values.
+	rawAttrs := make(map[string]interface{}, maxBrowserSpanAttrs+10)
+	for i := 0; i < maxBrowserSpanAttrs+10; i++ {
+		key := fmt.Sprintf("k%02d_%s", i, strings.Repeat("x", maxBrowserAttrKeyLen+20))
+		val := strings.Repeat("v", maxBrowserAttrValLen+50)
+		rawAttrs[key] = val
+	}
+
+	ti.logSpan(context.Background(), browserSpan{
+		TraceID:         "0af7651916cd43dd8448eb211c80319c",
+		SpanID:          "b7ad6b7169203331",
+		Name:            "oversized_span",
+		Kind:            "client",
+		StartTimeUnixMs: 1000,
+		EndTimeUnixMs:   1250,
+		Attributes:      rawAttrs,
+	})
+
+	var logEntry map[string]any
+	if err := json.Unmarshal(buf.Bytes(), &logEntry); err != nil {
+		t.Fatalf("failed to parse structured log line %q: %v", buf.String(), err)
+	}
+
+	loggedAttrs, ok := logEntry["span.attributes"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected span.attributes object in log entry, got %T (%v)", logEntry["span.attributes"], logEntry["span.attributes"])
+	}
+	if len(loggedAttrs) != maxBrowserSpanAttrs {
+		t.Fatalf("expected span.attributes count capped at %d, got %d", maxBrowserSpanAttrs, len(loggedAttrs))
+	}
+	for k, v := range loggedAttrs {
+		if len(k) > maxBrowserAttrKeyLen {
+			t.Errorf("attribute key length %d exceeds cap %d", len(k), maxBrowserAttrKeyLen)
+		}
+		strVal, ok := v.(string)
+		if !ok {
+			t.Errorf("expected string value for key %q, got %T", k, v)
+			continue
+		}
+		if len(strVal) > maxBrowserAttrValLen {
+			t.Errorf("attribute value length %d exceeds cap %d", len(strVal), maxBrowserAttrValLen)
+		}
 	}
 }
