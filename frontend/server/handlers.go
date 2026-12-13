@@ -849,17 +849,24 @@ func (s *Server) HandleUploadDocument(c *gin.Context) {
 		}
 		// Force request identity and reuse any existing active IPS ID (bumping
 		// version) so uploading ips.json always supersedes a prior onboarding or
-		// uploaded IPS cleanly. For a first IPS, namespace ips_id per tenant so
-		// two users uploading the same sample ips.json never collide.
+		// uploaded IPS cleanly. For a first IPS, always derive ips_id server-side
+		// per tenant so client input cannot cause prefix collisions or subcollection
+		// path injection.
 		ips.UserID = userID
 		if existing, gErr := s.Store.GetActiveIPS(ctx, userID); gErr == nil && existing != nil {
 			ips.IPSID = existing.IPSID
 			ips.Version = existing.Version + 1
 		} else {
-			if ips.IPSID == "" || !strings.HasPrefix(ips.IPSID, "ips_"+userID) {
-				ips.IPSID = fmt.Sprintf("ips_%s", userID)
-			}
+			ips.IPSID = fmt.Sprintf("ips_%s", userID)
 			ips.Version = 1
+		}
+		if !ips.Validate() {
+			errMsg := "IPS validation failed: document is missing required fields or has invalid allocation bands"
+			docItem.Status = "FAILED"
+			docItem.ErrorMessage = &errMsg
+			_ = s.Store.SetDocument(ctx, &docItem)
+			c.JSON(http.StatusBadRequest, gin.H{"error": errMsg, "document": docItem})
+			return
 		}
 		// Integrity floor (SEC-04, #355): reject a defanged-but-schema-valid IPS
 		// here too, so a direct upload can't install a policy that neuters the

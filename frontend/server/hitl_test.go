@@ -668,3 +668,103 @@ func TestHandlePlanResumeA2A_SecurityHardening(t *testing.T) {
 		}
 	})
 }
+
+type racyGetStore struct {
+	*mockStore
+	afterGet func(actionID string)
+}
+
+func (r *racyGetStore) GetProposedAction(ctx context.Context, actionID string) (*contracts.ProposedAction, error) {
+	action, err := r.mockStore.GetProposedAction(ctx, actionID)
+	if err == nil && r.afterGet != nil {
+		r.afterGet(actionID)
+	}
+	return action, err
+}
+
+func TestHandlePlanResumeA2A_RejectTransactionalIntegrity(t *testing.T) {
+	for _, status := range []contracts.ActionStatus{contracts.ActionStatusApproved, contracts.ActionStatusExecuted} {
+		t.Run("rejecting already "+string(status)+" action fails closed", func(t *testing.T) {
+			ms := newMockStore()
+			seedComplianceStore(ms)
+			ms.proposedActions["act_1"].Status = status
+			srv := &Server{Store: ms, Alpaca: &fakeAlpacaExecutor{}}
+
+			r := newTestResumeRouter(srv)
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/api/plan/resume", bytes.NewBufferString(`{"user_id":"demo_user","interrupt_id":"act_1","payload":{"decision":"reject","reason":"too late"}}`))
+			req.Header.Set("Content-Type", "application/json")
+			r.ServeHTTP(w, req)
+
+			if ms.proposedActions["act_1"].Status != status {
+				t.Errorf("status = %q, want %q (must never be overwritten to rejected)", ms.proposedActions["act_1"].Status, status)
+			}
+			if len(ms.auditLogs) != 0 {
+				t.Errorf("expected zero audit logs, got %d", len(ms.auditLogs))
+			}
+			if !strings.Contains(w.Body.String(), "cannot be modified") {
+				t.Errorf("expected state guard error in SSE body, got %s", w.Body.String())
+			}
+		})
+
+		t.Run("concurrent approve/"+string(status)+" race before reject fails closed in transaction", func(t *testing.T) {
+			ms := newMockStore()
+			seedComplianceStore(ms)
+			racy := &racyGetStore{
+				mockStore: ms,
+				afterGet: func(actionID string) {
+					// Simulate concurrent approve/execute committing after handler pre-check
+					// and before RejectProposedAction executes its transaction.
+					ms.proposedActions[actionID].Status = status
+				},
+			}
+			srv := &Server{Store: racy, Alpaca: &fakeAlpacaExecutor{}}
+
+			r := newTestResumeRouter(srv)
+			w := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/api/plan/resume", bytes.NewBufferString(`{"user_id":"demo_user","interrupt_id":"act_1","payload":{"decision":"reject","reason":"race"}}`))
+			req.Header.Set("Content-Type", "application/json")
+			r.ServeHTTP(w, req)
+
+			if ms.proposedActions["act_1"].Status != status {
+				t.Errorf("status = %q, want %q (concurrent reject must not overwrite status)", ms.proposedActions["act_1"].Status, status)
+			}
+			if len(ms.auditLogs) != 0 {
+				t.Errorf("expected zero audit logs when transactional reject fails, got %d", len(ms.auditLogs))
+			}
+			if !strings.Contains(w.Body.String(), "failed to mark action rejected") {
+				t.Errorf("expected transactional reject error in SSE body, got %s", w.Body.String())
+			}
+		})
+	}
+
+	t.Run("cross-tenant reject is denied and leaves victim action pending_approval", func(t *testing.T) {
+		ms := newMockStore()
+		seedComplianceStore(ms)
+		srv := &Server{Store: ms, Alpaca: &fakeAlpacaExecutor{}}
+
+		r := newTestResumeRouter(srv)
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/plan/resume", bytes.NewBufferString(`{"user_id":"attacker_user","interrupt_id":"act_1","payload":{"decision":"reject","reason":"sabotage"}}`))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(w, req)
+
+		if ms.proposedActions["act_1"].Status != contracts.ActionStatusPendingApproval {
+			t.Errorf("status = %q, want pending_approval preserved", ms.proposedActions["act_1"].Status)
+		}
+		if len(ms.auditLogs) != 0 {
+			t.Errorf("expected zero audit logs on denied cross-tenant reject, got %d", len(ms.auditLogs))
+		}
+		if !strings.Contains(w.Body.String(), "does not belong") {
+			t.Errorf("expected ownership error in SSE body, got %s", w.Body.String())
+		}
+
+		// Also verify transactional store method itself denies cross-tenant callers directly.
+		if err := ms.RejectProposedAction(context.Background(), "act_1", "attacker_user"); err == nil {
+			t.Fatalf("expected RejectProposedAction to deny cross-tenant caller")
+		}
+		if ms.proposedActions["act_1"].Status != contracts.ActionStatusPendingApproval {
+			t.Errorf("status = %q, want pending_approval preserved after direct cross-tenant store call", ms.proposedActions["act_1"].Status)
+		}
+	})
+}

@@ -87,6 +87,12 @@ func (c *Client) UpdateIPS(ctx context.Context, newIPS *contracts.InvestmentPoli
 	if newIPS == nil {
 		return fmt.Errorf("newIPS is nil")
 	}
+	if err := ValidateUserID(newIPS.UserID); err != nil {
+		return err
+	}
+	if err := ValidateDocID(newIPS.IPSID); err != nil {
+		return fmt.Errorf("invalid ips_id: %w", err)
+	}
 
 	// Always validate the incoming write first
 	if err := validate(c.ipsSchema, newIPS); err != nil {
@@ -325,6 +331,38 @@ func (c *Client) ClaimProposedActionForExecution(ctx context.Context, actionID, 
 			return fmt.Errorf("invalid proposed action %q", actionID)
 		}
 		return tx.Set(docRef, &toWrite)
+	})
+}
+
+// RejectProposedAction atomically verifies tenant ownership and the
+// pending_approval guard in a Firestore transaction, then transitions the action
+// to rejected so a concurrent reject cannot overwrite an approved or executed order.
+func (c *Client) RejectProposedAction(ctx context.Context, actionID, userID string) error {
+	if err := ValidateUserID(userID); err != nil {
+		return err
+	}
+	if err := ValidateDocID(actionID); err != nil {
+		return fmt.Errorf("invalid action_id: %w", err)
+	}
+	docRef := c.fs.Collection(collectionProposedActions).Doc(actionID)
+	return c.fs.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
+		doc, err := tx.Get(docRef)
+		if err != nil {
+			return err
+		}
+		var existing contracts.ProposedAction
+		if err := doc.DataTo(&existing); err != nil {
+			return fmt.Errorf("parse existing proposed action: %w", err)
+		}
+		if existing.UserID == "" || existing.UserID != userID {
+			return status.Error(codes.PermissionDenied, fmt.Sprintf("proposed action %q does not belong to caller", actionID))
+		}
+		if existing.Status != contracts.ActionStatusPendingApproval {
+			return status.Error(codes.FailedPrecondition, fmt.Sprintf("proposed action %q is in status %q and cannot be modified", actionID, existing.Status))
+		}
+		return tx.Update(docRef, []firestore.Update{
+			{Path: "status", Value: string(contracts.ActionStatusRejected)},
+		})
 	})
 }
 

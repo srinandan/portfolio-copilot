@@ -1,6 +1,8 @@
 package store
 
 import (
+	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -268,5 +270,101 @@ func TestValidateUserID(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateDocID(t *testing.T) {
+	validIDs := []string{
+		"ips_user1",
+		"550e8400-e29b-41d4-a716-446655440000",
+		"act_1",
+		strings.Repeat("a", 128),
+	}
+	for _, id := range validIDs {
+		if err := ValidateDocID(id); err != nil {
+			t.Errorf("expected valid doc id %q, got error: %v", id, err)
+		}
+	}
+
+	invalidIDs := []string{
+		"",
+		" ",
+		"ips_user1/sub/doc",
+		"../escape",
+		"act.1",
+		"act 1",
+		strings.Repeat("a", 129),
+	}
+	for _, id := range invalidIDs {
+		if err := ValidateDocID(id); err == nil {
+			t.Errorf("expected invalid doc id %q to return error, got nil", id)
+		}
+	}
+}
+
+func TestUpdateIPS_InputValidation(t *testing.T) {
+	c := getTestClient(t)
+	ctx := context.Background()
+
+	validIPS := func(userID, ipsID string) *contracts.InvestmentPolicyStatement {
+		return &contracts.InvestmentPolicyStatement{
+			IPSID:            ipsID,
+			UserID:           userID,
+			Version:          1,
+			Status:           contracts.IPSStatusActive,
+			EffectiveDate:    "2026-01-01",
+			RiskTolerance:    contracts.RiskToleranceModerate,
+			TimeHorizonYears: 10,
+			TargetAllocation: []contracts.AllocationBand{
+				{AssetClass: "equity", TargetPercent: 60, MinPercent: 50, MaxPercent: 70},
+				{AssetClass: "bonds", TargetPercent: 40, MinPercent: 30, MaxPercent: 50},
+			},
+			Constraints: contracts.Constraints{ConcentrationLimitPercent: 15},
+			CreatedAt:   time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+		}
+	}
+
+	tests := []struct {
+		name string
+		ips  *contracts.InvestmentPolicyStatement
+	}{
+		{"nil IPS", nil},
+		{"invalid user_id with slash", validIPS("user/sub", "ips_user")},
+		{"empty ips_id", validIPS("user1", "")},
+		{"path injection ips_id", validIPS("user1", "ips_user1/sub/doc")},
+		{"overlong ips_id", validIPS("user1", strings.Repeat("a", 129))},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := c.UpdateIPS(ctx, tc.ips); err == nil {
+				t.Fatalf("expected UpdateIPS to reject %s, got nil", tc.name)
+			}
+		})
+	}
+}
+
+func TestRejectProposedAction_InputValidation(t *testing.T) {
+	c := getTestClient(t)
+	ctx := context.Background()
+
+	tests := []struct {
+		name     string
+		actionID string
+		userID   string
+	}{
+		{"invalid user_id", "act_1", "bad/user"},
+		{"empty action_id", "", "demo_user"},
+		{"path injection action_id", "act_1/sub/doc", "demo_user"},
+		{"dot traversal action_id", "../act_1", "demo_user"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := c.RejectProposedAction(ctx, tc.actionID, tc.userID); err == nil {
+				t.Fatalf("expected RejectProposedAction to reject %s, got nil", tc.name)
+			}
+		})
+	}
+}
+
 
 

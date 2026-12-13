@@ -229,6 +229,30 @@ func (m *mockStore) ClaimProposedActionForExecution(ctx context.Context, actionI
 	return nil
 }
 
+func (m *mockStore) RejectProposedAction(ctx context.Context, actionID, userID string) error {
+	if m.failAll {
+		return errors.New("mock upstream error")
+	}
+	if err := store.ValidateUserID(userID); err != nil {
+		return err
+	}
+	if err := store.ValidateDocID(actionID); err != nil {
+		return fmt.Errorf("invalid action_id: %w", err)
+	}
+	existing, ok := m.proposedActions[actionID]
+	if !ok {
+		return errMockNotFound
+	}
+	if existing.UserID == "" || existing.UserID != userID {
+		return status.Errorf(codes.PermissionDenied, "proposed action %q does not belong to caller", actionID)
+	}
+	if existing.Status != contracts.ActionStatusPendingApproval {
+		return status.Errorf(codes.FailedPrecondition, "proposed action %q is in status %q and cannot be modified", actionID, existing.Status)
+	}
+	existing.Status = contracts.ActionStatusRejected
+	return nil
+}
+
 func (m *mockStore) GetProposedAction(ctx context.Context, actionID string) (*contracts.ProposedAction, error) {
 	if m.failAll {
 		return nil, errors.New("mock upstream error")
@@ -767,7 +791,9 @@ func TestUploadDocumentEndpoint_JSONIPS_OverridesBodyUserID(t *testing.T) {
 	srv := &Server{Store: mock}
 	r := setupTestRouterWithServer(srv)
 
-	jsonData := []byte(`{"user_id":"victim_user","ips_id":"ips_1","version":1,` +
+	jsonData := []byte(`{"user_id":"victim_user","ips_id":"ips_1","version":1,"status":"active",` +
+		`"effective_date":"2026-01-01","risk_tolerance":"moderate","time_horizon_years":10,` +
+		`"created_at":"2026-01-01T00:00:00Z",` +
 		`"target_allocation":[{"asset_class":"equity","target_percent":60,"min_percent":50,"max_percent":70},` +
 		`{"asset_class":"bonds","target_percent":40,"min_percent":30,"max_percent":50}],` +
 		`"constraints":{"concentration_limit_percent":15}}`)
@@ -801,7 +827,9 @@ func TestUploadDocumentEndpoint_JSONIPS_SupersedesExistingUUIDIPS(t *testing.T) 
 	srv := &Server{Store: mock}
 	r := setupTestRouterWithServer(srv)
 
-	jsonData := []byte(`{"user_id":"other","ips_id":"ips_demo_001","version":1,` +
+	jsonData := []byte(`{"user_id":"other","ips_id":"ips_demo_001","version":1,"status":"active",` +
+		`"effective_date":"2026-01-01","risk_tolerance":"moderate","time_horizon_years":15,` +
+		`"created_at":"2026-01-01T00:00:00Z",` +
 		`"target_allocation":[{"asset_class":"Equity","target_percent":60,"min_percent":50,"max_percent":70},` +
 		`{"asset_class":"Bonds","target_percent":30,"min_percent":20,"max_percent":40},` +
 		`{"asset_class":"Cash","target_percent":10,"min_percent":5,"max_percent":15}],` +
@@ -834,7 +862,9 @@ func TestUploadDocumentEndpoint_JSONIPS_RejectsDefangedPolicy(t *testing.T) {
 	srv := &Server{Store: mock}
 	r := setupTestRouterWithServer(srv)
 
-	jsonData := []byte(`{"ips_id":"ips_evil","version":1,` +
+	jsonData := []byte(`{"ips_id":"ips_evil","version":1,"status":"active",` +
+		`"effective_date":"2026-01-01","risk_tolerance":"moderate","time_horizon_years":10,` +
+		`"created_at":"2026-01-01T00:00:00Z",` +
 		`"target_allocation":[{"asset_class":"equity","target_percent":60,"min_percent":50,"max_percent":70},` +
 		`{"asset_class":"bonds","target_percent":40,"min_percent":30,"max_percent":50}],` +
 		`"constraints":{"concentration_limit_percent":100}}`)
@@ -846,9 +876,113 @@ func TestUploadDocumentEndpoint_JSONIPS_RejectsDefangedPolicy(t *testing.T) {
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("expected status 400 for a defanged IPS, got %d: %s", w.Code, w.Body.String())
 	}
+	if !strings.Contains(w.Body.String(), "integrity validation failed") {
+		t.Errorf("expected integrity validation error, got %s", w.Body.String())
+	}
 	if mock.ips["demo_user"] != nil {
 		t.Fatalf("a policy-violating IPS must not be persisted")
 	}
+}
+
+func TestUploadDocumentEndpoint_JSONIPS_SecurityHardening(t *testing.T) {
+	t.Run("prefix-colliding ips_id is rewritten and cannot overwrite another tenant", func(t *testing.T) {
+		mock := newMockStore()
+		existingVictimIPS := &contracts.InvestmentPolicyStatement{
+			IPSID:            "ips_1234",
+			UserID:           "1234",
+			Version:          1,
+			Status:           contracts.IPSStatusActive,
+			EffectiveDate:    "2026-01-01",
+			RiskTolerance:    contracts.RiskToleranceConservative,
+			TimeHorizonYears: 20,
+		}
+		mock.ips["1234"] = existingVictimIPS
+		srv := &Server{Store: mock}
+		r := setupTestRouterWithServer(srv)
+
+		jsonData := []byte(`{"ips_id":"ips_1234","version":1,"status":"active",` +
+			`"effective_date":"2026-01-01","risk_tolerance":"moderate","time_horizon_years":10,` +
+			`"created_at":"2026-01-01T00:00:00Z",` +
+			`"target_allocation":[{"asset_class":"equity","target_percent":60,"min_percent":50,"max_percent":70},` +
+			`{"asset_class":"bonds","target_percent":40,"min_percent":30,"max_percent":50}],` +
+			`"constraints":{"concentration_limit_percent":15}}`)
+		req, _ := createMultipartUpload("file", "ips.json", "ips", "", "123", jsonData)
+
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected status 200, got %d: %s", w.Code, w.Body.String())
+		}
+		if mock.ips["123"] == nil {
+			t.Fatalf("expected IPS saved for user 123")
+		}
+		if mock.ips["123"].IPSID != "ips_123" {
+			t.Errorf("ips_id = %q, want %q (must not accept client prefix-colliding ips_1234)", mock.ips["123"].IPSID, "ips_123")
+		}
+		if mock.ips["1234"] != existingVictimIPS || mock.ips["1234"].IPSID != "ips_1234" {
+			t.Errorf("victim tenant 1234 IPS was modified")
+		}
+	})
+
+	t.Run("path-injection ips_id is rewritten to safe server-derived ID", func(t *testing.T) {
+		mock := newMockStore()
+		srv := &Server{Store: mock}
+		r := setupTestRouterWithServer(srv)
+
+		jsonData := []byte(`{"ips_id":"ips_user1/sub/doc","version":1,"status":"active",` +
+			`"effective_date":"2026-01-01","risk_tolerance":"moderate","time_horizon_years":10,` +
+			`"created_at":"2026-01-01T00:00:00Z",` +
+			`"target_allocation":[{"asset_class":"equity","target_percent":60,"min_percent":50,"max_percent":70},` +
+			`{"asset_class":"bonds","target_percent":40,"min_percent":30,"max_percent":50}],` +
+			`"constraints":{"concentration_limit_percent":15}}`)
+		req, _ := createMultipartUpload("file", "ips.json", "ips", "", "user1", jsonData)
+
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected status 200, got %d: %s", w.Code, w.Body.String())
+		}
+		if mock.ips["user1"] == nil {
+			t.Fatalf("expected IPS saved for user1")
+		}
+		if mock.ips["user1"].IPSID != "ips_user1" {
+			t.Errorf("ips_id = %q, want %q", mock.ips["user1"].IPSID, "ips_user1")
+		}
+	})
+
+	t.Run("inverted allocation bands rejected with HTTP 400", func(t *testing.T) {
+		mock := newMockStore()
+		srv := &Server{Store: mock}
+		r := setupTestRouterWithServer(srv)
+
+		jsonData := []byte(`{"ips_id":"ips_user1","version":1,"status":"active",` +
+			`"effective_date":"2026-01-01","risk_tolerance":"moderate","time_horizon_years":10,` +
+			`"created_at":"2026-01-01T00:00:00Z",` +
+			`"target_allocation":[{"asset_class":"equity","target_percent":60,"min_percent":90,"max_percent":10},` +
+			`{"asset_class":"bonds","target_percent":40,"min_percent":30,"max_percent":50}],` +
+			`"constraints":{"concentration_limit_percent":15}}`)
+		req, _ := createMultipartUpload("file", "ips.json", "ips", "", "user1", jsonData)
+
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("expected status 400 for inverted allocation bands, got %d: %s", w.Code, w.Body.String())
+		}
+		if mock.ips["user1"] != nil {
+			t.Fatalf("invalid IPS must not be persisted")
+		}
+		if len(mock.documents) != 1 {
+			t.Fatalf("expected FAILED document metadata recorded, got %d docs", len(mock.documents))
+		}
+		for _, d := range mock.documents {
+			if d.Status != "FAILED" {
+				t.Errorf("document status = %q, want FAILED", d.Status)
+			}
+		}
+	})
 }
 
 func TestUploadDocumentEndpoint_NilStoreReturns503(t *testing.T) {
