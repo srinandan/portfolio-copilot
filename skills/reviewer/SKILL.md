@@ -121,7 +121,7 @@ a human regardless of policy compliance.
   calls `portfolio_copilot_mcp` (`evaluate_ips_rules`, `get_portfolio_snapshot`,
   `calculate_portfolio_drift`) read-only over Cloud Run IAM
   (`X-Serverless-Authorization`) to independently verify the `ProposedAction`
-  and emit a canonical `reviewer_verdict` JSON block.
+  and emit a canonical `ReviewerVerdict` JSON payload via `emit_structured_output` on `hands` MCP (`reviewer_verdict` A2A `DataPart` artifact).
 - Trusted Go BFF (`frontend/server/reviewer.go`): invokes
   `portfolio-reviewer-agent` over A2A v1.0, re-runs all deterministic IPS rules
   in Go (`pkg/finance.CheckAllRules`) as a fail-closed floor so the LLM can

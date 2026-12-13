@@ -114,7 +114,7 @@ output — never invent a trade to have something to show.
 
 - **Agent Harness MCP execution (`portfolio_copilot_mcp`):**
   - Call `draft_rebalance_action` (with `user_id`, optional `session_id`, and optional direct `ticker`/`side`/`quantity`) to obtain the authoritative, constraint-checked `ProposedAction` (`status: "drafted"`).
-  - If `action_warranted` is `true`, emit the exact returned `proposed_action` JSON inside a single fenced `hitl_proposal` code block in your response so the trusted Go BFF (`frontend/server`) can persist it as `pending_approval` and present the HITL ApprovalCard.
+  - If `action_warranted` is `true`, emit the exact returned `proposed_action` JSON via the `emit_structured_output` tool on `hands` MCP (`hitl_proposal` A2A `DataPart` artifact) alongside a brief executive narrative so the trusted Go BFF (`frontend/server`) can persist it as `pending_approval` and present the HITL ApprovalCard. Do not embed a duplicate raw JSON fence in prose.
   - Never alter numeric fields, IDs, or `ips_version_referenced` returned by `draft_rebalance_action`.
 - **No** Alpaca order-placement credential, ever. Only the trusted Go control plane (`frontend/server`) executes approved paper orders after human approval.
 
