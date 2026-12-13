@@ -10,7 +10,7 @@ _COMMIT_SHA ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo local)
 
 export GOOGLE_CLOUD_PROJECT GOOGLE_CLOUD_LOCATION AGENT_REGISTRY_LOCATION DOCUMENT_AI_LOCATION DOCUMENT_AI_PROCESSOR_ID _COMMIT_SHA
 
-.PHONY: help install deploy deploy-frontend deploy-mcp deploy-copilot-agent bind-copilot-agent deploy-reviewer-agent bind-reviewer-agent register-skills register-mcp setup-mcp-sa setup-kms setup-documentai setup-model-armor setup-all load-testdata local-frontend local-server local-ui local-mcp test test-go test-frontend lint check
+.PHONY: help install deploy deploy-frontend deploy-mcp deploy-copilot-agent bind-copilot-agent deploy-reviewer-agent bind-reviewer-agent register-skills register-mcp setup-mcp-sa setup-kms setup-documentai setup-model-armor setup-all load-testdata local-frontend local-server local-ui local-mcp test test-go test-frontend lint license-check license-fix check
 
 help:
 	@echo "Portfolio Copilot Makefile"
@@ -24,6 +24,8 @@ help:
 	@echo "Testing & Linting:"
 	@echo "  make test                     - Run test suites across Go (cmd, pkg, frontend/server) and Vue"
 	@echo "  make lint                     - Run schema-sync, gofmt check, go vet, and golangci-lint (if installed)"
+	@echo "  make license-check            - Check Apache 2.0 license headers via addlicense"
+	@echo "  make license-fix              - Add missing Apache 2.0 license headers via addlicense"
 	@echo "  make check                    - Run all linters and all test suites before push"
 	@echo ""
 	@echo "Cloud Deployment:"
@@ -130,5 +132,20 @@ lint:
 			echo "golangci-lint not found in PATH; skipping (CI runs golangci-lint v2.16.0)."; \
 		fi; \
 	fi
+	@if [ "$${SKIP_ADDLICENSE:-0}" != "1" ]; then \
+		if command -v addlicense >/dev/null 2>&1; then \
+			$(MAKE) --no-print-directory license-check; \
+		else \
+			echo "addlicense not found in PATH; skipping (CI runs addlicense v1.2.0)."; \
+		fi; \
+	fi
+
+ADDLICENSE_IGNORES := -ignore "frontend/node_modules/**" -ignore "frontend/dist/**" -ignore "frontend/coverage/**" -ignore ".git/**"
+
+license-check:
+	addlicense -check $(ADDLICENSE_IGNORES) .
+
+license-fix:
+	addlicense -c "Google LLC" -l apache -y 2026 $(ADDLICENSE_IGNORES) .
 
 check: lint test
