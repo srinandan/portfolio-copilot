@@ -7,6 +7,39 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.8] - 2026-12-13
+
+### Added
+- **Agent Harness `v0.9.0` & Draft 2020-12 JSON Schema structured outputs** ([ADR-0041](docs/adr/0041-agent-harness-v09-structured-outputs.md), #440, #441):
+  - Upgraded both Cloud Run agent services (`portfolio-copilot-agent` and `portfolio-reviewer-agent`) to unmodified `srinandan/agent-harness` `v0.9.0`.
+  - Enabled `HARNESS_OUTPUT_SCHEMA_MODE=optional` on `portfolio-copilot-agent` (`schemas/proposed-action.schema.json`, artifact `hitl_proposal`) so general Q&A streams Markdown while trade drafts emit schema-validated A2A v1.0 `DataPart` artifacts via `emit_structured_output`.
+  - Enabled `HARNESS_OUTPUT_SCHEMA_MODE=required` on `portfolio-reviewer-agent` (`schemas/reviewer-verdict.schema.json`, artifact `reviewer_verdict`, up to 2 automatic repair retries, fail-closed `output_schema_violation`).
+  - Updated `frontend/server/a2a.go` and `frontend/server/reviewer.go` to decode A2A v1.0 `DataPart` artifacts first (retaining legacy fenced JSON extraction as backwards-compatible fallback) and surface `metadata.error_code`.
+- **Optional per-user BYO Alpaca paper API keys encrypted with Cloud KMS** ([ADR-0040](docs/adr/0040-byo-alpaca-paper-keys-and-optional-execution.md), #417, #418):
+  - Made brokerage connectivity purely optional (analysis, review, and trade drafting require zero Alpaca setup).
+  - Added `/profile?tab=brokerage` and `GET/PUT/DELETE /api/broker/alpaca` verifying user-supplied keys against `paper-api.alpaca.markets/v2/account` (rejecting live keys), encrypting via Cloud KMS AEAD (`user_id` AAD), and storing base64 ciphertext in Firestore `user_broker_credentials/{user_id}` with zero shared brokerage secrets.
+- **Adversarial logged-in user security hardening & scoped headless Reviewer tokens** ([ADR-0039](docs/adr/0039-adversarial-logged-in-user-hardening-and-reviewer-scope-tokens.md), #409, #410–#413):
+  - Hardened HITL integrity with server-minted `action_id`, persisted Reviewer verdict binding, full Reviewer re-check on edits, and atomic `ClaimProposedActionForExecution` (#410).
+  - Added short-lived 5-minute HMAC-SHA256 `scope_token` (`REVIEWER_SCOPE_HMAC_KEY`) for headless Reviewer MCP calls, IAP-authenticated `/auth/callback` with user-bound consent nonces, and user-bound A2A sessions (#411).
+  - Enforced strict `IAP_JWT_AUDIENCE`, same-origin CSRF middleware, JSON `Content-Type` and body size caps, CSV/telemetry caps, and `bigquery.readonly` OAuth scope (#412).
+  - Added strict CSP, Markdown reference-domain link allowlist, W-2 PII log redaction, pinned `jq-1.7.1` SHA-256, and `frontend/server/security_test.go` red-team coverage (#413).
+- **`golangci-lint` v2, race tests, and Apache 2.0 `addlicense` CI enforcement (#438, #439):**
+  - Added `.golangci.yaml` (`standard`, `bodyclose`, `depguard` isolation rules for `pkg/contracts`, `pkg/finance`, and read-only `pkg/mcpserver`, `gosec`, `misspell`, `noctx`, `gofmt`), wired `golangci/golangci-lint-action@v9` (`v2.16.0`) and `go test -race` into `.github/workflows/ci.yml`, and hardened `frontend/server/spa.go` with `os.OpenRoot`.
+  - Applied Apache 2.0 (`Copyright 2026 Google LLC`) headers across the repository via `addlicense v1.2.0` and added a `CI/License headers` workflow job plus `make license-check` / `make license-fix`.
+
+### Changed
+- **Infrastructure hygiene & Reviewer token budget (#414, #415):** Added `appid=portfolio-copilot` labels across GCP resources, capped Cloud Run frontend/MCP scaling at `max-instances=1`, removed create-only flags from `register_mcp` updates, and increased `portfolio-reviewer-agent` `MAX_TOKENS_PER_TURN` to `200000` to accommodate `emit_structured_output` tool turns.
+- **Lifted Ask Copilot prompt composer (#416):** Positioned the prompt composer directly below suggested inquiries in `DashboardView.vue`.
+
+### Fixed
+- **Full-codebase security, design & correctness audit remediations (#420–#431, PRs #432–#437):**
+  - Live BYO Alpaca quote lookup (`GetQuoteWithCredentials`) and fail-closed market-order valuation in production (#420, #432).
+  - Fail-closed MCP headless auth and Reviewer invocation when `REVIEWER_SCOPE_HMAC_KEY` is missing, plus required secret verification in `deploy/cloudbuild.mcp.yaml` (#421, #433).
+  - Transactional `RejectProposedAction` and unconditional `ips_<userID>` assignment + `ips.Validate()` enforcement on IPS upload (#422, #423, #434).
+  - Explicit `http.Server` (`ReadHeaderTimeout: 10s`, `IdleTimeout: 120s`) with graceful `SIGTERM` shutdown, `BQRunner.Close()`, validated `BIGQUERY_DATASET` in `QueryUserTransactions`, mirrored `documents/{docID}` cleanup on W-2 deletion, bounded `InMemoryTTLCache` (1024 entries), and sanitized fallback telemetry `logSpan` attributes (#429, #430, #431, #435).
+  - Split US/Intl equity canonical buckets, post-trade allocation band breach checks, fail-closed unclassifiable buys, and canonical `buildIPSBandResolver` usage in `buildDriftTrimDraft` (#425, #426, #436).
+  - Enforced IAP JWT `iss == "https://cloud.google.com/iap"`, HMAC-SHA256 signed `pc_auth_resume` cookies, user-scoped `localStorage` auth resume, and optimistic HITL status rollback + real HTTP/SSE error surfacing in `DashboardView.vue` (#424, #427, #428, #437).
+
 ## [0.7] - 2026-12-12
 
 ### Added
