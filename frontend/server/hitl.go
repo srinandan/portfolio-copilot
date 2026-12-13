@@ -98,7 +98,7 @@ func (s *Server) HandlePlanResumeA2A(ctx *gin.Context, req PlanRequest) {
 	now := time.Now().UTC()
 
 	if choice == "reject" {
-		if err := s.Store.UpdateProposedActionStatus(reqCtx, action.ActionID, contracts.ActionStatusRejected); err != nil {
+		if err := s.Store.RejectProposedAction(reqCtx, action.ActionID, validUID); err != nil {
 			logAndWriteSSEError(ctx, fmt.Sprintf("failed to mark action rejected: %v", err), "action_id", action.ActionID, "error", err)
 			return
 		}

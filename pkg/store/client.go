@@ -18,13 +18,25 @@ import (
 //go:embed schemas/*.schema.json
 var schemaFS embed.FS
 
-var validUserIDRegex = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+var (
+	validUserIDRegex = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+	validDocIDRegex  = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
+)
 
 // ValidateUserID verifies that a user_id conforms to the safe identifier format ^[a-zA-Z0-9_-]{1,64}$.
 func ValidateUserID(userID string) error {
 	trimmed := strings.TrimSpace(userID)
 	if trimmed == "" || !validUserIDRegex.MatchString(trimmed) {
 		return fmt.Errorf("invalid user_id format: %q", userID)
+	}
+	return nil
+}
+
+// ValidateDocID verifies that a Firestore document ID is a safe single-segment identifier
+// matching ^[a-zA-Z0-9_-]{1,128}$ (preventing subcollection path injection via '/').
+func ValidateDocID(docID string) error {
+	if !validDocIDRegex.MatchString(docID) {
+		return fmt.Errorf("invalid document id format: %q", docID)
 	}
 	return nil
 }
@@ -57,6 +69,7 @@ type Store interface {
 	GetProposedAction(ctx context.Context, actionID string) (*contracts.ProposedAction, error)
 	UpdateProposedActionStatus(ctx context.Context, actionID string, newStatus contracts.ActionStatus) error
 	ClaimProposedActionForExecution(ctx context.Context, actionID, userID string, updated *contracts.ProposedAction) error
+	RejectProposedAction(ctx context.Context, actionID, userID string) error
 	SetBrokerCredentials(ctx context.Context, userID string, rec *contracts.BrokerCredentialRecord) error
 	GetBrokerCredentials(ctx context.Context, userID string) (*contracts.BrokerCredentialRecord, error)
 	DeleteBrokerCredentials(ctx context.Context, userID string) error
