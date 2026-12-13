@@ -283,6 +283,12 @@ func (s *Server) reviewProposedAction(ctx context.Context, ginCtx *gin.Context, 
 	}
 
 	var scopeToken string
+	if s.RequireIAP && len(s.ReviewerScopeKey) == 0 {
+		slog.ErrorContext(ctx, "reviewer scope signing key missing in IAP mode; failing closed", "action_id", action.ActionID)
+		merged := mergeReviewerVerdicts(action, det, nil, fmt.Errorf("reviewer scope signing key is not configured"))
+		s.appendReviewAudit(ctx, userID, action, merged, "")
+		return merged
+	}
 	if len(s.ReviewerScopeKey) > 0 {
 		tok, tokErr := mcpserver.MintScopeToken(s.ReviewerScopeKey, userID, 5*time.Minute, time.Now().UTC())
 		if tokErr != nil {

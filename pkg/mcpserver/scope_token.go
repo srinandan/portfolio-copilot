@@ -115,9 +115,12 @@ func NewGoogleOIDCVerifier(audience string) *GoogleOIDCVerifier {
 	return &GoogleOIDCVerifier{audience: strings.TrimSpace(audience)}
 }
 
-// VerifyCallerIDToken validates the OIDC signature (and audience when configured)
-// and returns the caller's email (falling back to subject).
+// VerifyCallerIDToken validates the OIDC signature and audience and returns
+// the caller's email (falling back to subject). Fails closed if audience is unset.
 func (v *GoogleOIDCVerifier) VerifyCallerIDToken(ctx context.Context, rawToken string) (string, error) {
+	if v.audience == "" {
+		return "", fmt.Errorf("headless OIDC audience (MCP_OIDC_AUDIENCE) is not configured")
+	}
 	payload, err := idtoken.Validate(ctx, strings.TrimSpace(rawToken), v.audience)
 	if err != nil {
 		return "", fmt.Errorf("validate headless OIDC token: %w", err)

@@ -141,10 +141,17 @@ func TestServer_EnforceOBOAuth(t *testing.T) {
 		}
 	})
 
-	t.Run("allows headless IAM reviewer caller when AllowHeadlessIAMCallers is true", func(t *testing.T) {
+	t.Run("fails closed with 401 when AllowHeadlessIAMCallers is true but ReviewerScopeSecret is missing", func(t *testing.T) {
 		w := callSnapshot(h, "", "107691503500061507151")
-		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "VTI") {
-			t.Fatalf("expected headless reviewer read to succeed, status=%d body=%s", w.Code, w.Body.String())
+		if w.Code != http.StatusUnauthorized || strings.Contains(w.Body.String(), "VTI") {
+			t.Fatalf("expected headless call without ReviewerScopeSecret to fail closed with 401, status=%d body=%s", w.Code, w.Body.String())
+		}
+	})
+
+	t.Run("GoogleOIDCVerifier fails closed when audience is empty", func(t *testing.T) {
+		v := NewGoogleOIDCVerifier("")
+		if _, err := v.VerifyCallerIDToken(context.Background(), "fake.jwt.token"); err == nil || !strings.Contains(err.Error(), "MCP_OIDC_AUDIENCE") {
+			t.Fatalf("expected empty-audience fail-closed error, got %v", err)
 		}
 	})
 

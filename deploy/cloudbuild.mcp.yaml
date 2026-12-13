@@ -65,10 +65,15 @@ steps:
           --set-env-vars="$${ENV_VARS}"
           --quiet
         )
-        if gcloud secrets describe REVIEWER_SCOPE_HMAC_KEY --project="${PROJECT_ID}" >/dev/null 2>&1; then
-          echo "Mounting REVIEWER_SCOPE_HMAC_KEY from Secret Manager for scoped headless Reviewer calls"
-          DEPLOY_ARGS+=(--set-secrets="REVIEWER_SCOPE_HMAC_KEY=REVIEWER_SCOPE_HMAC_KEY:latest")
+        # Fail the build if REVIEWER_SCOPE_HMAC_KEY is missing: Cloud Run GFE strips
+        # X-Serverless-Authorization before reaching the container, so the BFF-signed
+        # HMAC scope_token is mandatory to scope headless Reviewer MCP calls (issue #421).
+        if ! gcloud secrets describe REVIEWER_SCOPE_HMAC_KEY --project="${PROJECT_ID}" >/dev/null 2>&1; then
+          echo "ERROR: REVIEWER_SCOPE_HMAC_KEY secret is required in Secret Manager; run ./scripts/setup_secrets.sh ${PROJECT_ID}" >&2
+          exit 1
         fi
+        echo "Mounting REVIEWER_SCOPE_HMAC_KEY from Secret Manager for scoped headless Reviewer calls"
+        DEPLOY_ARGS+=(--set-secrets="REVIEWER_SCOPE_HMAC_KEY=REVIEWER_SCOPE_HMAC_KEY:latest")
         gcloud "$${DEPLOY_ARGS[@]}"
 
 images:
