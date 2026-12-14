@@ -169,6 +169,8 @@ On the first 3LO turn, the UI renders an inline authorization card. After you co
 `srinandan/agent-harness` `v0.9.1+` ships an optional Google Chat companion adapter (`agent-harness-gchat`) that exposes `portfolio-copilot-agent` in Google Chat over A2A v1.0 without adding Chat dependencies to the agent or BFF containers.
 
 > **Trust-boundary note:** The generic Google Chat adapter speaks directly to `portfolio-copilot-agent` for conversational portfolio analysis, drift checks, equity research, and drafted trade proposals. Human-in-the-loop trade approval, independent Reviewer gating, Firestore writes, and optional Alpaca paper execution remain exclusively inside the trusted Go BFF (`portfolio-copilot-frontend`).
+>
+> **3LO OAuth note:** Because the Auth Manager provider's `defaultContinueUri` points to `portfolio-copilot-frontend`'s `/auth/callback` (which validates nonces initiated by the web BFF), complete initial 3LO sign-in once in the web UI before querying MCP-backed tools from Google Chat. Reusing `portfolio-copilot-frontend-sa` lets `portfolio-copilot-gchat` inherit that finalized 3LO grant automatically.
 
 1. Deploy `portfolio-copilot-gchat` as a private Cloud Run service (`--no-allow-unauthenticated`). By default, it reuses `portfolio-copilot-frontend-sa@${PROJECT_ID}.iam.gserviceaccount.com` (which already holds IAP access on `portfolio-copilot-agent` and shares the 3LO OAuth session context) and uses `GCHAT_ASYNC_MODE=card_refresh` so it works cleanly across projects with zero Chat REST API credentials:
 
