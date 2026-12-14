@@ -82,6 +82,8 @@ make deploy
 make deploy-mcp
 make deploy-copilot-agent
 make deploy-reviewer-agent
+make deploy-gchat
+make configure-gchat
 make deploy-frontend
 
 # Agent Registry, IAM, IAP, and Auth Manager bindings

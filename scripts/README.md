@@ -27,6 +27,8 @@ Operational scripts for GCP provisioning, Cloud Run deployment, Agent Registry m
 | [`deploy_reviewer_agent.sh`](deploy_reviewer_agent.sh) | Builds and deploys independent read-only `portfolio-reviewer-agent` on Cloud Run with IAP and direct Cloud Run IAM MCP access. | `make deploy-reviewer-agent` |
 | [`setup_copilot_bindings.sh`](setup_copilot_bindings.sh) | Grants `portfolio-copilot-agent` SPIFFE Agent Identity roles, scoped GEAP editor access, MCP invoker IAM, Native Cloud Run IAP `programmaticClients`, Cloud KMS encrypt/decrypt access on `user-broker-credentials` for the frontend SA, and Agent Registry MCP bindings. | `MCP_AUTH_PROVIDER=... make bind-copilot-agent` |
 | [`setup_reviewer_bindings.sh`](setup_reviewer_bindings.sh) | Grants least-privilege Agent Identity IAM, scoped GEAP editor access, read-only MCP invoker IAM, and Native Cloud Run IAP `programmaticClients` for `portfolio-reviewer-agent`. | `make bind-reviewer-agent` |
+| [`deploy_gchat.sh`](deploy_gchat.sh) | Deploys the unmodified `agent-harness-gchat` image as private Cloud Run service `portfolio-copilot-gchat` reusing `portfolio-copilot-frontend-sa`, binding IAP access to `portfolio-copilot-agent` and `roles/run.invoker` for the Workspace Add-on service agent. | `make deploy-gchat` |
+| [`configure_gchat_app.sh`](configure_gchat_app.sh) | Enables `chat.googleapis.com` and `gsuiteaddons.googleapis.com` on `GCHAT_CHAT_PROJECT_ID` and updates the Google Workspace Add-on Chat app config (`/new`, `/help`, `/status`) pointing at `portfolio-copilot-gchat`. | `make configure-gchat` |
 
 ## Agent Registry
 
