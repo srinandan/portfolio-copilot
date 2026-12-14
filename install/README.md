@@ -164,7 +164,33 @@ curl -fsS -N -X POST "${FRONTEND_URL}/api/plan" \
 
 On the first 3LO turn, the UI renders an inline authorization card. After you complete Google sign-in and confirm on `/auth/callback`, the frontend redirects to `/?auth_finalized=1` and automatically resumes your prompt.
 
-## 8. Local Development
+## 8. Optional: Google Chat Companion Adapter
+
+`srinandan/agent-harness` `v0.9.1+` ships an optional Google Chat companion adapter (`agent-harness-gchat`) that exposes `portfolio-copilot-agent` in Google Chat over A2A v1.0 without adding Chat dependencies to the agent or BFF containers.
+
+> **Trust-boundary note:** The generic Google Chat adapter speaks directly to `portfolio-copilot-agent` for conversational portfolio analysis, drift checks, equity research, and drafted trade proposals. Human-in-the-loop trade approval, independent Reviewer gating, Firestore writes, and optional Alpaca paper execution remain exclusively inside the trusted Go BFF (`portfolio-copilot-frontend`).
+
+1. Deploy `portfolio-copilot-gchat` as a private Cloud Run service (`--no-allow-unauthenticated`). By default, it reuses `portfolio-copilot-frontend-sa@${PROJECT_ID}.iam.gserviceaccount.com` (which already holds IAP access on `portfolio-copilot-agent` and shares the 3LO OAuth session context) and uses `GCHAT_ASYNC_MODE=card_refresh` so it works cleanly across projects with zero Chat REST API credentials:
+
+```bash
+# Same-project or cross-project (set GCHAT_CHAT_PROJECT_ID to the project hosting the Workspace Add-on)
+GCHAT_CHAT_PROJECT_ID="${CHAT_PROJECT_ID:-${PROJECT_ID}}" \
+DOCUMENT_AI_PROCESSOR_ID=none \
+  make deploy-gchat
+```
+
+2. Provision the Google Workspace Add-on Chat app (`chat.googleapis.com` and `gsuiteaddons.googleapis.com`, with `/new`, `/help`, and `/status` slash commands) using an interactive user `gcloud` account:
+
+```bash
+GCHAT_CHAT_PROJECT_ID="${CHAT_PROJECT_ID:-${PROJECT_ID}}" \
+GCHAT_TEST_USERS="$(gcloud config get-value account)" \
+DOCUMENT_AI_PROCESSOR_ID=none \
+  make configure-gchat
+```
+
+Set `GCHAT_MULTIUSER_SPACES=true` before running both targets if you want to add the app to threaded Google Chat Spaces in addition to 1:1 DMs.
+
+## 9. Local Development
 
 ```bash
 # Install Vue frontend dependencies
