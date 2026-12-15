@@ -25,5 +25,5 @@ Granting an agent Firestore write permissions or Alpaca brokerage secrets breaks
 
 ## Consequences
 
-- **Read/write isolation:** Neither agent service can write to Firestore or submit Alpaca orders. All state mutations and trade submissions remain in `frontend/server/`.
+- **Read/write isolation:** Neither agent service can write to the `(default)` Firestore database (holdings, IPS, pending actions, audit logs) or submit Alpaca orders. All portfolio state mutations and trade submissions remain in `frontend/server/`. When opt-in sandbox workspace persistence is enabled on `portfolio-copilot-agent`, writes are isolated to a separate named Firestore database (`agent-workspaces`) enforced by a Cloud IAM database-level condition (`resource.name=='projects/<PROJECT_ID>/databases/agent-workspaces'`).
 - **Upgrade path to Agent Gateway:** When Agent Gateway supports Cloud Run backends, `portfolio-copilot-mcp` can move behind Agent Gateway without changing agent profiles, skills, or tool schemas.

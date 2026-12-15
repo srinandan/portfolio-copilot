@@ -25,7 +25,6 @@ SERVICE_NAME="${REVIEWER_SERVICE_NAME:-portfolio-reviewer-agent}"
 MCP_SERVICE_NAME="${MCP_SERVICE_NAME:-portfolio-copilot-mcp}"
 FRONTEND_SA="${FRONTEND_SA:-portfolio-copilot-frontend-sa@${PROJECT_ID}.iam.gserviceaccount.com}"
 SMOKE_SA="${SMOKE_SA:-agent-harness-smoke@${PROJECT_ID}.iam.gserviceaccount.com}"
-WORKSPACE_PERSISTENCE_ENABLED="${WORKSPACE_PERSISTENCE_ENABLED:-false}"
 
 if [[ -z "${PROJECT_ID}" ]]; then
   echo "Usage: $0 <PROJECT_ID> [REGION]" >&2
@@ -50,21 +49,14 @@ AGENT_PRINCIPAL="principal://agents.global.org-${ORG_ID}.system.id.goog/resource
 echo "==> Reviewer Agent Identity principal: ${AGENT_PRINCIPAL}"
 
 echo "==> Granting least-privilege project-level IAM roles to ${SERVICE_NAME}"
-REVIEWER_ROLES=(
-  roles/agentregistry.viewer
-  roles/aiplatform.user
-  roles/logging.logWriter
-  roles/mcp.toolUser
-  roles/modelarmor.user
-  roles/serviceusage.serviceUsageConsumer
-  roles/telemetry.writer
-)
-if [[ "${WORKSPACE_PERSISTENCE_ENABLED}" == "true" ]]; then
-  REVIEWER_ROLES+=(roles/datastore.user)
-else
-  echo "    skipping roles/datastore.user (WORKSPACE_PERSISTENCE_ENABLED=${WORKSPACE_PERSISTENCE_ENABLED})"
-fi
-for role in "${REVIEWER_ROLES[@]}"; do
+for role in \
+  roles/agentregistry.viewer \
+  roles/aiplatform.user \
+  roles/logging.logWriter \
+  roles/mcp.toolUser \
+  roles/modelarmor.user \
+  roles/serviceusage.serviceUsageConsumer \
+  roles/telemetry.writer; do
   gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
     --member="${AGENT_PRINCIPAL}" \
     --role="${role}" \

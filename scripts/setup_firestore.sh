@@ -33,15 +33,31 @@ gcloud services enable firestore.googleapis.com --project="$PROJECT_ID"
 gcloud firestore databases create --project="$PROJECT_ID" --location="$REGION" --type=firestore-native || echo "Firestore default database already exists."
 
 WORKSPACE_PERSISTENCE_ENABLED="${WORKSPACE_PERSISTENCE_ENABLED:-true}"
-WORKSPACE_FIRESTORE_DATABASE="${WORKSPACE_FIRESTORE_DATABASE:-(default)}"
+WORKSPACE_FIRESTORE_DATABASE="${WORKSPACE_FIRESTORE_DATABASE:-agent-workspaces}"
 if [ "$WORKSPACE_PERSISTENCE_ENABLED" = "true" ]; then
+  if [ "$WORKSPACE_FIRESTORE_DATABASE" = "(default)" ]; then
+    echo "ERROR: WORKSPACE_FIRESTORE_DATABASE cannot be '(default)' (reserved for BFF portfolio, HITL, and audit state). Use a dedicated database such as 'agent-workspaces'." >&2
+    exit 1
+  fi
+  if gcloud firestore databases describe \
+    --database="$WORKSPACE_FIRESTORE_DATABASE" \
+    --project="$PROJECT_ID" >/dev/null 2>&1; then
+    echo "Firestore workspace database '${WORKSPACE_FIRESTORE_DATABASE}' already exists."
+  else
+    gcloud firestore databases create \
+      --database="$WORKSPACE_FIRESTORE_DATABASE" \
+      --project="$PROJECT_ID" \
+      --location="$REGION" \
+      --type=firestore-native
+    echo "Created Firestore workspace database '${WORKSPACE_FIRESTORE_DATABASE}'."
+  fi
   TTL_STATE="$(gcloud firestore fields describe expireAt \
     --collection-group=files \
     --database="$WORKSPACE_FIRESTORE_DATABASE" \
     --project="$PROJECT_ID" \
     --format='value(ttlConfig.state)' 2>/dev/null || true)"
   if [ "$TTL_STATE" = "ACTIVE" ] || [ "$TTL_STATE" = "CREATING" ]; then
-    echo "Firestore TTL policy on files.expireAt is already ${TTL_STATE}."
+    echo "Firestore TTL policy on ${WORKSPACE_FIRESTORE_DATABASE}/files.expireAt is already ${TTL_STATE}."
   else
     gcloud firestore fields ttls update expireAt \
       --collection-group=files \
@@ -49,10 +65,10 @@ if [ "$WORKSPACE_PERSISTENCE_ENABLED" = "true" ]; then
       --project="$PROJECT_ID" \
       --enable-ttl \
       --quiet >/dev/null
-    echo "Enabled Firestore TTL policy on collection group 'files' field 'expireAt'."
+    echo "Enabled Firestore TTL policy on database '${WORKSPACE_FIRESTORE_DATABASE}' collection group 'files' field 'expireAt'."
   fi
 else
-  echo "Skipping Firestore workspace TTL policy (WORKSPACE_PERSISTENCE_ENABLED=${WORKSPACE_PERSISTENCE_ENABLED})."
+  echo "Skipping Firestore workspace database and TTL policy (WORKSPACE_PERSISTENCE_ENABLED=${WORKSPACE_PERSISTENCE_ENABLED})."
 fi
 
 echo "Firestore setup complete."
