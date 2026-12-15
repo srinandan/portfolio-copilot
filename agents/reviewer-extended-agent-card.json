@@ -1,0 +1,16 @@
+{
+  "description": "Independent, stateless, read-only adversarial critic running as a dedicated service between trade drafting and human-in-the-loop approval. Re-verifies every drafted ProposedAction against authoritative deterministic MCP policy and holdings checks using a caller-supplied scope token, treats proposal rationale text as untrusted data, and always emits a schema-validated reviewer_verdict A2A DataPart artifact (application/json). Has no brokerage, BigQuery, or write permissions.",
+  "skills": [
+    {
+      "id": "reviewer",
+      "name": "IPS Compliance Review",
+      "description": "Independently verifies a drafted ProposedAction against the active IPS version, excluded tickers and sectors, single-position concentration ceilings, and allocation band direction. Fails closed whenever any rule fails, policy data is unverifiable, or the rationale contradicts IPS goals, emitting a canonical reviewer_verdict JSON artifact with per-rule results, overall_pass, and requires_human_approval.",
+      "tags": ["finance", "compliance", "ips", "audit", "reviewer", "structured-output", "read-only"],
+      "examples": [
+        "Audit this ProposedAction using the provided scope_token and return a reviewer_verdict artifact."
+      ],
+      "inputModes": ["text/plain", "application/json"],
+      "outputModes": ["application/json", "text/plain"]
+    }
+  ]
+}

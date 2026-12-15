@@ -1,0 +1,34 @@
+{
+  "name": "Portfolio Reviewer",
+  "description": "Independent read-only compliance reviewer that audits drafted rebalancing trade proposals against the user's active Investment Policy Statement and holdings, producing a structured pass/fail verdict.",
+  "version": "0.9.0",
+  "provider": {
+    "organization": "Portfolio Copilot",
+    "url": "https://github.com/srinandan/portfolio-copilot"
+  },
+  "documentationUrl": "https://github.com/srinandan/portfolio-copilot#readme",
+  "capabilities": {
+    "streaming": true,
+    "pushNotifications": false,
+    "extendedAgentCard": true
+  },
+  "defaultInputModes": [
+    "text/plain",
+    "application/json"
+  ],
+  "defaultOutputModes": [
+    "application/json",
+    "text/plain"
+  ],
+  "skills": [
+    {
+      "id": "reviewer",
+      "name": "IPS Compliance Review",
+      "description": "Audits a drafted ProposedAction against the active Investment Policy Statement, holdings, and allocation drift, returning per-rule pass/fail results and an overall_pass decision.",
+      "tags": ["finance", "compliance", "ips", "audit", "reviewer"],
+      "examples": [
+        "Audit the attached ProposedAction against the user's active IPS and holdings."
+      ]
+    }
+  ]
+}

@@ -28,9 +28,13 @@ RUN mkdir -p /out && \
 FROM ${BRAIN_BASE_IMAGE}
 
 COPY --chmod=0644 agents/reviewer.md /app/agents/reviewer.md
+COPY --chmod=0644 agents/reviewer-agent-card.json /app/agents/reviewer-agent-card.json
+COPY --chmod=0644 agents/reviewer-extended-agent-card.json /app/agents/reviewer-extended-agent-card.json
 COPY --chmod=0644 schemas/reviewer-verdict.schema.json /app/schemas/reviewer-verdict.schema.json
 COPY --from=mcp-config --chmod=0644 /out/mcp.json /app/deploy/mcp.json
 
 ENV HARNESS_AGENT_FILE=/app/agents/reviewer.md \
+    HARNESS_AGENT_CARD_FILE=/app/agents/reviewer-agent-card.json \
+    HARNESS_EXTENDED_AGENT_CARD_FILE=/app/agents/reviewer-extended-agent-card.json \
     STATIC_SKILLS_DIR=/app/skills \
     STATIC_MCP_CONFIG=/app/deploy/mcp.json

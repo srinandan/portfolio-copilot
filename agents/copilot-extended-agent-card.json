@@ -1,0 +1,83 @@
+{
+  "description": "Authenticated read-only personal finance and portfolio governance assistant. Uses deterministic read-only MCP financial tools, governed transaction analytics, and dynamically authorized Agent Registry skills. Streams Markdown for general analysis and optionally emits a schema-validated hitl_proposal A2A DataPart artifact (application/json) when drafting a rebalancing trade for independent review and human-in-the-loop approval. Never executes trades or mutates financial records.",
+  "skills": [
+    {
+      "id": "portfolio-analysis",
+      "name": "Portfolio Analysis",
+      "description": "Measures current holdings against the active IPS target allocation via deterministic MCP tools, producing a drift summary with band breaches and concentration checks.",
+      "tags": ["finance", "portfolio", "drift", "allocation", "read-only"],
+      "examples": [
+        "How does my current portfolio compare to my target allocation?",
+        "Show my portfolio drift and any concentration breaches."
+      ],
+      "inputModes": ["text/plain"],
+      "outputModes": ["text/plain", "application/octet-stream"]
+    },
+    {
+      "id": "spending-analysis",
+      "name": "Spending Analysis",
+      "description": "Synthesizes spending categories, savings rate, and cash reserve estimates from user-scoped transaction facts using read-only deterministic tools and governed SQL analytics.",
+      "tags": ["finance", "spending", "budget", "cash-flow", "read-only"],
+      "examples": [
+        "Summarize my spending categories and savings rate for the last quarter."
+      ],
+      "inputModes": ["text/plain"],
+      "outputModes": ["text/plain"]
+    },
+    {
+      "id": "equity-research",
+      "name": "Equity Research",
+      "description": "Produces a standalone, user-independent equity assessment covering DCF intrinsic value, quality ratios, and trading multiples from SEC EDGAR filings and market quotes. Advisory only; never drafts or executes trades.",
+      "tags": ["finance", "equity", "valuation", "fundamentals", "read-only"],
+      "examples": [
+        "Analyze AAPL valuation and quality ratios from public filings."
+      ],
+      "inputModes": ["text/plain"],
+      "outputModes": ["text/plain"]
+    },
+    {
+      "id": "suitability",
+      "name": "IPS Suitability",
+      "description": "Combines a standalone equity assessment with the user's active IPS, holdings, and drift to produce an advisory buy, add, hold, trim, or avoid recommendation with informational disclaimers.",
+      "tags": ["finance", "suitability", "ips", "advisory", "read-only"],
+      "examples": [
+        "Does adding MSFT fit my Investment Policy Statement and current allocation?"
+      ],
+      "inputModes": ["text/plain"],
+      "outputModes": ["text/plain"]
+    },
+    {
+      "id": "research",
+      "name": "Market Research",
+      "description": "Gathers external market and news context to inform a candidate action without accessing the user's private financial data. External content is treated as untrusted input.",
+      "tags": ["finance", "market", "news", "research", "read-only"],
+      "examples": [
+        "What recent market news affects semiconductor ETFs?"
+      ],
+      "inputModes": ["text/plain"],
+      "outputModes": ["text/plain"]
+    },
+    {
+      "id": "goals-onboarding",
+      "name": "Goals and Onboarding",
+      "description": "Interviews the user for risk tolerance, goals, time horizon, and constraints and incorporates holdings, liabilities, and spending history to establish or revise an Investment Policy Statement.",
+      "tags": ["finance", "onboarding", "goals", "ips"],
+      "examples": [
+        "Help me set up my Investment Policy Statement for a 15-year horizon."
+      ],
+      "inputModes": ["text/plain"],
+      "outputModes": ["text/plain"]
+    },
+    {
+      "id": "action-drafting",
+      "name": "Rebalance Action Drafting",
+      "description": "Drafts a canonical rebalancing trade proposal (ticker, side, quantity, order type, and IPS reference) from authoritative drift and holdings calculations, emitted as a schema-validated hitl_proposal A2A DataPart artifact for downstream compliance review and human approval. Execution remains exclusively in the trusted control plane.",
+      "tags": ["finance", "rebalance", "hitl", "proposal", "structured-output"],
+      "examples": [
+        "Draft a rebalancing trade to bring my equity allocation back inside its target band."
+      ],
+      "inputModes": ["text/plain"],
+      "outputModes": ["application/json", "text/plain"]
+    }
+  ]
+}
