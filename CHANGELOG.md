@@ -7,6 +7,23 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.9] - 2026-12-15
+
+### Added
+- **Optional Google Chat companion adapter (`portfolio-copilot-gchat`, #443):**
+  - Added `deploy/service-gchat.yaml.tmpl`, `deploy/chat_app_config.yaml.tmpl`, `scripts/deploy_gchat.sh`, `scripts/configure_gchat_app.sh`, and `make deploy-gchat` / `make configure-gchat` to deploy the unmodified `agent-harness-gchat` companion service speaking A2A v1.0 to `portfolio-copilot-agent`.
+  - Documented Google Chat deployment and Workspace Add-on configuration in `install/README.md` and `README.md`.
+- **Registry-authoritative MCP tool schema pinning, GEAP TTLs, and isolated Firestore workspace persistence (#444, #445):**
+  - Upgraded `portfolio-copilot-agent`, `portfolio-reviewer-agent`, and `portfolio-copilot-gchat` to unmodified `srinandan/agent-harness` `v0.9.5` (picking up ADR-0021 1:1 DM per-thread session isolation, ADR-0022 MCP schema pinning & zero-consent lazy startup, ADR-0025 GEAP session/Memory Bank TTL, ADR-0026 opt-in Firestore text workspace persistence, and Workspace Add-on `appCommandId` decoding).
+  - Configured `portfolio-copilot-agent` with fail-closed `MCP_SCHEMA_EMPTY_SPEC_POLICY=deny` and `MCP_SCHEMA_AUDIT_DRIFT=true`, and `portfolio-reviewer-agent` with `MCP_SCHEMA_EMPTY_SPEC_POLICY=fallback_screened`.
+  - Wired configurable `SESSION_TTL`, `MEMORY_BANK_TTL`, and `GEAP_SYNC_MEMORY_BANK_TTL` (`1440h` for Copilot; `24h` session / `0s` memory for stateless Reviewer) and Memory Bank `defaultTtl` reconciliation in `scripts/setup_copilot_bindings.sh`.
+  - Enabled opt-in Firestore sandbox workspace persistence on `portfolio-copilot-agent` using a dedicated named Firestore database (`agent-workspaces`) isolated via a database-scoped Cloud IAM Condition (`resource.name=='projects/${PROJECT_ID}/databases/${WORKSPACE_FIRESTORE_DATABASE}'`) so BFF portfolio, HITL, and audit state in `(default)` remain strictly read-only for both agents ([ADR-0035](docs/adr/0035-readonly-mcp-and-oauth-3lo-bindings.md)).
+  - Added `/v1/health` `startupProbe` and `livenessProbe` to `deploy/service-copilot.yaml.tmpl`, `deploy/service-reviewer.yaml.tmpl`, and `deploy/service-gchat.yaml.tmpl`.
+
+### Changed
+- Raised the canonical MCP tool-spec size guard in `scripts/register_mcp.sh` from 10 KB to Agent Registry's 150 KB (`153600` bytes) limit (#445).
+- Updated `scripts/setup_firestore.sh` to create the dedicated named workspace Firestore database and enable TTL on `collectionGroups/files/fields/expireAt` when `WORKSPACE_PERSISTENCE_ENABLED=true` (#445).
+
 ## [0.8] - 2026-12-13
 
 ### Added
