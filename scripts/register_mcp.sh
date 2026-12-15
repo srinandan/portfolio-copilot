@@ -49,11 +49,11 @@ MCP_ENDPOINT="${MCP_BASE_URL%/}/mcp"
 echo "==> Generating canonical MCP tool spec from cmd/mcp-server"
 TOOL_SPEC="$(go run ./cmd/mcp-server --print-tool-spec)"
 SPEC_BYTES="${#TOOL_SPEC}"
-if (( SPEC_BYTES >= 10240 )); then
-  echo "ERROR: Tool spec is ${SPEC_BYTES} bytes, exceeding Agent Registry's 10KB limit." >&2
+if (( SPEC_BYTES >= 153600 )); then
+  echo "ERROR: Tool spec is ${SPEC_BYTES} bytes, exceeding Agent Registry's 150KB limit." >&2
   exit 1
 fi
-echo "    Tool spec size: ${SPEC_BYTES} bytes (< 10240 limit)"
+echo "    Tool spec size: ${SPEC_BYTES} bytes (< 153600 limit)"
 echo "    MCP endpoint:   ${MCP_ENDPOINT}"
 
 INTERFACES="protocolBinding=jsonrpc,url=${MCP_ENDPOINT}"

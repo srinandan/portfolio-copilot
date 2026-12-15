@@ -26,6 +26,8 @@ MCP_SERVICE_NAME="${MCP_SERVICE_NAME:-portfolio-copilot-mcp}"
 FRONTEND_SA="${FRONTEND_SA:-portfolio-copilot-frontend-sa@${PROJECT_ID}.iam.gserviceaccount.com}"
 SMOKE_SA="${SMOKE_SA:-agent-harness-smoke@${PROJECT_ID}.iam.gserviceaccount.com}"
 BQ_AUTH_PROVIDER="${BQ_AUTH_PROVIDER:-}"
+WORKSPACE_PERSISTENCE_ENABLED="${WORKSPACE_PERSISTENCE_ENABLED:-true}"
+MEMORY_BANK_TTL="${MEMORY_BANK_TTL:-1440h}"
 
 if [[ -z "${PROJECT_ID}" ]]; then
   echo "Usage: $0 <PROJECT_ID> [REGION]" >&2
@@ -50,14 +52,21 @@ AGENT_PRINCIPAL="principal://agents.global.org-${ORG_ID}.system.id.goog/resource
 echo "==> Agent Identity principal: ${AGENT_PRINCIPAL}"
 
 echo "==> Granting project-level IAM roles to ${SERVICE_NAME} agent identity"
-for role in \
-  roles/agentregistry.viewer \
-  roles/aiplatform.user \
-  roles/logging.logWriter \
-  roles/mcp.toolUser \
-  roles/modelarmor.user \
-  roles/serviceusage.serviceUsageConsumer \
-  roles/telemetry.writer; do
+COPILOT_ROLES=(
+  roles/agentregistry.viewer
+  roles/aiplatform.user
+  roles/logging.logWriter
+  roles/mcp.toolUser
+  roles/modelarmor.user
+  roles/serviceusage.serviceUsageConsumer
+  roles/telemetry.writer
+)
+if [[ "${WORKSPACE_PERSISTENCE_ENABLED}" == "true" ]]; then
+  COPILOT_ROLES+=(roles/datastore.user)
+else
+  echo "    skipping roles/datastore.user (WORKSPACE_PERSISTENCE_ENABLED=${WORKSPACE_PERSISTENCE_ENABLED})"
+fi
+for role in "${COPILOT_ROLES[@]}"; do
   gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
     --member="${AGENT_PRINCIPAL}" \
     --role="${role}" \
@@ -147,6 +156,31 @@ PY
       "${RE_IAM_BASE}?updateMask=labels" \
       -d '{"labels":{"app":"portfolio-copilot","appid":"portfolio-copilot"}}' >/dev/null 2>&1 || true
     echo "    ensured labels app=portfolio-copilot,appid=portfolio-copilot on reasoningEngines/${GEAP_AGENT_ENGINE_ID}"
+
+    TTL_SECS="$(MEMORY_BANK_TTL="${MEMORY_BANK_TTL}" python3 - <<'PY'
+import os, re
+raw = os.environ.get("MEMORY_BANK_TTL", "").strip()
+if not raw or raw in ("0", "0s", "0m", "0h", "none", "off", "false"):
+    print(0)
+else:
+    total = 0
+    for val, unit in re.findall(r"(\d+)([hms])", raw):
+        n = int(val)
+        total += n * (3600 if unit == "h" else 60 if unit == "m" else 1)
+    print(total)
+PY
+)"
+    if (( TTL_SECS > 0 )); then
+      curl -fsSL -X PATCH \
+        -H "Authorization: Bearer ${TOKEN}" \
+        -H "x-goog-user-project: ${PROJECT_ID}" \
+        -H "Content-Type: application/json" \
+        "${RE_IAM_BASE}?updateMask=contextSpec.memoryBankConfig.ttlConfig" \
+        -d "{\"contextSpec\":{\"memoryBankConfig\":{\"ttlConfig\":{\"defaultTtl\":\"${TTL_SECS}s\"}}}}" >/dev/null
+      echo "    configured Memory Bank defaultTtl=${TTL_SECS}s on reasoningEngines/${GEAP_AGENT_ENGINE_ID}"
+    else
+      echo "    skipping Memory Bank defaultTtl reconciliation (MEMORY_BANK_TTL=${MEMORY_BANK_TTL})"
+    fi
   fi
 else
   echo "    WARNING: No passive GEAP ReasoningEngine found; skipping agentContextEditor binding." >&2

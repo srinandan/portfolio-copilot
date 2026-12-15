@@ -30,6 +30,22 @@ spec:
           sandboxLauncher: true
           ports:
             - containerPort: 8080
+          startupProbe:
+            httpGet:
+              path: /v1/health
+              port: 8080
+            initialDelaySeconds: 0
+            timeoutSeconds: 3
+            periodSeconds: 5
+            failureThreshold: 12
+          livenessProbe:
+            httpGet:
+              path: /v1/health
+              port: 8080
+            initialDelaySeconds: 10
+            timeoutSeconds: 3
+            periodSeconds: 30
+            failureThreshold: 3
           resources:
             limits:
               cpu: "2"
@@ -105,6 +121,12 @@ spec:
               value: "${AGENT_REGISTRY_SOURCE_AGENT_URN}"
             - name: AGENT_REGISTRY_MCP_URL
               value: "https://agentregistry.googleapis.com/mcp"
+            - name: AGENT_REGISTRY_FETCH_SERVICE_SPECS
+              value: "${AGENT_REGISTRY_FETCH_SERVICE_SPECS}"
+            - name: MCP_SCHEMA_EMPTY_SPEC_POLICY
+              value: "${MCP_SCHEMA_EMPTY_SPEC_POLICY}"
+            - name: MCP_SCHEMA_AUDIT_DRIFT
+              value: "${MCP_SCHEMA_AUDIT_DRIFT}"
             - name: STATE_STORE_MODE
               value: "geap"
             - name: GOOGLE_CLOUD_PROJECT
@@ -115,6 +137,24 @@ spec:
               value: "${REGION}"
             - name: GEAP_AGENT_ENGINE_ID
               value: "${GEAP_AGENT_ENGINE_ID}"
+            - name: SESSION_TTL
+              value: "${SESSION_TTL}"
+            - name: MEMORY_BANK_TTL
+              value: "${MEMORY_BANK_TTL}"
+            - name: GEAP_SYNC_MEMORY_BANK_TTL
+              value: "${GEAP_SYNC_MEMORY_BANK_TTL}"
+            - name: WORKSPACE_PERSISTENCE_ENABLED
+              value: "${WORKSPACE_PERSISTENCE_ENABLED}"
+            - name: WORKSPACE_FIRESTORE_DATABASE
+              value: "${WORKSPACE_FIRESTORE_DATABASE}"
+            - name: WORKSPACE_FIRESTORE_COLLECTION
+              value: "${WORKSPACE_FIRESTORE_COLLECTION}"
+            - name: WORKSPACE_FIRESTORE_TTL
+              value: "${WORKSPACE_FIRESTORE_TTL}"
+            - name: WORKSPACE_PERSIST_MAX_FILE_BYTES
+              value: "${WORKSPACE_PERSIST_MAX_FILE_BYTES}"
+            - name: WORKSPACE_PERSIST_MAX_FILES
+              value: "${WORKSPACE_PERSIST_MAX_FILES}"
             - name: MODEL_ARMOR_ENABLED
               value: "${MODEL_ARMOR_ENABLED}"
             - name: MODEL_ARMOR_LOCATION

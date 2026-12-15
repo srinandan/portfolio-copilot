@@ -32,4 +32,27 @@ gcloud services enable firestore.googleapis.com --project="$PROJECT_ID"
 # Create default database if it doesn't exist
 gcloud firestore databases create --project="$PROJECT_ID" --location="$REGION" --type=firestore-native || echo "Firestore default database already exists."
 
+WORKSPACE_PERSISTENCE_ENABLED="${WORKSPACE_PERSISTENCE_ENABLED:-true}"
+WORKSPACE_FIRESTORE_DATABASE="${WORKSPACE_FIRESTORE_DATABASE:-(default)}"
+if [ "$WORKSPACE_PERSISTENCE_ENABLED" = "true" ]; then
+  TTL_STATE="$(gcloud firestore fields describe expireAt \
+    --collection-group=files \
+    --database="$WORKSPACE_FIRESTORE_DATABASE" \
+    --project="$PROJECT_ID" \
+    --format='value(ttlConfig.state)' 2>/dev/null || true)"
+  if [ "$TTL_STATE" = "ACTIVE" ] || [ "$TTL_STATE" = "CREATING" ]; then
+    echo "Firestore TTL policy on files.expireAt is already ${TTL_STATE}."
+  else
+    gcloud firestore fields ttls update expireAt \
+      --collection-group=files \
+      --database="$WORKSPACE_FIRESTORE_DATABASE" \
+      --project="$PROJECT_ID" \
+      --enable-ttl \
+      --quiet >/dev/null
+    echo "Enabled Firestore TTL policy on collection group 'files' field 'expireAt'."
+  fi
+else
+  echo "Skipping Firestore workspace TTL policy (WORKSPACE_PERSISTENCE_ENABLED=${WORKSPACE_PERSISTENCE_ENABLED})."
+fi
+
 echo "Firestore setup complete."
