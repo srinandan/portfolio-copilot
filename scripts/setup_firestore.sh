@@ -51,7 +51,7 @@ if [ "$WORKSPACE_PERSISTENCE_ENABLED" = "true" ]; then
       --type=firestore-native
     echo "Created Firestore workspace database '${WORKSPACE_FIRESTORE_DATABASE}'."
   fi
-  TTL_STATE="$(gcloud firestore fields describe expireAt \
+  TTL_STATE="$(gcloud firestore indexes fields describe expireAt \
     --collection-group=files \
     --database="$WORKSPACE_FIRESTORE_DATABASE" \
     --project="$PROJECT_ID" \
