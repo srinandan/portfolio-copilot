@@ -198,21 +198,57 @@ func mergeReviewerVerdicts(action *contracts.ProposedAction, det *contracts.Revi
 	return out
 }
 
+// headerInjectTransport attaches a single HTTP header to a clone of each
+// outbound request so concurrent calls never mutate shared http.Client state.
+type headerInjectTransport struct {
+	base  http.RoundTripper
+	name  string
+	value string
+}
+
+func (t headerInjectTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	base := t.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	cloned := req.Clone(req.Context())
+	cloned.Header.Set(t.name, t.value)
+	return base.RoundTrip(cloned)
+}
+
 func (c *A2AClient) invokeReviewer(ctx context.Context, userID string, action *contracts.ProposedAction, scopeToken string) (*contracts.ReviewerVerdict, string, error) {
 	actionJSON, err := json.Marshal(action)
 	if err != nil {
 		return nil, "", fmt.Errorf("marshal proposed action: %w", err)
 	}
-	scopeDirective := ""
-	if strings.TrimSpace(scopeToken) != "" {
-		scopeDirective = fmt.Sprintf(" (pass scope_token=%q on every portfolio_copilot_mcp tool call)", strings.TrimSpace(scopeToken))
-	}
 	prompt := fmt.Sprintf(
-		"Audit this drafted ProposedAction for user_id=%s against their active IPS and holdings using portfolio_copilot_mcp%s, then emit the canonical ReviewerVerdict using emit_structured_output:\n\n%s",
-		userID, scopeDirective, string(actionJSON),
+		"Audit this drafted ProposedAction for user_id=%s against their active IPS and holdings using portfolio_copilot_mcp, then emit the canonical ReviewerVerdict using emit_structured_output:\n\n%s",
+		userID, string(actionJSON),
 	)
 
-	resp, err := c.sendStreamingMessage(ctx, PlanRequest{UserID: userID, Message: prompt})
+	callClient := c
+	if trimmedToken := strings.TrimSpace(scopeToken); trimmedToken != "" {
+		var wrappedClient http.Client
+		if c.httpClient != nil {
+			wrappedClient = *c.httpClient
+		}
+		wrappedClient.Transport = headerInjectTransport{
+			base:  wrappedClient.Transport,
+			name:  mcpserver.ReviewerScopeTokenHeader,
+			value: trimmedToken,
+		}
+		// Construct a fresh client with only stateless request fields (avoids
+		// copying mutexes and keeps ForwardUserAssertion false).
+		callClient = &A2AClient{
+			baseURL:     c.baseURL,
+			iapAudience: c.iapAudience,
+			authMode:    c.authMode,
+			httpClient:  &wrappedClient,
+			tokenFn:     c.tokenFn,
+		}
+	}
+
+	resp, err := callClient.sendStreamingMessage(ctx, PlanRequest{UserID: userID, Message: prompt})
 	if err != nil {
 		return nil, "", fmt.Errorf("reviewer A2A call failed: %w", err)
 	}
@@ -359,7 +395,7 @@ func (s *Server) reviewProposedAction(ctx context.Context, ginCtx *gin.Context, 
 		return merged
 	}
 	if len(s.ReviewerScopeKey) > 0 {
-		tok, tokErr := mcpserver.MintScopeToken(s.ReviewerScopeKey, userID, 5*time.Minute, time.Now().UTC())
+		tok, tokErr := mcpserver.MintScopeToken(s.ReviewerScopeKey, userID, action.ActionID, mcpserver.ReviewerAllowedTools, 0, time.Now().UTC())
 		if tokErr != nil {
 			slog.WarnContext(ctx, "failed to mint reviewer scope token; failing closed", "action_id", action.ActionID, "error", tokErr)
 			merged := mergeReviewerVerdicts(action, det, nil, fmt.Errorf("mint reviewer scope token: %w", tokErr))

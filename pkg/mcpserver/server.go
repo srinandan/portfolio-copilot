@@ -266,23 +266,22 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			scopeTok := strings.TrimSpace(r.Header.Get(ReviewerScopeTokenHeader))
-			if scopeTok == "" {
-				var params toolCallParams
-				if err := json.Unmarshal(req.Params, &params); err == nil {
-					scopeTok = extractScopeTokenFromArgs(params.Arguments)
-				}
-			}
-			principal, err := VerifyScopeToken(s.reviewerScopeSecret, scopeTok, s.nowFn())
+			principal, claims, err := VerifyScopeToken(s.reviewerScopeSecret, scopeTok, s.nowFn())
 			if err != nil {
 				slog.WarnContext(ctx, "headless reviewer scope token verification failed", "error", err)
 				writeUnauthorizedRPC(w, req.ID, "unauthorized: valid reviewer scope_token required")
 				return
 			}
 			ctx = withCallerPrincipal(ctx, principal)
+			ctx = withScopeClaims(ctx, claims)
 		}
 	}
 
 	resp := s.dispatch(ctx, req)
+	if resp.Error != nil && resp.Error.Code == -32003 {
+		writeForbiddenRPC(w, resp.ID, resp.Error.Message)
+		return
+	}
 	writeRPC(w, resp)
 }
 
@@ -333,6 +332,14 @@ func (s *Server) dispatch(ctx context.Context, req rpcRequest) rpcResponse {
 		var params toolCallParams
 		if err := json.Unmarshal(req.Params, &params); err != nil || strings.TrimSpace(params.Name) == "" {
 			return rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{Code: -32602, Message: "invalid tools/call params"}}
+		}
+		if claims, ok := scopeClaimsFromContext(ctx); ok && !claims.AllowsTool(params.Name) {
+			slog.WarnContext(ctx, "headless reviewer scope token denied tool call", "tool", params.Name, "action_id", claims.ActionID)
+			return rpcResponse{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Error:   &rpcError{Code: -32003, Message: fmt.Sprintf("forbidden: scope_token does not permit tool %q", params.Name)},
+			}
 		}
 		res := s.callTool(ctx, params.Name, params.Arguments)
 		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: res}
@@ -757,28 +764,25 @@ func buildToolDefinitions() []ToolDefinition {
 			Name:        "get_portfolio_snapshot",
 			Description: "Read active IPS, holdings, liabilities, and user profile from Firestore (read-only).",
 			InputSchema: objSchema(map[string]any{
-				"user_id":     strProp("User identifier (default: demo_user)."),
-				"scope_token": strProp("Optional BFF-signed scope token for headless reviewer calls."),
+				"user_id": strProp("User identifier (default: demo_user)."),
 			}, nil),
 		},
 		{
 			Name:        "calculate_portfolio_drift",
 			Description: "Compute deterministic asset-class drift against active IPS target bands.",
 			InputSchema: objSchema(map[string]any{
-				"user_id":     strProp("User identifier (default: demo_user)."),
-				"scope_token": strProp("Optional BFF-signed scope token for headless reviewer calls."),
+				"user_id": strProp("User identifier (default: demo_user)."),
 			}, nil),
 		},
 		{
 			Name:        "draft_rebalance_action",
 			Description: "Draft a compliant ProposedAction (status: drafted; never executes trades) from drift or a requested trade.",
 			InputSchema: objSchema(map[string]any{
-				"user_id":     strProp("User identifier (default: demo_user)."),
-				"session_id":  strProp("Caller session ID for provenance."),
-				"ticker":      strProp("Optional ticker for a direct trade request."),
-				"side":        strProp("Optional trade side ('buy' or 'sell') when ticker is set."),
-				"quantity":    numProp("Optional share quantity when ticker is set."),
-				"scope_token": strProp("Optional BFF-signed scope token for headless reviewer calls."),
+				"user_id":    strProp("User identifier (default: demo_user)."),
+				"session_id": strProp("Caller session ID for provenance."),
+				"ticker":     strProp("Optional ticker for a direct trade request."),
+				"side":       strProp("Optional trade side ('buy' or 'sell') when ticker is set."),
+				"quantity":   numProp("Optional share quantity when ticker is set."),
 			}, nil),
 		},
 		{
@@ -792,9 +796,8 @@ func buildToolDefinitions() []ToolDefinition {
 			Name:        "assess_suitability",
 			Description: "Combine equity valuation with the user's active IPS, holdings, and drift into an advisory recommendation.",
 			InputSchema: objSchema(map[string]any{
-				"ticker":      strProp("Stock ticker symbol, e.g. AAPL."),
-				"user_id":     strProp("User identifier (default: demo_user)."),
-				"scope_token": strProp("Optional BFF-signed scope token for headless reviewer calls."),
+				"ticker":  strProp("Stock ticker symbol, e.g. AAPL."),
+				"user_id": strProp("User identifier (default: demo_user)."),
 			}, []string{"ticker"}),
 		},
 		{
@@ -821,7 +824,6 @@ func buildToolDefinitions() []ToolDefinition {
 				"estimated_value_usd": numProp("Estimated notional USD value."),
 				"ips_id":              strProp("Referenced IPS ID (defaults to active IPS)."),
 				"ips_version":         intProp("Referenced IPS version (defaults to active IPS)."),
-				"scope_token":         strProp("Optional BFF-signed scope token for headless reviewer calls."),
 			}, []string{"ticker", "side", "estimated_value_usd"}),
 		},
 	}
