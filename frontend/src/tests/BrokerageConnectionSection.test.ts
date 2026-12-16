@@ -14,18 +14,14 @@
  * limitations under the License.
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/vue';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, fireEvent, waitFor } from '@testing-library/vue';
 import BrokerageConnectionSection from '../components/profile/BrokerageConnectionSection.vue';
 import { apiService } from '../services/api';
 
 describe('BrokerageConnectionSection.vue', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
-  });
-
-  afterEach(() => {
-    cleanup();
   });
 
   it('renders optional not-connected state and connects a verified Alpaca paper key', async () => {

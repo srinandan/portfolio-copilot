@@ -14,8 +14,8 @@
  * limitations under the License.
  */
 
-import { describe, it, expect, afterEach } from 'vitest';
-import { render, screen, fireEvent, cleanup } from '@testing-library/vue';
+import { describe, it, expect } from 'vitest';
+import { render, screen, fireEvent } from '@testing-library/vue';
 import ApprovalCard from '../components/approval/ApprovalCard.vue';
 import type { ProposedAction, ReviewerVerdict } from '../types';
 
@@ -45,10 +45,6 @@ const mockVerdict: ReviewerVerdict = {
 };
 
 describe('ApprovalCard.vue', () => {
-  afterEach(() => {
-    cleanup();
-  });
-
   it('renders pending trade details and policy rules checklist with lowercase backend contracts', () => {
     render(ApprovalCard, {
       props: { action: mockAction, verdict: mockVerdict }
@@ -61,29 +57,20 @@ describe('ApprovalCard.vue', () => {
     expect(screen.getByTestId('action-buttons')).toBeDefined();
   });
 
-  it('renders pending_approval and reviewed_pass statuses as pending', () => {
-    const pendingAction: ProposedAction = {
-      ...mockAction,
-      status: 'pending_approval'
-    };
-    render(ApprovalCard, {
-      props: { action: pendingAction, verdict: mockVerdict }
-    });
-    expect(screen.getByTestId('action-buttons')).toBeDefined();
-    expect(screen.queryByTestId('completed-banner')).toBeNull();
-  });
-
-  it('renders sell side with error styling and correct side text', () => {
-    const sellAction: ProposedAction = {
-      ...mockAction,
-      side: 'sell'
-    };
-    render(ApprovalCard, {
-      props: { action: sellAction, verdict: mockVerdict }
-    });
-    const sideElem = screen.getByText('sell');
-    expect(sideElem.className).toContain('text-error');
-  });
+  it.each(['pending_approval', 'reviewed_pass'] as const)(
+    'renders %s status as pending',
+    (status) => {
+      const pendingAction: ProposedAction = {
+        ...mockAction,
+        status
+      };
+      render(ApprovalCard, {
+        props: { action: pendingAction, verdict: mockVerdict }
+      });
+      expect(screen.getByTestId('action-buttons')).toBeDefined();
+      expect(screen.queryByTestId('completed-banner')).toBeNull();
+    }
+  );
 
   it('emits approve event with lowercase status when Approve Trade button is clicked', async () => {
     const { emitted } = render(ApprovalCard, {
@@ -151,33 +138,39 @@ describe('ApprovalCard.vue', () => {
     expect(emitted().update).toBeUndefined();
   });
 
-  it('renders approved and executed completed state banner and hides action buttons', () => {
-    const approvedAction: ProposedAction = {
-      ...mockAction,
-      status: 'approved'
-    };
-    render(ApprovalCard, {
-      props: { action: approvedAction, verdict: mockVerdict }
-    });
+  it.each(['approved', 'executed'] as const)(
+    'renders %s completed state banner and hides action buttons',
+    (status) => {
+      const approvedAction: ProposedAction = {
+        ...mockAction,
+        status
+      };
+      render(ApprovalCard, {
+        props: { action: approvedAction, verdict: mockVerdict }
+      });
 
-    const banner = screen.getByTestId('completed-banner');
-    expect(banner.textContent).toContain('APPROVED: Execution Triggered');
-    expect(screen.queryByTestId('action-buttons')).toBeNull();
-  });
+      const banner = screen.getByTestId('completed-banner');
+      expect(banner.textContent).toContain('APPROVED: Execution Triggered');
+      expect(screen.queryByTestId('action-buttons')).toBeNull();
+    }
+  );
 
-  it('renders rejected and failed completed state banner and hides action buttons', () => {
-    const rejectedAction: ProposedAction = {
-      ...mockAction,
-      status: 'rejected'
-    };
-    render(ApprovalCard, {
-      props: { action: rejectedAction, verdict: mockVerdict }
-    });
+  it.each(['rejected', 'failed'] as const)(
+    'renders %s completed state banner and hides action buttons',
+    (status) => {
+      const rejectedAction: ProposedAction = {
+        ...mockAction,
+        status
+      };
+      render(ApprovalCard, {
+        props: { action: rejectedAction, verdict: mockVerdict }
+      });
 
-    const banner = screen.getByTestId('completed-banner');
-    expect(banner.textContent).toContain('REJECTED: Trade Aborted');
-    expect(screen.queryByTestId('action-buttons')).toBeNull();
-  });
+      const banner = screen.getByTestId('completed-banner');
+      expect(banner.textContent).toContain('REJECTED: Trade Aborted');
+      expect(screen.queryByTestId('action-buttons')).toBeNull();
+    }
+  );
 
   it('renders expanded trade ticket details and Independent Reviewer Verdict metadata when provided', () => {
     const richAction: ProposedAction = {

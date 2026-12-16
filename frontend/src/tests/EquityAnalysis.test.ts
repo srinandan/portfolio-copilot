@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/vue';
+import { render, screen, fireEvent, waitFor } from '@testing-library/vue';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import EquityRecommendationCard from '../components/portfolio/EquityRecommendationCard.vue';
 import EquityAnalyzer from '../components/portfolio/EquityAnalyzer.vue';
@@ -62,7 +62,6 @@ const fixture: EquityAnalysisResult = {
 };
 
 afterEach(() => {
-  cleanup();
   vi.restoreAllMocks();
 });
 

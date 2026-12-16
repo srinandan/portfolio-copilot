@@ -14,8 +14,8 @@
  * limitations under the License.
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/vue';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, fireEvent, waitFor } from '@testing-library/vue';
 import Navbar from '../components/layout/Navbar.vue';
 import { createRouter, createWebHistory } from 'vue-router';
 import { apiService } from '../services/api';
@@ -43,10 +43,6 @@ describe('Navbar.vue', () => {
       email: 'alex@example.com',
       source: 'profile'
     });
-  });
-
-  afterEach(() => {
-    cleanup();
   });
 
   it('renders brand title, navigation links, and user identity chip with email tooltip', async () => {

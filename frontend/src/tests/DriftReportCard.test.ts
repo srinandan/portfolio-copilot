@@ -14,16 +14,12 @@
  * limitations under the License.
  */
 
-import { describe, it, expect, afterEach } from 'vitest';
-import { render, screen, cleanup } from '@testing-library/vue';
+import { describe, it, expect } from 'vitest';
+import { render, screen, within } from '@testing-library/vue';
 import DriftReportCard from '../components/portfolio/DriftReportCard.vue';
 import type { DriftReport } from '../types';
 
 describe('DriftReportCard.vue', () => {
-  afterEach(() => {
-    cleanup();
-  });
-
   const sampleReport: DriftReport = {
     as_of: '2023-10-24',
     has_active_ips: true,
@@ -56,13 +52,15 @@ describe('DriftReportCard.vue', () => {
       props: { driftReport: sampleReport }
     });
 
-    expect(screen.getByText('Equities (US)')).toBeDefined();
-    expect(screen.getByText('Equities (Intl)')).toBeDefined();
+    const rows = screen.getAllByTestId('drift-row');
+    expect(rows).toHaveLength(2);
 
-    const pills = screen.getAllByTestId('status-pill');
-    const pillTexts = pills.map((p) => p.textContent);
-    expect(pillTexts.some((t) => t?.includes('DRIFTED'))).toBe(true);
-    expect(pillTexts.some((t) => t?.includes('PASS'))).toBe(true);
+    const usRow = rows.find((r) => r.textContent?.includes('Equities (US)'));
+    const intlRow = rows.find((r) => r.textContent?.includes('Equities (Intl)'));
+    expect(usRow).toBeDefined();
+    expect(intlRow).toBeDefined();
+    expect(within(usRow!).getByTestId('status-pill').textContent).toContain('DRIFTED');
+    expect(within(intlRow!).getByTestId('status-pill').textContent).toContain('PASS');
   });
 
   it('renders Rebalancing Recommended banner when rebalance_recommended is true', () => {

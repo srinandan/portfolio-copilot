@@ -14,40 +14,52 @@
  * limitations under the License.
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { ApiService } from '../services/api';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { ApiService, readSSEStream } from '../services/api';
 
 // Every request now carries an injected W3C traceparent header (distributed
 // tracing). Assertions allow it via objectContaining + this matcher.
 const TRACEPARENT_RE = /^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/;
-const withTraceparent = (extra: Record<string, unknown> = {}) =>
-  expect.objectContaining({
-    headers: expect.objectContaining({ traceparent: expect.stringMatching(TRACEPARENT_RE) }),
-    ...extra
+const withTraceparent = (extra: { headers?: Record<string, unknown>; [key: string]: unknown } = {}) => {
+  const { headers, ...rest } = extra;
+  return expect.objectContaining({
+    ...rest,
+    headers: expect.objectContaining({
+      traceparent: expect.stringMatching(TRACEPARENT_RE),
+      ...headers
+    })
   });
+};
 
 describe('ApiService', () => {
   let service: ApiService;
+  let mockFetch: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
     service = new ApiService('http://localhost:8080');
     vi.restoreAllMocks();
+    mockFetch = vi.fn();
+    vi.stubGlobal('fetch', mockFetch);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
   it('checkHealth calls /health and returns JSON when response is ok', async () => {
     const mockHealth = { status: 'ok' };
-    globalThis.fetch = vi.fn().mockResolvedValue({
+    mockFetch.mockResolvedValue({
       ok: true,
       json: () => Promise.resolve(mockHealth)
     });
 
     const result = await service.checkHealth();
-    expect(globalThis.fetch).toHaveBeenCalledWith('http://localhost:8080/health', withTraceparent());
+    expect(mockFetch).toHaveBeenCalledWith('http://localhost:8080/health', withTraceparent());
     expect(result).toEqual(mockHealth);
   });
 
   it('checkHealth throws error when response is not ok', async () => {
-    globalThis.fetch = vi.fn().mockResolvedValue({
+    mockFetch.mockResolvedValue({
       ok: false,
       status: 500
     });
@@ -57,13 +69,13 @@ describe('ApiService', () => {
 
   it('getMe calls /api/me with no-store and returns UserIdentity', async () => {
     const mockMe = { first_name: 'Alex', full_name: 'Alex Mercer', email: 'alex@example.com', source: 'profile' };
-    globalThis.fetch = vi.fn().mockResolvedValue({
+    mockFetch.mockResolvedValue({
       ok: true,
       json: () => Promise.resolve(mockMe)
     });
 
     const result = await service.getMe();
-    expect(globalThis.fetch).toHaveBeenCalledWith(
+    expect(mockFetch).toHaveBeenCalledWith(
       'http://localhost:8080/api/me?user_id=demo_user',
       withTraceparent({ cache: 'no-store' })
     );
@@ -71,7 +83,7 @@ describe('ApiService', () => {
   });
 
   it('getMe throws error when response is not ok', async () => {
-    globalThis.fetch = vi.fn().mockResolvedValue({
+    mockFetch.mockResolvedValue({
       ok: false,
       status: 502
     });
@@ -87,25 +99,25 @@ describe('ApiService', () => {
       cash_usd: 1000,
       total_value_usd: 1000
     };
-    globalThis.fetch = vi.fn().mockResolvedValue({
+    mockFetch.mockResolvedValue({
       ok: true,
       json: () => Promise.resolve(mockHoldings)
     });
 
     const result = await service.getHoldings();
-    expect(globalThis.fetch).toHaveBeenCalledWith('http://localhost:8080/api/holdings', withTraceparent());
+    expect(mockFetch).toHaveBeenCalledWith('http://localhost:8080/api/holdings', withTraceparent());
     expect(result).toEqual(mockHoldings);
   });
 
   it('getDocuments fetches document items', async () => {
     const mockDocs = [{ document_id: 'doc_1', title: 'Test Doc', doc_type: 'tax_return' }];
-    globalThis.fetch = vi.fn().mockResolvedValue({
+    mockFetch.mockResolvedValue({
       ok: true,
       json: () => Promise.resolve(mockDocs)
     });
 
     const result = await service.getDocuments();
-    expect(globalThis.fetch).toHaveBeenCalledWith('http://localhost:8080/api/documents', withTraceparent());
+    expect(mockFetch).toHaveBeenCalledWith('http://localhost:8080/api/documents', withTraceparent());
     expect(result).toEqual(mockDocs);
   });
 
@@ -119,13 +131,13 @@ describe('ApiService', () => {
       total_recurring_monthly_usd: 0,
       generated_at: '2026-08-01T00:00:00Z'
     };
-    globalThis.fetch = vi.fn().mockResolvedValue({
+    mockFetch.mockResolvedValue({
       ok: true,
       json: () => Promise.resolve(mockReport)
     });
 
     const result = await service.getSpendingReport(6);
-    expect(globalThis.fetch).toHaveBeenCalledWith(
+    expect(mockFetch).toHaveBeenCalledWith(
       'http://localhost:8080/api/spending_report?window_months=6',
       withTraceparent()
     );
@@ -140,23 +152,23 @@ describe('ApiService', () => {
       asset_classes: [],
       generated_at: '2026-08-01T00:00:00Z'
     };
-    globalThis.fetch = vi.fn().mockResolvedValue({
+    mockFetch.mockResolvedValue({
       ok: true,
       json: () => Promise.resolve(mockDrift)
     });
 
     const result = await service.getDriftReport();
-    expect(globalThis.fetch).toHaveBeenCalledWith('http://localhost:8080/api/drift_report', withTraceparent());
+    expect(mockFetch).toHaveBeenCalledWith('http://localhost:8080/api/drift_report', withTraceparent());
     expect(result).toEqual(mockDrift);
   });
 
   it('triggerPlan posts plan payload to /api/plan', async () => {
     const mockResponse = { ok: true, status: 200 } as unknown as Response;
-    globalThis.fetch = vi.fn().mockResolvedValue(mockResponse);
+    mockFetch.mockResolvedValue(mockResponse);
 
     const payload = { user_id: 'usr_1', message: 'Hello planner' };
     const res = await service.triggerPlan(payload);
-    expect(globalThis.fetch).toHaveBeenCalledWith(
+    expect(mockFetch).toHaveBeenCalledWith(
       'http://localhost:8080/api/plan',
       withTraceparent({ method: 'POST', body: JSON.stringify(payload) })
     );
@@ -165,7 +177,7 @@ describe('ApiService', () => {
 
   it('resumePlan posts resume payload to /api/plan/resume', async () => {
     const mockResponse = { ok: true, status: 200 } as unknown as Response;
-    globalThis.fetch = vi.fn().mockResolvedValue(mockResponse);
+    mockFetch.mockResolvedValue(mockResponse);
 
     const payload = {
       user_id: 'usr_1',
@@ -175,7 +187,7 @@ describe('ApiService', () => {
       payload: { decision: 'approved' }
     };
     const res = await service.resumePlan(payload);
-    expect(globalThis.fetch).toHaveBeenCalledWith(
+    expect(mockFetch).toHaveBeenCalledWith(
       'http://localhost:8080/api/plan/resume',
       withTraceparent({ method: 'POST', body: JSON.stringify(payload) })
     );
@@ -192,7 +204,6 @@ describe('ApiService', () => {
     });
     const mockResponse = new Response(stream);
     const events: any[] = [];
-    const { readSSEStream } = await import('../services/api');
 
     await readSSEStream(mockResponse, (e) => events.push(e));
     expect(events).toHaveLength(2);
@@ -210,7 +221,6 @@ describe('ApiService', () => {
     });
     const mockResponse = new Response(stream);
     const events: any[] = [];
-    const { readSSEStream } = await import('../services/api');
 
     await readSSEStream(mockResponse, (e) => events.push(e));
     expect(events).toHaveLength(1);
@@ -230,7 +240,7 @@ describe('ApiService', () => {
       }
     });
     const mockResponse = new Response(stream, { status: 200 });
-    globalThis.fetch = vi.fn().mockResolvedValue(mockResponse);
+    mockFetch.mockResolvedValue(mockResponse);
 
     const events: any[] = [];
     await service.streamPlan(
@@ -238,7 +248,7 @@ describe('ApiService', () => {
       (e) => events.push(e)
     );
 
-    expect(globalThis.fetch).toHaveBeenCalledWith('http://localhost:8080/api/plan', expect.any(Object));
+    expect(mockFetch).toHaveBeenCalledWith('http://localhost:8080/api/plan', expect.any(Object));
     expect(events).toEqual([{ status: 'in_progress' }]);
   });
 
@@ -251,7 +261,7 @@ describe('ApiService', () => {
       }
     });
     const mockResponse = new Response(stream, { status: 200 });
-    globalThis.fetch = vi.fn().mockResolvedValue(mockResponse);
+    mockFetch.mockResolvedValue(mockResponse);
 
     const events: any[] = [];
     await service.streamPlanResume(
@@ -265,7 +275,7 @@ describe('ApiService', () => {
       (e) => events.push(e)
     );
 
-    expect(globalThis.fetch).toHaveBeenCalledWith('http://localhost:8080/api/plan/resume', expect.any(Object));
+    expect(mockFetch).toHaveBeenCalledWith('http://localhost:8080/api/plan/resume', expect.any(Object));
     expect(events).toEqual([{ status: 'executed' }]);
   });
 
@@ -275,18 +285,18 @@ describe('ApiService', () => {
       full_name: 'Alex Mercer',
       age: 46
     };
-    globalThis.fetch = vi.fn().mockResolvedValue({
+    mockFetch.mockResolvedValue({
       ok: true,
       json: () => Promise.resolve(mockProfile)
     });
 
     const result = await service.getUserProfile('demo_user');
-    expect(globalThis.fetch).toHaveBeenCalledWith('http://localhost:8080/api/profile?user_id=demo_user', withTraceparent());
+    expect(mockFetch).toHaveBeenCalledWith('http://localhost:8080/api/profile?user_id=demo_user', withTraceparent());
     expect(result).toEqual(mockProfile);
   });
 
   it('getUserProfile throws error when response is not ok', async () => {
-    globalThis.fetch = vi.fn().mockResolvedValue({
+    mockFetch.mockResolvedValue({
       ok: false,
       status: 500
     });
@@ -300,17 +310,17 @@ describe('ApiService', () => {
       full_name: 'Alex Mercer',
       age: 46
     };
-    globalThis.fetch = vi.fn().mockResolvedValue({
+    mockFetch.mockResolvedValue({
       ok: true,
       json: () => Promise.resolve({ status: 'ok', profile: mockProfile })
     });
 
     const result = await service.updateUserProfile(mockProfile);
-    expect(globalThis.fetch).toHaveBeenCalledWith(
+    expect(mockFetch).toHaveBeenCalledWith(
       'http://localhost:8080/api/profile',
       withTraceparent({
         method: 'POST',
-        headers: expect.objectContaining({ 'Content-Type': 'application/json' }),
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(mockProfile)
       })
     );
@@ -319,7 +329,7 @@ describe('ApiService', () => {
   });
 
   it('updateUserProfile throws error when response is not ok', async () => {
-    globalThis.fetch = vi.fn().mockResolvedValue({
+    mockFetch.mockResolvedValue({
       ok: false,
       status: 400
     });
@@ -335,13 +345,13 @@ describe('ApiService', () => {
       user_id: 'demo_user',
       goals: []
     };
-    globalThis.fetch = vi.fn().mockResolvedValue({
+    mockFetch.mockResolvedValue({
       ok: true,
       json: () => Promise.resolve(mockProfile)
     });
 
     const result = await service.getOnboarding('demo_user');
-    expect(globalThis.fetch).toHaveBeenCalledWith(
+    expect(mockFetch).toHaveBeenCalledWith(
       'http://localhost:8080/api/onboarding?user_id=demo_user',
       withTraceparent()
     );
@@ -349,7 +359,7 @@ describe('ApiService', () => {
   });
 
   it('getOnboarding throws error on failure', async () => {
-    globalThis.fetch = vi.fn().mockResolvedValue({
+    mockFetch.mockResolvedValue({
       ok: false,
       status: 502
     });
@@ -366,14 +376,14 @@ describe('ApiService', () => {
       status: 'SUCCESS',
       records_parsed: 5
     };
-    globalThis.fetch = vi.fn().mockResolvedValue({
+    mockFetch.mockResolvedValue({
       ok: true,
       json: () => Promise.resolve(mockDoc)
     });
 
     const file = new File(['a,b\n1,2'], 'test.csv', { type: 'text/csv' });
     const result = await service.uploadDocument(file, 'transactions', 'checking_transactions');
-    expect(globalThis.fetch).toHaveBeenCalledWith(
+    expect(mockFetch).toHaveBeenCalledWith(
       'http://localhost:8080/api/documents',
       withTraceparent({
         method: 'POST',
@@ -384,7 +394,7 @@ describe('ApiService', () => {
   });
 
   it('uploadDocument throws error when response is not ok', async () => {
-    globalThis.fetch = vi.fn().mockResolvedValue({
+    mockFetch.mockResolvedValue({
       ok: false,
       status: 400,
       json: () => Promise.resolve({ error: 'invalid file extension' })
@@ -406,14 +416,14 @@ describe('ApiService', () => {
         box1_wages_tips_other_comp_usd: 220000
       }
     };
-    globalThis.fetch = vi.fn().mockResolvedValue({
+    mockFetch.mockResolvedValue({
       ok: true,
       json: () => Promise.resolve(mockW2)
     });
 
     const file = new File(['dummy pdf bytes'], 'w2_2024.pdf', { type: 'application/pdf' });
     const result = await service.uploadW2(file, 'demo_user');
-    expect(globalThis.fetch).toHaveBeenCalledWith(
+    expect(mockFetch).toHaveBeenCalledWith(
       'http://localhost:8080/api/profile/w2/upload',
       withTraceparent({
         method: 'POST',
@@ -433,13 +443,13 @@ describe('ApiService', () => {
         wages_and_compensation: { box1_wages_tips_other_comp_usd: 220000 }
       }
     ];
-    globalThis.fetch = vi.fn().mockResolvedValue({
+    mockFetch.mockResolvedValue({
       ok: true,
       json: () => Promise.resolve(mockW2List)
     });
 
     const result = await service.getW2Documents('demo_user');
-    expect(globalThis.fetch).toHaveBeenCalledWith(
+    expect(mockFetch).toHaveBeenCalledWith(
       'http://localhost:8080/api/profile/w2?user_id=demo_user',
       withTraceparent()
     );
@@ -447,13 +457,13 @@ describe('ApiService', () => {
   });
 
   it('deleteW2Document sends DELETE request', async () => {
-    globalThis.fetch = vi.fn().mockResolvedValue({
+    mockFetch.mockResolvedValue({
       ok: true,
       json: () => Promise.resolve({ status: 'deleted' })
     });
 
     await service.deleteW2Document('w2-123', 'demo_user');
-    expect(globalThis.fetch).toHaveBeenCalledWith(
+    expect(mockFetch).toHaveBeenCalledWith(
       'http://localhost:8080/api/profile/w2/w2-123?user_id=demo_user',
       withTraceparent({ method: 'DELETE' })
     );
@@ -467,17 +477,16 @@ describe('ApiService', () => {
         annual_income_usd: 220000
       }
     };
-    globalThis.fetch = vi.fn().mockResolvedValue({
+    mockFetch.mockResolvedValue({
       ok: true,
       json: () => Promise.resolve(mockAppliedRes)
     });
 
     const result = await service.applyW2ToProfile('w2-123', 'demo_user');
-    expect(globalThis.fetch).toHaveBeenCalledWith(
+    expect(mockFetch).toHaveBeenCalledWith(
       'http://localhost:8080/api/profile/w2/w2-123/apply?user_id=demo_user',
       withTraceparent({ method: 'POST' })
     );
     expect(result).toEqual(mockAppliedRes);
   });
 });
-
