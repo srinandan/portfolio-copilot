@@ -78,7 +78,7 @@ else
     --quiet
 fi
 
-echo "--- 3. Provisioning Model Armor Templates (Layer 2) ---"
+echo "--- 3. Provisioning Model Armor Template (Layer 2: portfolio-copilot) ---"
 LOCATION=${REGION:-${GOOGLE_CLOUD_LOCATION:-us-central1}}
 if command -v uv &> /dev/null; then
   uv run --with google-auth --with httpx python "$DIR/setup_model_armor_templates.py" \
@@ -91,5 +91,5 @@ elif command -v python3 &> /dev/null; then
 fi
 
 echo "========================================"
-echo "Model Armor configured successfully (Floor Settings & Templates)!"
+echo "Model Armor configured successfully (Floor Settings & Template: portfolio-copilot)!"
 echo "========================================"

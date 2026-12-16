@@ -15,37 +15,40 @@
 
 """Google Cloud Model Armor Template Manager for Portfolio Copilot.
 
-Provisions the **layer 2** of our two-layer Model Armor design (ADR-0032):
+Provisions the self-contained **layer 2** template (`portfolio-copilot`) of the
+two-layer Model Armor design. Portfolio Copilot owns this template independently
+(BYO) and does not depend on `agent-harness`'s test template:
 
 * **Layer 1 — floor settings** (`model_armor_floor_settings.py`, ADR-0025):
-  the broad, project-wide backstop — Responsible AI / abuse, prompt-injection &
-  jailbreak, malicious-URI, basic SDP. Applies everywhere.
-* **Layer 2 — this template** (per-request, on the sensitive planning path):
-  the *specifics*. It uses **advanced SDP**, pointing at a Cloud DLP (Sensitive
-  Data Protection) *inspect template* that declares the exact infoTypes we care
-  about for a financial app — SSN, credit card, bank routing, IBAN, ITIN — with
-  a tunable likelihood threshold. The broad RAI/PI/URI filters are deliberately
-  NOT repeated here; the floor owns those.
+  the project-wide backstop covering Responsible AI, prompt-injection &
+  jailbreak, malicious-URI, and basic SDP.
+* **Layer 2 — this template** (per-request runtime screening):
+  a single regional template (`portfolio-copilot` by default) combining
+  floor-conforming RAI (`HIGH`), prompt-injection & jailbreak
+  (`MEDIUM_AND_ABOVE`), and malicious-URI (`ENABLED`) filters with **advanced
+  SDP** referencing a Cloud DLP (Sensitive Data Protection) inspect template
+  covering both cloud secrets/credentials and financial PII, plus operation and
+  sanitize audit logging and multi-language detection (`templateMetadata`).
 
-So this script provisions two things, in order:
-  1. a DLP inspect template (the infoType list), then
-  2. the regional Model Armor prompt/response templates whose `sdpSettings`
-     reference that inspect template via `advancedConfig`.
+This script provisions two resources, in order:
+  1. a regional Cloud DLP inspect template (the infoType list), then
+  2. the single regional Model Armor template whose `sdpSettings` references
+     that inspect template via `advancedConfig`.
 
-The runtime guardrail is ON by default; it activates as soon as you point it at
-the templates (set MODEL_ARMOR_PLUGIN_ENABLED=false to turn it off):
+The agent runtime guardrail is enabled by default (`MODEL_ARMOR_ENABLED=true`;
+set `MODEL_ARMOR_ENABLED=false` to disable):
 
     export MODEL_ARMOR_LOCATION=<location>
-    export MODEL_ARMOR_PROMPT_TEMPLATE_ID=<prompt template id>
-    export MODEL_ARMOR_RESPONSE_TEMPLATE_ID=<response template id>
+    export MODEL_ARMOR_TEMPLATE_ID=portfolio-copilot
 
-Both the Model Armor templates and the DLP inspect template are regional and
-must share `<location>`; the plugin talks to ``modelarmor.{location}.rep.googleapis.com``.
+Both the Model Armor template and the DLP inspect template are regional and
+must share `<location>`; the runtime talks to ``modelarmor.{location}.rep.googleapis.com``.
 """
 
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import os
 import sys
@@ -56,12 +59,17 @@ import httpx
 from google.auth.transport.requests import Request
 
 DEFAULT_LOCATION = "us-central1"
-DEFAULT_PROMPT_TEMPLATE_ID = "portfolio-copilot-prompt"
-DEFAULT_RESPONSE_TEMPLATE_ID = "portfolio-copilot-response"
+DEFAULT_TEMPLATE_ID = "portfolio-copilot"
 DEFAULT_DLP_INSPECT_TEMPLATE_ID = "portfolio-copilot-pii"
 
-# Financial-app PII the layer-2 template inspects for. Tunable via --info-types.
+# Union of cloud secrets/credentials and financial PII the layer-2 template
+# inspects for. Tunable via --info-types.
 DEFAULT_INFO_TYPES = [
+    "GCP_API_KEY",
+    "GCP_CREDENTIALS",
+    "AUTH_TOKEN",
+    "JSON_WEB_TOKEN",
+    "AWS_CREDENTIALS",
     "US_SOCIAL_SECURITY_NUMBER",
     "CREDIT_CARD_NUMBER",
     "US_BANK_ROUTING_MICR",
@@ -69,6 +77,12 @@ DEFAULT_INFO_TYPES = [
     "US_INDIVIDUAL_TAXPAYER_IDENTIFICATION_NUMBER",
 ]
 DEFAULT_MIN_LIKELIHOOD = "POSSIBLE"
+
+DEFAULT_TEMPLATE_METADATA: Dict[str, Any] = {
+    "logTemplateOperations": True,
+    "logSanitizeOperations": True,
+    "multiLanguageDetection": {"enableMultiLanguageDetection": True},
+}
 
 
 def _model_armor_base_url(location: str) -> str:
@@ -170,7 +184,7 @@ def create_or_update_dlp_inspect_template(
             body = {
                 "templateId": template_id,
                 "inspectTemplate": {
-                    "displayName": "Portfolio Copilot financial PII",
+                    "displayName": "Portfolio Copilot secrets and financial PII",
                     "inspectConfig": inspect_config,
                 },
             }
@@ -179,7 +193,7 @@ def create_or_update_dlp_inspect_template(
         return resp.json()
 
 
-# --- Model Armor templates (reference the DLP inspect template) --------------
+# --- Model Armor template (references the DLP inspect template) --------------
 
 
 def build_filter_config(
@@ -236,12 +250,13 @@ def create_or_update_template(
     filter_config: Dict[str, Any],
     timeout: float = 30.0,
 ) -> Dict[str, Any]:
-    """Creates the Model Armor template, or updates its filter config if present."""
+    """Creates the Model Armor template, or updates its config, metadata, and labels if present."""
     headers = get_auth_headers(project_id)
     parent = f"projects/{project_id}/locations/{location}"
     name = f"{parent}/templates/{template_id}"
     payload = {
         "filterConfig": filter_config,
+        "templateMetadata": copy.deepcopy(DEFAULT_TEMPLATE_METADATA),
         "labels": {"app": "portfolio-copilot", "appid": "portfolio-copilot"},
     }
 
@@ -249,7 +264,12 @@ def create_or_update_template(
     with httpx.Client(timeout=timeout) as client:
         if existing:
             url = f"{_model_armor_base_url(location)}/{name}"
-            resp = client.patch(url, headers=headers, params={"updateMask": "filterConfig,labels"}, json=payload)
+            resp = client.patch(
+                url,
+                headers=headers,
+                params={"updateMask": "filterConfig,templateMetadata,labels"},
+                json=payload,
+            )
         else:
             url = f"{_model_armor_base_url(location)}/{parent}/templates"
             resp = client.post(url, headers=headers, params={"templateId": template_id}, json=payload)
@@ -258,12 +278,15 @@ def create_or_update_template(
 
 
 def main(argv: Optional[list[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="Create or inspect Google Cloud Model Armor templates (advanced SDP).")
+    parser = argparse.ArgumentParser(
+        description="Create or inspect the Portfolio Copilot Google Cloud Model Armor template (advanced SDP)."
+    )
     parser.add_argument("--project", "-p", default="", help="GCP Project ID. Defaults to GOOGLE_CLOUD_PROJECT/ADC.")
     parser.add_argument("--location", "-l", default=DEFAULT_LOCATION, help=f"Region (default: {DEFAULT_LOCATION}).")
-    parser.add_argument("--prompt-template-id", default=DEFAULT_PROMPT_TEMPLATE_ID, help="Prompt (input) template id.")
     parser.add_argument(
-        "--response-template-id", default=DEFAULT_RESPONSE_TEMPLATE_ID, help="Response (output) template id."
+        "--template-id",
+        default=DEFAULT_TEMPLATE_ID,
+        help=f"Model Armor template id (default: {DEFAULT_TEMPLATE_ID}).",
     )
     parser.add_argument(
         "--dlp-inspect-template-id", default=DEFAULT_DLP_INSPECT_TEMPLATE_ID, help="DLP inspect template id."
@@ -287,17 +310,15 @@ def main(argv: Optional[list[str]] = None) -> int:
         print("Error: Project ID must be specified via --project or GOOGLE_CLOUD_PROJECT.", file=sys.stderr)
         return 1
 
-    ma_template_ids = [args.prompt_template_id, args.response_template_id]
     info_types = [t.strip() for t in args.info_types.split(",") if t.strip()]
     try:
         if args.describe:
             print(f"--- DLP inspect template: {args.dlp_inspect_template_id} ---")
             dlp = get_dlp_inspect_template(project_id, args.location, args.dlp_inspect_template_id)
             print(json.dumps(dlp, indent=2) if dlp else "(not found)")
-            for tid in ma_template_ids:
-                print(f"--- Model Armor template: {tid} ---")
-                template = get_template(project_id, args.location, tid)
-                print(json.dumps(template, indent=2) if template else "(not found)")
+            print(f"--- Model Armor template: {args.template_id} ---")
+            template = get_template(project_id, args.location, args.template_id)
+            print(json.dumps(template, indent=2) if template else "(not found)")
             return 0
 
         # 1. Provision the DLP inspect template (the infoType list).
@@ -317,18 +338,16 @@ def main(argv: Optional[list[str]] = None) -> int:
         )
         print(f"  -> {inspect_template}")
 
-        # 2. Provision the Model Armor templates referencing it via advanced SDP.
+        # 2. Provision the single Model Armor template referencing it via advanced SDP.
         filter_config = build_filter_config(inspect_template)
-        for tid in ma_template_ids:
-            print(f"Configuring Model Armor template {tid} in {project_id}/{args.location}...")
-            result = create_or_update_template(project_id, args.location, tid, filter_config)
-            print(json.dumps(result, indent=2))
+        print(f"Configuring Model Armor template {args.template_id} in {project_id}/{args.location}...")
+        result = create_or_update_template(project_id, args.location, args.template_id, filter_config)
+        print(json.dumps(result, indent=2))
 
-        print("\nDone. The guardrail is ON by default; point it at these templates with:")
+        print("\nDone. The guardrail is enabled by default; configure the runtime with:")
         print(f"  export MODEL_ARMOR_LOCATION={args.location}")
-        print(f"  export MODEL_ARMOR_PROMPT_TEMPLATE_ID={args.prompt_template_id}")
-        print(f"  export MODEL_ARMOR_RESPONSE_TEMPLATE_ID={args.response_template_id}")
-        print("  # (set MODEL_ARMOR_PLUGIN_ENABLED=false to disable)")
+        print(f"  export MODEL_ARMOR_TEMPLATE_ID={args.template_id}")
+        print("  # (set MODEL_ARMOR_ENABLED=false to disable)")
         return 0
     except Exception as e:
         print(f"Error managing Model Armor templates: {e}", file=sys.stderr)
