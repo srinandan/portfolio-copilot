@@ -779,8 +779,9 @@ func TestAuthCallback_PendingConsentHardening(t *testing.T) {
 		if finalizeCalls.Load() != 1 {
 			t.Fatalf("finalizeCalls = %d, want 1", finalizeCalls.Load())
 		}
-		if !((codes[0] == http.StatusSeeOther && codes[1] == http.StatusBadRequest) ||
-			(codes[1] == http.StatusSeeOther && codes[0] == http.StatusBadRequest)) {
+		ok := (codes[0] == http.StatusSeeOther && codes[1] == http.StatusBadRequest) ||
+			(codes[1] == http.StatusSeeOther && codes[0] == http.StatusBadRequest)
+		if !ok {
 			t.Fatalf("expected one 303 and one 400, got %v", codes)
 		}
 	})
