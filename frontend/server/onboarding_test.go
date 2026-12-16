@@ -15,14 +15,25 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"portfolio-copilot/pkg/contracts"
 )
+
+type failingUpdateIPSStore struct {
+	*mockStore
+}
+
+func (s *failingUpdateIPSStore) UpdateIPS(_ context.Context, _ *contracts.InvestmentPolicyStatement) error {
+	return errors.New("secret firestore write detail")
+}
 
 func onboardingRouter(srv *Server) *gin.Engine {
 	gin.SetMode(gin.TestMode)
@@ -76,6 +87,21 @@ func TestHandleApplyOnboarding(t *testing.T) {
 
 		if w.Code != http.StatusServiceUnavailable {
 			t.Fatalf("expected 503, got %d: %s", w.Code, w.Body.String())
+		}
+	})
+
+	t.Run("store persistence failure returns sanitized 500", func(t *testing.T) {
+		r := onboardingRouter(&Server{Store: &failingUpdateIPSStore{mockStore: newMockStore()}})
+		req := httptest.NewRequest(http.MethodPost, "/api/onboarding", strings.NewReader(validOnboardingPayload))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+
+		if w.Code != http.StatusInternalServerError {
+			t.Fatalf("expected 500, got %d: %s", w.Code, w.Body.String())
+		}
+		if strings.Contains(w.Body.String(), "secret firestore write detail") {
+			t.Fatalf("expected sanitized error without raw store error, got %s", w.Body.String())
 		}
 	})
 

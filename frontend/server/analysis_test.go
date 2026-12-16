@@ -140,6 +140,29 @@ func TestHandleAnalyzeEquity(t *testing.T) {
 		if w.Code != http.StatusUnprocessableEntity {
 			t.Fatalf("expected 422, got %d: %s", w.Code, w.Body.String())
 		}
+		if strings.Contains(w.Body.String(), "unknown ticker") {
+			t.Fatalf("expected sanitized fundamentals error, got %s", w.Body.String())
+		}
+	})
+
+	t.Run("nil fundamentals provider fails closed when RequireIAP is true", func(t *testing.T) {
+		ms := newMockStore()
+		seedIPSAndHoldings(ms, "u1")
+		stubTestIAPJWT(t, testIAPAudience, map[string]testIAPUser{
+			"jwt-u1": {sub: "accounts.google.com:u1", email: "u1@example.com"},
+		})
+		srv := &Server{Store: ms, RequireIAP: true, IAPJWTAudience: testIAPAudience}
+		r := analysisRouter(srv)
+
+		req := httptest.NewRequest(http.MethodPost, "/api/analysis/equity", strings.NewReader(`{"ticker":"AAPL"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Goog-IAP-JWT-Assertion", "jwt-u1")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+
+		if w.Code != http.StatusServiceUnavailable {
+			t.Fatalf("expected 503 when Fundamentals is nil with RequireIAP=true, got %d: %s", w.Code, w.Body.String())
+		}
 	})
 
 	t.Run("golden path returns assessment and recommendation", func(t *testing.T) {

@@ -73,4 +73,20 @@ func TestCanonicalFixturesValidate(t *testing.T) {
 	if err := validate(c.ipsSchema, &ips); err != nil {
 		t.Errorf("testdata/ips.json failed schema validation: %v", err)
 	}
+
+	// 4. Validate UserProfile fixture
+	profilePath := filepath.Join("..", "..", "testdata", "user_profile.json")
+	profileBytes, err := os.ReadFile(profilePath)
+	if err != nil {
+		t.Fatalf("failed to read %s: %v", profilePath, err)
+	}
+
+	var profile contracts.UserProfile
+	if err := json.Unmarshal(profileBytes, &profile); err != nil {
+		t.Fatalf("failed to unmarshal user_profile JSON: %v", err)
+	}
+
+	if err := validate(c.userProfileSchema, &profile); err != nil {
+		t.Errorf("testdata/user_profile.json failed schema validation: %v", err)
+	}
 }

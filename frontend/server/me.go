@@ -65,7 +65,7 @@ func (s *Server) resolveUserIdentity(c *gin.Context, caller CallerIdentity) User
 			profileFullName = strings.TrimSpace(profile.FullName)
 			profileEmail = strings.TrimSpace(profile.Email)
 		}
-	} else if !caller.Authenticated && iapEmail == "" {
+	} else if !caller.Authenticated && iapEmail == "" && !s.RequireIAP {
 		def := defaultUserProfile()
 		profileFullName = strings.TrimSpace(def.FullName)
 		profileEmail = strings.TrimSpace(def.Email)

@@ -23,6 +23,7 @@ import (
 
 	documentai "cloud.google.com/go/documentai/apiv1"
 	"cloud.google.com/go/documentai/apiv1/documentaipb"
+	"github.com/google/uuid"
 	"google.golang.org/api/option"
 	"portfolio-copilot/pkg/contracts"
 )
@@ -126,7 +127,7 @@ func (p *GCPW2Parser) ParseW2(ctx context.Context, fileBytes []byte, mimeType st
 	}
 
 	nowStr := time.Now().UTC().Format(time.RFC3339)
-	docID := fmt.Sprintf("w2-%d", time.Now().UnixNano())
+	docID := "w2-" + uuid.NewString()
 
 	w2 := &contracts.W2Document{
 		ID:          docID,
@@ -321,6 +322,10 @@ func (p *GCPW2Parser) ParseW2(ctx context.Context, fileBytes []byte, mimeType st
 		avgConfidence := totalConfidence / float64(entityCount)
 		w2.ConfidenceScore = &avgConfidence
 	}
+
+	// Drop raw OCR entities once structured fields are populated so unnormalized
+	// text from unexpected Document AI entity types is not persisted or returned.
+	w2.RawEntities = nil
 
 	slog.InfoContext(ctx, "W-2 normalization complete",
 		"doc_id", w2.ID,

@@ -23,6 +23,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"portfolio-copilot/pkg/alpaca"
@@ -432,8 +433,70 @@ func TestHandlePlanResumeA2A_StateGuardAndBrokerFailure(t *testing.T) {
 		if len(ms.auditLogs) != 2 || ms.auditLogs[1].EventType != contracts.AuditEventActionFailed {
 			t.Fatalf("expected APPROVAL_GRANTED + ACTION_FAILED, got %+v", ms.auditLogs)
 		}
-		if !strings.Contains(w.Body.String(), "insufficient buying power") {
-			t.Errorf("unexpected SSE body: %s", w.Body.String())
+		if ms.auditLogs[1].Detail == nil || !strings.Contains(*ms.auditLogs[1].Detail, "insufficient buying power") {
+			t.Errorf("expected ACTION_FAILED audit detail to retain failure reason, got %v", ms.auditLogs[1].Detail)
+		}
+		if !strings.Contains(w.Body.String(), "paper order execution failed") || strings.Contains(w.Body.String(), "insufficient buying power") {
+			t.Errorf("expected sanitized SSE error without upstream detail, got %s", w.Body.String())
+		}
+	})
+
+	t.Run("oversized multi-byte Alpaca error is truncated safely in audit log and hidden from client", func(t *testing.T) {
+		ms := newMockStore()
+		seedComplianceStore(ms)
+		seedUserBrokerCreds(ms, "demo_user", "PKUSER12345678", "user-paper-secret")
+		hugeErr := "secret-prefix-" + strings.Repeat("x", 1010) + strings.Repeat("€", 100)
+		fakeExec := &fakeAlpacaExecutor{err: errors.New(hugeErr)}
+		srv := &Server{Store: ms, Alpaca: fakeExec, Quotes: defaultTestQuotes(), BrokerCipher: newTestBrokerCipher()}
+
+		r := newTestResumeRouter(srv)
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/plan/resume", bytes.NewBufferString(`{"user_id":"demo_user","interrupt_id":"act_1","payload":{"decision":"approve"}}`))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(w, req)
+
+		if len(ms.auditLogs) != 2 || ms.auditLogs[1].Detail == nil {
+			t.Fatalf("expected ACTION_FAILED audit log, got %+v", ms.auditLogs)
+		}
+		detail := *ms.auditLogs[1].Detail
+		if !utf8.ValidString(detail) {
+			t.Fatalf("audit log detail is not valid UTF-8: %q", detail)
+		}
+		const prefix = "Alpaca paper execution failed: "
+		afterPrefix := strings.TrimPrefix(detail, prefix)
+		errPortion, _, ok := strings.Cut(afterPrefix, " (trace_id=")
+		if !ok {
+			t.Fatalf("unexpected audit detail format: %q", detail)
+		}
+		if len(errPortion) > maxAuditErrorBytes {
+			t.Fatalf("truncated error portion len = %d, want <= %d", len(errPortion), maxAuditErrorBytes)
+		}
+		if !strings.HasSuffix(errPortion, "...") {
+			t.Fatalf("expected ellipsis suffix on truncated audit error, got %q", errPortion[len(errPortion)-10:])
+		}
+		if strings.Contains(w.Body.String(), "secret-prefix-") {
+			t.Errorf("SSE error leaked raw Alpaca error: %s", w.Body.String())
+		}
+	})
+
+	t.Run("missing action and non-owned action return identical SSE error", func(t *testing.T) {
+		ms := newMockStore()
+		seedComplianceStore(ms)
+		srv := &Server{Store: ms, Alpaca: &fakeAlpacaExecutor{}, Quotes: defaultTestQuotes()}
+		r := newTestResumeRouter(srv)
+
+		wMissing := httptest.NewRecorder()
+		reqMissing := httptest.NewRequest(http.MethodPost, "/api/plan/resume", bytes.NewBufferString(`{"user_id":"other_user","interrupt_id":"does_not_exist","payload":{"decision":"approve"}}`))
+		reqMissing.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(wMissing, reqMissing)
+
+		wOther := httptest.NewRecorder()
+		reqOther := httptest.NewRequest(http.MethodPost, "/api/plan/resume", bytes.NewBufferString(`{"user_id":"other_user","interrupt_id":"act_1","payload":{"decision":"approve"}}`))
+		reqOther.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(wOther, reqOther)
+
+		if wMissing.Body.String() != wOther.Body.String() {
+			t.Errorf("SSE bodies differ between missing (%q) and non-owned (%q) actions", wMissing.Body.String(), wOther.Body.String())
 		}
 	})
 
@@ -548,8 +611,8 @@ func TestHandlePlanResumeA2A_SecurityHardening(t *testing.T) {
 		if len(fakeExec.calls) != 0 {
 			t.Fatalf("expected zero Alpaca calls on unowned action")
 		}
-		if !strings.Contains(w.Body.String(), "does not belong") {
-			t.Errorf("unexpected SSE body: %s", w.Body.String())
+		if !strings.Contains(w.Body.String(), errProposedActionNotFound) || strings.Contains(w.Body.String(), "does not belong") {
+			t.Errorf("expected uniform not-found SSE error, got %s", w.Body.String())
 		}
 	})
 
@@ -836,8 +899,8 @@ func TestHandlePlanResumeA2A_RejectTransactionalIntegrity(t *testing.T) {
 		if len(ms.auditLogs) != 0 {
 			t.Errorf("expected zero audit logs on denied cross-tenant reject, got %d", len(ms.auditLogs))
 		}
-		if !strings.Contains(w.Body.String(), "does not belong") {
-			t.Errorf("expected ownership error in SSE body, got %s", w.Body.String())
+		if !strings.Contains(w.Body.String(), errProposedActionNotFound) || strings.Contains(w.Body.String(), "does not belong") {
+			t.Errorf("expected uniform not-found SSE error, got %s", w.Body.String())
 		}
 
 		// Also verify transactional store method itself denies cross-tenant callers directly.
