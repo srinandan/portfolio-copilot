@@ -642,7 +642,7 @@ func TestHandleAuthResume_CookieSignatureAndOwnerValidation(t *testing.T) {
 	}
 }
 
-func TestAuthCallback_PendingConsentHardening(t *testing.T) {
+func TestAuthCallback_PendingConsentIsolationAndSingleUse(t *testing.T) {
 	t.Run("forwards stored pending UID and AuthProviderID instead of client-supplied form values", func(t *testing.T) {
 		var gotReq authFinalizeRequest
 		mockAgent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -716,7 +716,7 @@ func TestAuthCallback_PendingConsentHardening(t *testing.T) {
 	t.Run("caps pendingConsents at maxPendingConsents by evicting expired then oldest", func(t *testing.T) {
 		client := &A2AClient{}
 		base := time.Now().UTC().Add(time.Minute)
-		for i := 0; i < maxPendingConsents; i++ {
+		for i := 0; i < maxPendingConsents-1; i++ {
 			client.recordPendingConsent(pendingConsent{
 				InitiatorUserID: "user-cap",
 				UID:             fmt.Sprintf("uid-%04d", i),
@@ -724,11 +724,38 @@ func TestAuthCallback_PendingConsentHardening(t *testing.T) {
 				ExpiresAt:       base.Add(time.Duration(i) * time.Second),
 			})
 		}
+		// Insert an already-expired entry directly so the map sits at capacity with one expired slot.
+		client.consentMu.Lock()
+		client.pendingConsents[pendingConsentKey("user-cap", "uid-expired")] = pendingConsent{
+			InitiatorUserID: "user-cap",
+			UID:             "uid-expired",
+			ConsentNonce:    "nonce-expired",
+			ExpiresAt:       time.Now().UTC().Add(-time.Minute),
+		}
+		client.consentMu.Unlock()
+
 		client.recordPendingConsent(pendingConsent{
 			InitiatorUserID: "user-cap",
 			UID:             "uid-newest",
 			ConsentNonce:    "nonce-newest",
 			ExpiresAt:       base.Add(2 * time.Hour),
+		})
+		if len(client.pendingConsents) != maxPendingConsents {
+			t.Fatalf("len(pendingConsents) = %d, want %d", len(client.pendingConsents), maxPendingConsents)
+		}
+		if _, _, ok := client.lookupPendingConsent("user-cap", "uid-expired", ""); ok {
+			t.Fatal("expected expired entry uid-expired to be pruned")
+		}
+		if _, _, ok := client.lookupPendingConsent("user-cap", "uid-0000", ""); !ok {
+			t.Fatal("expected oldest live entry uid-0000 to remain when expired slot freed space")
+		}
+
+		// With no expired entries left, inserting one more evicts the oldest live entry.
+		client.recordPendingConsent(pendingConsent{
+			InitiatorUserID: "user-cap",
+			UID:             "uid-overflow",
+			ConsentNonce:    "nonce-overflow",
+			ExpiresAt:       base.Add(3 * time.Hour),
 		})
 		if len(client.pendingConsents) != maxPendingConsents {
 			t.Fatalf("len(pendingConsents) = %d, want %d", len(client.pendingConsents), maxPendingConsents)
@@ -739,16 +766,19 @@ func TestAuthCallback_PendingConsentHardening(t *testing.T) {
 		if _, _, ok := client.lookupPendingConsent("user-cap", "uid-0001", ""); !ok {
 			t.Fatal("expected uid-0001 to remain")
 		}
-		if _, _, ok := client.lookupPendingConsent("user-cap", "uid-newest", ""); !ok {
-			t.Fatal("expected uid-newest to remain")
+		if _, _, ok := client.lookupPendingConsent("user-cap", "uid-overflow", ""); !ok {
+			t.Fatal("expected uid-overflow to remain")
 		}
 	})
 
 	t.Run("concurrent POST /auth/callback consumes pending consent once", func(t *testing.T) {
 		var finalizeCalls atomic.Int32
+		entered := make(chan struct{}, 2)
+		rejected := make(chan struct{}, 2)
 		gate := make(chan struct{})
 		mockAgent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			finalizeCalls.Add(1)
+			entered <- struct{}{}
 			<-gate
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"status":"finalized"}`))
@@ -788,10 +818,21 @@ func TestAuthCallback_PendingConsentHardening(t *testing.T) {
 				req.AddCookie(&http.Cookie{Name: authCallbackCSRFCookie, Value: raceCSRF})
 				r.ServeHTTP(w, req)
 				codes[idx] = w.Code
+				if w.Code != http.StatusSeeOther {
+					rejected <- struct{}{}
+				}
 			}(i)
 		}
 		close(startGate)
-		time.Sleep(30 * time.Millisecond)
+		// Wait until one request is blocked in upstream finalize and the contender has been rejected (or both entered).
+		<-entered
+		select {
+		case <-rejected:
+		case <-entered:
+		case <-time.After(2 * time.Second):
+			close(gate)
+			t.Fatal("timed out waiting for concurrent contender request")
+		}
 		close(gate)
 		wg.Wait()
 
@@ -912,5 +953,111 @@ func TestAuthCallbackPost_ForwardsVerifiedIAPAssertion(t *testing.T) {
 				t.Fatalf("X-User-Assertion = %v, want [%s]", gotAssertions, tc.wantAssertion)
 			}
 		})
+	}
+}
+
+func TestAuthCallback_SameOriginHostPrefixAndHMACBinding(t *testing.T) {
+	mockAgent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"finalized"}`))
+	}))
+	defer mockAgent.Close()
+
+	client := &A2AClient{baseURL: mockAgent.URL, authMode: "none", httpClient: mockAgent.Client()}
+	seed := func(uid, userID string) {
+		client.recordPendingConsent(pendingConsent{
+			InitiatorUserID: userID,
+			SessionID:       "sess-1",
+			UID:             uid,
+			AuthProviderID:  "projects/p/locations/us-central1/authProviders/prov",
+			ConsentNonce:    "nonce-1",
+		})
+	}
+	srv := &Server{
+		Store:            newMockStore(),
+		Agent:            client,
+		ReviewerScopeKey: []byte("0123456789abcdef0123456789abcdef"),
+	}
+	r := newTestAuthCallbackRouter(srv)
+
+	// Cross-site GET redirect from Auth Manager is allowed and sets __Host-pc_auth_csrf on HTTPS.
+	seed("uid-https", "demo_user")
+	getW := httptest.NewRecorder()
+	getReq := httptest.NewRequest(http.MethodGet, "https://copilot.example/auth/callback?uuid=uid-https&user_id_validation_state=st", nil)
+	getReq.Header.Set("Sec-Fetch-Site", "cross-site")
+	r.ServeHTTP(getW, getReq)
+	if getW.Code != http.StatusOK {
+		t.Fatalf("GET /auth/callback status = %d, want 200; body=%s", getW.Code, getW.Body.String())
+	}
+	var hostCookie *http.Cookie
+	for _, c := range getW.Result().Cookies() {
+		if c.Name == "__Host-pc_auth_csrf" {
+			hostCookie = c
+		}
+	}
+	if hostCookie == nil || !hostCookie.Secure || !hostCookie.HttpOnly || hostCookie.Path != "/" || hostCookie.Domain != "" {
+		t.Fatalf("unexpected __Host- CSRF cookie: %+v", hostCookie)
+	}
+
+	// Cross-site POST is blocked by SameOriginMiddleware.
+	form := url.Values{
+		"csrf_token":               {hostCookie.Value},
+		"uuid":                     {"uid-https"},
+		"user_id_validation_state": {"st"},
+	}
+	csW := httptest.NewRecorder()
+	csReq := httptest.NewRequest(http.MethodPost, "https://copilot.example/auth/callback", strings.NewReader(form.Encode()))
+	csReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	csReq.Header.Set("Sec-Fetch-Site", "cross-site")
+	csReq.AddCookie(hostCookie)
+	r.ServeHTTP(csW, csReq)
+	if csW.Code != http.StatusForbidden {
+		t.Fatalf("cross-site POST status = %d, want 403", csW.Code)
+	}
+
+	// Token bound to another user is rejected.
+	otherTok := signAuthCSRFToken(srv.authCSRFSigningKey(), "other_user", "n1", time.Now().UTC().Add(time.Minute))
+	formOther := url.Values{"csrf_token": {otherTok}, "uuid": {"uid-https"}, "user_id_validation_state": {"st"}}
+	ouW := httptest.NewRecorder()
+	ouReq := httptest.NewRequest(http.MethodPost, "https://copilot.example/auth/callback", strings.NewReader(formOther.Encode()))
+	ouReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	ouReq.Header.Set("Sec-Fetch-Site", "same-origin")
+	ouReq.AddCookie(&http.Cookie{Name: "__Host-pc_auth_csrf", Value: otherTok})
+	r.ServeHTTP(ouW, ouReq)
+	if ouW.Code != http.StatusForbidden {
+		t.Fatalf("cross-user CSRF POST status = %d, want 403", ouW.Code)
+	}
+
+	// Expired token is rejected.
+	expTok := signAuthCSRFToken(srv.authCSRFSigningKey(), "demo_user", "n2", time.Now().UTC().Add(-time.Second))
+	formExp := url.Values{"csrf_token": {expTok}, "uuid": {"uid-https"}, "user_id_validation_state": {"st"}}
+	expW := httptest.NewRecorder()
+	expReq := httptest.NewRequest(http.MethodPost, "https://copilot.example/auth/callback", strings.NewReader(formExp.Encode()))
+	expReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	expReq.Header.Set("Sec-Fetch-Site", "same-origin")
+	expReq.AddCookie(&http.Cookie{Name: "__Host-pc_auth_csrf", Value: expTok})
+	r.ServeHTTP(expW, expReq)
+	if expW.Code != http.StatusForbidden {
+		t.Fatalf("expired CSRF POST status = %d, want 403", expW.Code)
+	}
+
+	// Same-origin POST with matching __Host- token succeeds and clears cookie with Path="/".
+	okW := httptest.NewRecorder()
+	okReq := httptest.NewRequest(http.MethodPost, "https://copilot.example/auth/callback", strings.NewReader(form.Encode()))
+	okReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	okReq.Header.Set("Sec-Fetch-Site", "same-origin")
+	okReq.AddCookie(hostCookie)
+	r.ServeHTTP(okW, okReq)
+	if okW.Code != http.StatusSeeOther {
+		t.Fatalf("same-origin HTTPS POST status = %d, want 303; body=%s", okW.Code, okW.Body.String())
+	}
+	var cleared bool
+	for _, c := range okW.Result().Cookies() {
+		if c.Name == "__Host-pc_auth_csrf" && c.MaxAge < 0 && c.Path == "/" && c.Secure {
+			cleared = true
+		}
+	}
+	if !cleared {
+		t.Fatalf("expected __Host-pc_auth_csrf cleared with Path=/ and Secure=true, got %+v", okW.Result().Cookies())
 	}
 }

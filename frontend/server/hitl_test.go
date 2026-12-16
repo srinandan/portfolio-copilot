@@ -22,6 +22,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"portfolio-copilot/pkg/contracts"
@@ -585,4 +586,33 @@ func TestHandlePlanResumeA2A_RejectTransactionalIntegrity(t *testing.T) {
 			t.Errorf("expected uniform not-found SSE error, got %s", w.Body.String())
 		}
 	})
+}
+
+func TestHandlePlanResumeA2A_ExpiredPendingActionTTL(t *testing.T) {
+	for _, decision := range []string{"approve", "edit", "reject"} {
+		ms := newMockStore()
+		seedComplianceStore(ms)
+		ms.proposedActions["act_1"].CreatedAt = time.Now().UTC().Add(-(contracts.DefaultPendingActionTTL + time.Minute))
+		srv := &Server{Store: ms}
+		r := newTestResumeRouter(srv)
+
+		body := `{"user_id":"demo_user","interrupt_id":"act_1","session_id":"sess-1","payload":{"decision":"` + decision + `"}}`
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/plan/resume", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(w, req)
+
+		if decision == "reject" {
+			if ms.proposedActions["act_1"].Status != contracts.ActionStatusRejected {
+				t.Fatalf("reject on expired action: status=%q, want rejected (body=%s)", ms.proposedActions["act_1"].Status, w.Body.String())
+			}
+		} else {
+			if !strings.Contains(w.Body.String(), "expired") {
+				t.Fatalf("%s on expired action: expected expired error, got %s", decision, w.Body.String())
+			}
+			if ms.proposedActions["act_1"].Status != contracts.ActionStatusPendingApproval {
+				t.Fatalf("%s on expired action mutated status to %q", decision, ms.proposedActions["act_1"].Status)
+			}
+		}
+	}
 }
