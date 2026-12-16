@@ -115,7 +115,7 @@ func Recommend(
 
 	pos := findPosition(holdings, ticker)
 	held := pos != nil
-	total := portfolioTotalValue(holdings)
+	total, _, _, _ := computeReconciledTotals(holdings)
 	var currentWeight float64
 	if held && total > 0 {
 		currentWeight = (pos.MarketValueUSD / total) * 100.0

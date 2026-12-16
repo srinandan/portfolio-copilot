@@ -128,6 +128,12 @@ func (s *Server) HandlePlanResumeA2A(ctx *gin.Context, req PlanRequest) {
 		return
 	}
 
+	if action.CreatedAt.IsZero() || now.Sub(action.CreatedAt) > s.pendingActionTTL() {
+		logAndWriteSSEError(ctx, fmt.Sprintf("proposed action %q has expired; please generate a new proposal", action.ActionID),
+			"action_id", action.ActionID, "user_id", validUID, "created_at", action.CreatedAt)
+		return
+	}
+
 	if choice == "approve" {
 		if action.ReviewOverallPass == nil || !*action.ReviewOverallPass {
 			logAndWriteSSEError(ctx, "trade blocked: independent compliance review did not pass; edit or reject this proposal",
@@ -266,6 +272,13 @@ func (s *Server) HandlePlanResumeA2A(ctx *gin.Context, req PlanRequest) {
 			}},
 		},
 	})
+}
+
+func (s *Server) pendingActionTTL() time.Duration {
+	if s != nil && s.PendingActionTTL > 0 {
+		return s.PendingActionTTL
+	}
+	return contracts.DefaultPendingActionTTL
 }
 
 func (s *Server) verifyIPSCompliance(ctx context.Context, userID string, action *contracts.ProposedAction) error {

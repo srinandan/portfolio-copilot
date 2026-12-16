@@ -43,8 +43,9 @@ func newTestAuthCallbackRouter(srv *Server) *gin.Engine {
 		}
 		srv.HandlePlanA2A(c, req)
 	})
-	r.GET("/auth/callback", srv.HandleAuthCallbackGet)
-	r.POST("/auth/callback", srv.HandleAuthCallbackPost)
+	authGroup := r.Group("/auth", SameOriginMiddleware())
+	authGroup.GET("/callback", srv.HandleAuthCallbackGet)
+	authGroup.POST("/callback", srv.HandleAuthCallbackPost)
 	r.GET("/api/auth/resume", srv.HandleAuthResume)
 	return r
 }
@@ -278,6 +279,7 @@ func TestAuthCallback_ErrorCases(t *testing.T) {
 
 	srv := &Server{Store: newMockStore(), Agent: agentClient}
 	r := newTestAuthCallbackRouter(srv)
+	validCSRF := signAuthCSRFToken(srv.authCSRFSigningKey(), "demo_user", "nonce-active", time.Now().UTC().Add(time.Minute))
 
 	tests := []struct {
 		name       string
@@ -321,11 +323,19 @@ func TestAuthCallback_ErrorCases(t *testing.T) {
 			wantStatus: http.StatusForbidden,
 		},
 		{
+			name:       "POST unsigned double-submit CSRF token rejected",
+			method:     http.MethodPost,
+			url:        "/auth/callback",
+			form:       url.Values{"csrf_token": {"forged"}, "uuid": {"uid-active"}, "user_id_validation_state": {"s"}},
+			csrfCookie: "forged",
+			wantStatus: http.StatusForbidden,
+		},
+		{
 			name:       "POST upstream agent finalize error",
 			method:     http.MethodPost,
 			url:        "/auth/callback",
-			form:       url.Values{"csrf_token": {"tok"}, "uuid": {"uid-active"}, "user_id_validation_state": {"s"}},
-			csrfCookie: "tok",
+			form:       url.Values{"csrf_token": {validCSRF}, "uuid": {"uid-active"}, "user_id_validation_state": {"s"}},
+			csrfCookie: validCSRF,
 			wantStatus: http.StatusBadGateway,
 		},
 	}
@@ -653,9 +663,10 @@ func TestAuthCallback_PendingConsentHardening(t *testing.T) {
 
 		srv := &Server{Store: newMockStore(), Agent: client}
 		r := newTestAuthCallbackRouter(srv)
+		csrfTok := signAuthCSRFToken(srv.authCSRFSigningKey(), "demo_user", "nonce-real", time.Now().UTC().Add(time.Minute))
 
 		form := url.Values{
-			"csrf_token":               {"tok"},
+			"csrf_token":               {csrfTok},
 			"uuid":                     {"attacker-supplied-uid"},
 			"auth_provider_name":       {"prov-real"},
 			"user_id_validation_state": {"state-1"},
@@ -663,7 +674,7 @@ func TestAuthCallback_PendingConsentHardening(t *testing.T) {
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodPost, "/auth/callback", strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		req.AddCookie(&http.Cookie{Name: authCallbackCSRFCookie, Value: "tok"})
+		req.AddCookie(&http.Cookie{Name: authCallbackCSRFCookie, Value: csrfTok})
 		r.ServeHTTP(w, req)
 
 		if w.Code != http.StatusSeeOther {
@@ -759,20 +770,21 @@ func TestAuthCallback_PendingConsentHardening(t *testing.T) {
 			startGate = make(chan struct{})
 			codes     [2]int
 		)
+		raceCSRF := signAuthCSRFToken(srv.authCSRFSigningKey(), "demo_user", "nonce-race", time.Now().UTC().Add(time.Minute))
 		for i := 0; i < 2; i++ {
 			wg.Add(1)
 			go func(idx int) {
 				defer wg.Done()
 				<-startGate
 				form := url.Values{
-					"csrf_token":               {"tok"},
+					"csrf_token":               {raceCSRF},
 					"uuid":                     {"uid-race"},
 					"user_id_validation_state": {"state-race"},
 				}
 				w := httptest.NewRecorder()
 				req := httptest.NewRequest(http.MethodPost, "/auth/callback", strings.NewReader(form.Encode()))
 				req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-				req.AddCookie(&http.Cookie{Name: authCallbackCSRFCookie, Value: "tok"})
+				req.AddCookie(&http.Cookie{Name: authCallbackCSRFCookie, Value: raceCSRF})
 				r.ServeHTTP(w, req)
 				codes[idx] = w.Code
 			}(i)

@@ -103,6 +103,7 @@ type Server struct {
 	BrokerCipher     BrokerCipher
 	RequireIAP       bool
 	IAPJWTAudience   string
+	PendingActionTTL time.Duration // defaults to contracts.DefaultPendingActionTTL when <= 0
 }
 
 // NewServer initializes a Server, attempting to connect to Firestore, BigQuery, and Document AI if configured.

@@ -178,7 +178,7 @@ func seedComplianceStore(ms *mockStore) {
 			SkillName:    "action-drafting",
 			SkillVersion: "0.1.0",
 		},
-		CreatedAt: time.Date(2026, 8, 1, 11, 0, 0, 0, time.UTC),
+		CreatedAt: time.Now().UTC(),
 	}
 }
 
