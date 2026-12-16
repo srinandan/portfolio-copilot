@@ -17,9 +17,11 @@ package documentai
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"cloud.google.com/go/documentai/apiv1/documentaipb"
+	"github.com/google/uuid"
 	"portfolio-copilot/pkg/contracts"
 )
 
@@ -146,6 +148,22 @@ func TestMockW2Parser_Success(t *testing.T) {
 	}
 	if !doc.Validate() {
 		t.Errorf("expected valid W2Document")
+	}
+	if !strings.HasPrefix(doc.ID, "w2-") {
+		t.Fatalf("expected w2- prefix on ID, got %q", doc.ID)
+	}
+	if _, err := uuid.Parse(strings.TrimPrefix(doc.ID, "w2-")); err != nil {
+		t.Errorf("expected UUID suffix on W-2 ID %q, got %v", doc.ID, err)
+	}
+	if len(doc.RawEntities) != 0 {
+		t.Errorf("expected RawEntities to be omitted, got %v", doc.RawEntities)
+	}
+	doc2, err := parser.ParseW2(ctx, dummyBytes, "application/pdf", "W2_2024.pdf", "user_123")
+	if err != nil {
+		t.Fatalf("second ParseW2 failed: %v", err)
+	}
+	if doc2.ID == doc.ID {
+		t.Errorf("expected distinct UUID-based W-2 IDs, got %q twice", doc.ID)
 	}
 }
 

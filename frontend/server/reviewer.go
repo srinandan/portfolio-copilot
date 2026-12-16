@@ -220,7 +220,9 @@ func (c *A2AClient) invokeReviewer(ctx context.Context, userID string, action *c
 
 	if resp.StatusCode >= 400 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, "", fmt.Errorf("reviewer returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		slog.ErrorContext(ctx, "reviewer returned error status",
+			"status", resp.StatusCode, "body", strings.TrimSpace(string(body)))
+		return nil, "", fmt.Errorf("reviewer returned HTTP %d", resp.StatusCode)
 	}
 
 	var (

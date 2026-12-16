@@ -432,3 +432,95 @@ func TestNextIPSVersion(t *testing.T) {
 		t.Errorf("nextIPSVersion([2,5,3]) = %d, want 6", got)
 	}
 }
+
+func TestUserProfileValidation(t *testing.T) {
+	c := getTestClient(t)
+
+	tooManyMembers := make([]contracts.FamilyMember, 51)
+	for i := range tooManyMembers {
+		tooManyMembers[i] = contracts.FamilyMember{Name: "Member", Relationship: "child", Age: 5}
+	}
+
+	tests := []struct {
+		name    string
+		profile *contracts.UserProfile
+		wantErr bool
+	}{
+		{
+			name: "valid profile within bounds",
+			profile: &contracts.UserProfile{
+				UserID:              "user_123",
+				FullName:            "Alex Mercer",
+				Email:               "alex@example.com",
+				DateOfBirth:         "1985-04-12",
+				Age:                 41,
+				Occupation:          "Engineer",
+				RiskToleranceNotes:  strings.Repeat("r", 2000),
+				FinancialGoalsNotes: strings.Repeat("g", 2000),
+				FamilyMembers:       []contracts.FamilyMember{{Name: "Sam", Relationship: "spouse", Age: 40}},
+				UpdatedAt:           "2026-08-01T00:00:00Z",
+			},
+			wantErr: false,
+		},
+		{
+			name:    "user_id exceeds maxLength",
+			profile: &contracts.UserProfile{UserID: strings.Repeat("u", 65)},
+			wantErr: true,
+		},
+		{
+			name:    "full_name exceeds maxLength",
+			profile: &contracts.UserProfile{UserID: "user_123", FullName: strings.Repeat("a", 201)},
+			wantErr: true,
+		},
+		{
+			name:    "email exceeds maxLength",
+			profile: &contracts.UserProfile{UserID: "user_123", Email: strings.Repeat("a", 310) + "@example.com"},
+			wantErr: true,
+		},
+		{
+			name:    "occupation exceeds maxLength",
+			profile: &contracts.UserProfile{UserID: "user_123", Occupation: strings.Repeat("o", 201)},
+			wantErr: true,
+		},
+		{
+			name:    "risk_tolerance_notes exceeds maxLength",
+			profile: &contracts.UserProfile{UserID: "user_123", RiskToleranceNotes: strings.Repeat("r", 2001)},
+			wantErr: true,
+		},
+		{
+			name:    "financial_goals_notes exceeds maxLength",
+			profile: &contracts.UserProfile{UserID: "user_123", FinancialGoalsNotes: strings.Repeat("g", 2001)},
+			wantErr: true,
+		},
+		{
+			name:    "family_members exceeds maxItems",
+			profile: &contracts.UserProfile{UserID: "user_123", FamilyMembers: tooManyMembers},
+			wantErr: true,
+		},
+		{
+			name: "family_member name exceeds maxLength",
+			profile: &contracts.UserProfile{
+				UserID:        "user_123",
+				FamilyMembers: []contracts.FamilyMember{{Name: strings.Repeat("n", 201), Relationship: "child"}},
+			},
+			wantErr: true,
+		},
+		{
+			name: "family_member relationship exceeds maxLength",
+			profile: &contracts.UserProfile{
+				UserID:        "user_123",
+				FamilyMembers: []contracts.FamilyMember{{Name: "Sam", Relationship: strings.Repeat("x", 65)}},
+			},
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validate(c.userProfileSchema, tt.profile)
+			if (err != nil) != tt.wantErr {
+				t.Errorf("validate() error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}

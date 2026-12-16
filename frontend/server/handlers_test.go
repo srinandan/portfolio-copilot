@@ -29,6 +29,7 @@ import (
 
 	cloudbigquery "cloud.google.com/go/bigquery"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"portfolio-copilot/pkg/bigquery"
@@ -759,6 +760,9 @@ func TestUploadDocumentEndpoint_CSVTransactions_BigQueryFailure(t *testing.T) {
 
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("expected status 400 on BigQuery failure, got %d", w.Code)
+	}
+	if strings.Contains(w.Body.String(), "mock BigQuery insert error") {
+		t.Fatalf("expected sanitized error without raw BigQuery error, got %s", w.Body.String())
 	}
 }
 
@@ -1591,4 +1595,176 @@ func TestHandlers_UploadSanitizationAndValidation(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestNewServer_RequireIAPDisablesMocks(t *testing.T) {
+	t.Setenv("REQUIRE_IAP", "true")
+	t.Setenv("FIRESTORE_PROJECT_ID", "")
+	t.Setenv("GOOGLE_CLOUD_PROJECT", "")
+	t.Setenv("PROJECT_ID", "")
+	t.Setenv("DOCUMENT_AI_PROCESSOR_ID", "")
+	t.Setenv("DOCUMENT_AI_PROJECT_ID", "")
+	t.Setenv("SEC_EDGAR_USER_AGENT", "")
+	t.Setenv("ALPACA_API_KEY_ID", "")
+	t.Setenv("ALPACA_API_SECRET", "")
+
+	srv := NewServer()
+	if !srv.RequireIAP {
+		t.Fatal("expected RequireIAP=true")
+	}
+	if srv.Store != nil {
+		t.Errorf("expected nil Store when project is unset, got %T", srv.Store)
+	}
+	if srv.DocAIParser != nil {
+		t.Errorf("expected nil DocAIParser in REQUIRE_IAP=true mode, got %T", srv.DocAIParser)
+	}
+	if srv.Fundamentals != nil {
+		t.Errorf("expected nil Fundamentals in REQUIRE_IAP=true mode, got %T", srv.Fundamentals)
+	}
+	if srv.Quotes == nil {
+		t.Fatal("expected non-nil Quotes client")
+	}
+	if _, err := srv.Quotes.GetQuote(context.Background(), "AAPL"); err == nil {
+		t.Error("expected Quotes.GetQuote to fail closed without mock fallback in REQUIRE_IAP=true mode")
+	}
+}
+
+func TestHandlers_NilStoreFailsClosedWithRequireIAP(t *testing.T) {
+	stubTestIAPJWT(t, testIAPAudience, map[string]testIAPUser{
+		"jwt-u1": {sub: "accounts.google.com:u1", email: "u1@example.com"},
+	})
+	srv := &Server{
+		Store:          nil,
+		DocAIParser:    documentai.NewMockW2Parser(),
+		RequireIAP:     true,
+		IAPJWTAudience: testIAPAudience,
+	}
+	r := setupTestRouterWithServer(srv)
+
+	endpoints := []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodGet, "/api/holdings", ""},
+		{http.MethodGet, "/api/spending_report", ""},
+		{http.MethodGet, "/api/drift_report", ""},
+		{http.MethodGet, "/api/documents", ""},
+		{http.MethodGet, "/api/profile", ""},
+		{http.MethodPost, "/api/profile", `{"full_name":"Test"}`},
+		{http.MethodGet, "/api/onboarding", ""},
+		{http.MethodGet, "/api/profile/w2", ""},
+		{http.MethodDelete, "/api/profile/w2/w2-demo-1", ""},
+		{http.MethodPost, "/api/profile/w2/w2-demo-1/apply", ""},
+	}
+
+	for _, ep := range endpoints {
+		req := httptest.NewRequest(ep.method, ep.path, strings.NewReader(ep.body))
+		if ep.body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		req.Header.Set("X-Goog-IAP-JWT-Assertion", "jwt-u1")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusServiceUnavailable {
+			t.Errorf("%s %s returned %d, want 503 with RequireIAP=true and nil Store; body=%s", ep.method, ep.path, w.Code, w.Body.String())
+		}
+	}
+
+	w2Req, err := createW2MultipartUpload("w2_2025.pdf", "", []byte("%PDF-1.4 body"))
+	if err != nil {
+		t.Fatalf("createW2MultipartUpload: %v", err)
+	}
+	w2Req.Header.Set("X-Goog-IAP-JWT-Assertion", "jwt-u1")
+	w2W := httptest.NewRecorder()
+	r.ServeHTTP(w2W, w2Req)
+	if w2W.Code != http.StatusServiceUnavailable {
+		t.Errorf("POST /api/profile/w2/upload returned %d, want 503 with RequireIAP=true and nil Store; body=%s", w2W.Code, w2W.Body.String())
+	}
+}
+
+func TestUploadDocument_GeneratesUUIDDocIDAndSanitizesErrors(t *testing.T) {
+	mock := newMockStore()
+	srv := &Server{Store: mock}
+	r := setupTestRouterWithServer(srv)
+
+	payload := []byte(`{"positions":[{"ticker":"VTI","asset_class":"Equity","quantity":10,"market_value_usd":2000}]}`)
+	req, err := createMultipartUpload("file", "holdings.json", "holdings", "", "demo_user", payload)
+	if err != nil {
+		t.Fatalf("createMultipartUpload: %v", err)
+	}
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
+	}
+	var item contracts.DocumentItem
+	if err := json.Unmarshal(w.Body.Bytes(), &item); err != nil {
+		t.Fatalf("unmarshal DocumentItem: %v", err)
+	}
+	if !strings.HasPrefix(item.ID, "doc-") {
+		t.Fatalf("expected doc- prefix on ID, got %q", item.ID)
+	}
+	if _, err := uuid.Parse(strings.TrimPrefix(item.ID, "doc-")); err != nil {
+		t.Errorf("expected UUID suffix on doc ID %q, got %v", item.ID, err)
+	}
+
+	mock.failAll = true
+	reqFail, _ := createMultipartUpload("file", "holdings.json", "holdings", "", "demo_user", payload)
+	wFail := httptest.NewRecorder()
+	r.ServeHTTP(wFail, reqFail)
+	if wFail.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400 on store failure", wFail.Code)
+	}
+	if strings.Contains(wFail.Body.String(), "mock upstream error") {
+		t.Fatalf("expected sanitized error without raw store error, got %s", wFail.Body.String())
+	}
+}
+
+func TestUploadW2_StripsRawEntitiesAndSanitizesParserError(t *testing.T) {
+	mock := newMockStore()
+	parser := &documentai.MockW2Parser{
+		CustomW2: &contracts.W2Document{
+			ID:         "w2-custom-raw",
+			TaxYear:    2025,
+			Status:     contracts.W2StatusSuccess,
+			UploadedAt: "2026-01-01T00:00:00Z",
+			RawEntities: map[string]string{
+				"unexpected_tin_field": "123-45-6789",
+			},
+		},
+	}
+	srv := &Server{Store: mock, DocAIParser: parser}
+	r := setupTestRouterWithServer(srv)
+
+	req, err := createW2MultipartUpload("w2_2025.pdf", "user_raw", []byte("%PDF-1.4 body"))
+	if err != nil {
+		t.Fatalf("createW2MultipartUpload: %v", err)
+	}
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "raw_entities") || strings.Contains(w.Body.String(), "123-45-6789") {
+		t.Fatalf("response unexpectedly included raw_entities: %s", w.Body.String())
+	}
+	stored, ok := mock.w2Docs["w2-custom-raw"]
+	if !ok {
+		t.Fatal("expected W-2 doc to be persisted")
+	}
+	if len(stored.RawEntities) != 0 {
+		t.Errorf("expected stored RawEntities to be nil/empty, got %v", stored.RawEntities)
+	}
+
+	parser.FailErr = errors.New("rpc error: code = PermissionDenied desc = internal processor secret")
+	reqFail, _ := createW2MultipartUpload("w2_2025.pdf", "user_raw", []byte("%PDF-1.4 body"))
+	wFail := httptest.NewRecorder()
+	r.ServeHTTP(wFail, reqFail)
+	if wFail.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400; body=%s", wFail.Code, wFail.Body.String())
+	}
+	if strings.Contains(wFail.Body.String(), "internal processor secret") {
+		t.Fatalf("W-2 upload error leaked raw parser error: %s", wFail.Body.String())
+	}
 }

@@ -93,6 +93,9 @@ func main() {
 		}()
 	}
 
+	enforceOBO := strings.EqualFold(strings.TrimSpace(os.Getenv("ENFORCE_OBO_AUTH")), "true")
+	allowMockFallback := allowMCPMockFallback(os.Getenv)
+
 	var fundamentals market.FundamentalsProvider
 	if strings.TrimSpace(os.Getenv("SEC_EDGAR_USER_AGENT")) != "" {
 		edgar := market.NewEdgarFundamentalsProvider(market.NewSECEdgarClient(market.SECEdgarConfig{}))
@@ -102,9 +105,8 @@ func main() {
 		fundamentals = market.NewMockFundamentalsProvider(nil)
 		slog.Info("no SEC_EDGAR_USER_AGENT set; using MockFundamentalsProvider")
 	}
-	quotes := market.NewAlpacaQuoteClient(market.AlpacaQuoteConfig{AllowMockFallback: true})
+	quotes := market.NewAlpacaQuoteClient(market.AlpacaQuoteConfig{AllowMockFallback: allowMockFallback})
 
-	enforceOBO := strings.EqualFold(strings.TrimSpace(os.Getenv("ENFORCE_OBO_AUTH")), "true")
 	allowHeadless := !strings.EqualFold(strings.TrimSpace(os.Getenv("ALLOW_HEADLESS_IAM_CALLERS")), "false")
 	allowedClientIDs := parseCSVEnv(os.Getenv("OBO_ALLOWED_CLIENT_IDS"))
 	requiredScopes := parseCSVEnv(os.Getenv("OBO_REQUIRED_SCOPES"))
@@ -186,6 +188,11 @@ func validateMCPAuthConfig(getenv func(string) string) error {
 		return fmt.Errorf("refusing to start on Cloud Run: ENFORCE_OBO_AUTH must be set to true")
 	}
 	return nil
+}
+
+func allowMCPMockFallback(getenv func(string) string) bool {
+	enforceOBO := strings.EqualFold(strings.TrimSpace(getenv("ENFORCE_OBO_AUTH")), "true")
+	return !enforceOBO && strings.TrimSpace(getenv("K_SERVICE")) == ""
 }
 
 func parseCSVEnv(raw string) []string {

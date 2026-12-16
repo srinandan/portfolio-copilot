@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/google/uuid"
 	"portfolio-copilot/pkg/contracts"
 )
 
@@ -51,7 +52,7 @@ func (m *MockW2Parser) ParseW2(ctx context.Context, fileBytes []byte, mimeType s
 	}
 
 	nowStr := time.Now().UTC().Format(time.RFC3339)
-	docID := fmt.Sprintf("w2-%d", time.Now().UnixNano())
+	docID := "w2-" + uuid.NewString()
 	taxYear := ParseTaxYear(filename, 2025)
 
 	fedTax := 38450.0
@@ -104,11 +105,6 @@ func (m *MockW2Parser) ParseW2(ctx context.Context, fileBytes []byte, mimeType s
 		},
 		LocalTaxes: []contracts.W2LocalTax{
 			{LocalityName: "San Francisco", LocalWagesUSD: 220000.0, LocalIncomeTaxUSD: 0.0},
-		},
-		RawEntities: map[string]string{
-			"w2_box1_wages": "220000.00",
-			"w2_box2_tax":   "38450.00",
-			"employer_name": "Acme Corporation",
 		},
 	}, nil
 }

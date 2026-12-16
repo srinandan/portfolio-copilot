@@ -65,11 +65,16 @@ func (s *Server) HandleAnalyzeEquity(ctx *gin.Context) {
 	reqCtx := ctx.Request.Context()
 	fundamentalsProv := s.Fundamentals
 	if fundamentalsProv == nil {
+		if s.RequireIAP {
+			ctx.JSON(http.StatusServiceUnavailable, gin.H{"error": "equity fundamentals provider is not configured"})
+			return
+		}
 		fundamentalsProv = market.NewMockFundamentalsProvider(nil)
 	}
 	snapshot, err := fundamentalsProv.GetFundamentals(reqCtx, ticker)
 	if err != nil {
-		msg := fmt.Sprintf("Could not retrieve fundamentals for %s: %v", ticker, err)
+		slog.WarnContext(reqCtx, "failed to retrieve equity fundamentals", "user_id", validUID, "ticker", ticker, "error", err)
+		msg := fmt.Sprintf("Could not retrieve fundamentals for %s", ticker)
 		ctx.JSON(http.StatusUnprocessableEntity, gin.H{"detail": msg, "error": msg})
 		return
 	}

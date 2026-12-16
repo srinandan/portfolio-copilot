@@ -231,8 +231,8 @@ func TestIAPIdentityMiddlewareAndTenantIsolation(t *testing.T) {
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
 
-		if !strings.Contains(w.Body.String(), "does not belong to the authenticated user") {
-			t.Fatalf("expected ownership rejection SSE error, got: %s", w.Body.String())
+		if !strings.Contains(w.Body.String(), errProposedActionNotFound) || strings.Contains(w.Body.String(), "does not belong") {
+			t.Fatalf("expected uniform not-found SSE error, got: %s", w.Body.String())
 		}
 		if ms.proposedActions["act-user-a"].Status != contracts.ActionStatusPendingApproval {
 			t.Fatalf("action status mutated by non-owner: %s", ms.proposedActions["act-user-a"].Status)

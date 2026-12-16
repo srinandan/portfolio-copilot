@@ -22,6 +22,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"portfolio-copilot/pkg/contracts"
 )
@@ -303,4 +304,88 @@ func TestMaskAPIKeyID(t *testing.T) {
 			t.Errorf("MaskAPIKeyID(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
+}
+
+func TestTruncateUTF8AndOversizedUpstreamErrors(t *testing.T) {
+	t.Run("truncateUTF8 preserves valid UTF-8 boundaries", func(t *testing.T) {
+		if got := truncateUTF8("short", 10); got != "short" {
+			t.Fatalf("got %q, want short", got)
+		}
+		if got := truncateUTF8("hello", 0); got != "" {
+			t.Fatalf("got %q, want empty", got)
+		}
+		// Each "é" is 2 bytes; straddle the cut point at maxBytes - len("...") = 7.
+		in := strings.Repeat("a", 6) + "ééé"
+		got := truncateUTF8(in, 10)
+		if !utf8.ValidString(got) {
+			t.Fatalf("truncated string is not valid UTF-8: %q", got)
+		}
+		if len(got) > 10 {
+			t.Fatalf("len(got) = %d, want <= 10", len(got))
+		}
+		if got != "aaaaaa..." {
+			t.Fatalf("got %q, want aaaaaa...", got)
+		}
+		// Small maxBytes <= len("...") with 4-byte rune.
+		small := truncateUTF8("😀😀", 3)
+		if !utf8.ValidString(small) || len(small) > 3 {
+			t.Fatalf("invalid small truncation: %q (len %d)", small, len(small))
+		}
+	})
+
+	t.Run("SubmitOrder truncates oversized upstream error body safely", func(t *testing.T) {
+		// 1020 ASCII bytes + 3-byte runes straddling the 1021-byte boundary.
+		huge := strings.Repeat("x", 1020) + strings.Repeat("€", 200)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(huge))
+		}))
+		defer srv.Close()
+
+		exec, _ := NewPaperExecutor(Config{APIKeyID: "pk", APISecret: "ps", BaseURL: srv.URL, HTTPClient: srv.Client()})
+		_, err := exec.SubmitOrder(context.Background(), sampleOrderAction(contracts.OrderTypeMarket, nil))
+		if err == nil {
+			t.Fatal("expected error for HTTP 500")
+		}
+		if !utf8.ValidString(err.Error()) {
+			t.Fatalf("error string is not valid UTF-8: %q", err.Error())
+		}
+		const prefix = "alpaca API rejected order act-123 (status 500): "
+		bodyPart := strings.TrimPrefix(err.Error(), prefix)
+		if bodyPart == err.Error() {
+			t.Fatalf("unexpected error format: %q", err.Error())
+		}
+		if len(bodyPart) > maxErrorBodyBytes {
+			t.Fatalf("error body length = %d, want <= %d", len(bodyPart), maxErrorBodyBytes)
+		}
+		if !strings.HasSuffix(bodyPart, "...") {
+			t.Fatalf("expected truncated suffix, got %q", bodyPart[len(bodyPart)-10:])
+		}
+	})
+
+	t.Run("VerifyCredentials truncates oversized upstream error body safely", func(t *testing.T) {
+		huge := strings.Repeat("y", 1020) + strings.Repeat("€", 200)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(huge))
+		}))
+		defer srv.Close()
+
+		exec, _ := NewPaperExecutor(Config{BaseURL: srv.URL, HTTPClient: srv.Client()})
+		_, err := exec.VerifyCredentials(context.Background(), Credentials{APIKeyID: "PK123", APISecret: "sec"})
+		if err == nil {
+			t.Fatal("expected error for HTTP 502")
+		}
+		if !utf8.ValidString(err.Error()) {
+			t.Fatalf("error string is not valid UTF-8: %q", err.Error())
+		}
+		const prefix = "alpaca account check failed (status 502): "
+		bodyPart := strings.TrimPrefix(err.Error(), prefix)
+		if bodyPart == err.Error() {
+			t.Fatalf("unexpected error format: %q", err.Error())
+		}
+		if len(bodyPart) > maxErrorBodyBytes {
+			t.Fatalf("error body length = %d, want <= %d", len(bodyPart), maxErrorBodyBytes)
+		}
+	})
 }

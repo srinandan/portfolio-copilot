@@ -29,12 +29,38 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"portfolio-copilot/pkg/contracts"
 )
 
 // PaperBaseURL is Alpaca's paper-trading API endpoint. Live trading is never supported.
 const PaperBaseURL = "https://paper-api.alpaca.markets"
+
+const maxErrorBodyBytes = 1024
+
+// truncateUTF8 bounds s to at most maxBytes without splitting a multi-byte UTF-8 rune.
+func truncateUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	const suffix = "..."
+	if maxBytes <= len(suffix) {
+		cut := maxBytes
+		for cut > 0 && !utf8.RuneStart(s[cut]) {
+			cut--
+		}
+		return s[:cut]
+	}
+	cut := maxBytes - len(suffix)
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + suffix
+}
 
 // ExecutionResult captures the broker confirmation returned after order submission.
 type ExecutionResult struct {
@@ -260,7 +286,7 @@ func (e *PaperExecutor) SubmitOrderWithCredentials(ctx context.Context, action *
 		return nil, fmt.Errorf("read Alpaca order response for %s: %w", action.ActionID, err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("alpaca API rejected order %s (status %d): %s", action.ActionID, resp.StatusCode, strings.TrimSpace(string(respBody)))
+		return nil, fmt.Errorf("alpaca API rejected order %s (status %d): %s", action.ActionID, resp.StatusCode, truncateUTF8(strings.TrimSpace(string(respBody)), maxErrorBodyBytes))
 	}
 
 	var parsed struct {
@@ -318,7 +344,7 @@ func (e *PaperExecutor) VerifyCredentials(ctx context.Context, creds Credentials
 		return nil, fmt.Errorf("alpaca paper API rejected these credentials (status %d) — make sure you are using a Paper Trading key, not a Live key", resp.StatusCode)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("alpaca account check failed (status %d): %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+		return nil, fmt.Errorf("alpaca account check failed (status %d): %s", resp.StatusCode, truncateUTF8(strings.TrimSpace(string(respBody)), maxErrorBodyBytes))
 	}
 
 	var acct AccountInfo
