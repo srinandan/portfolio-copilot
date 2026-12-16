@@ -17,6 +17,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"cloud.google.com/go/firestore"
 	"google.golang.org/grpc/codes"
@@ -399,9 +400,13 @@ func (c *Client) ClaimProposedActionForExecution(ctx context.Context, actionID, 
 		if existing.Status != contracts.ActionStatusPendingApproval {
 			return status.Error(codes.FailedPrecondition, fmt.Sprintf("proposed action %q is in status %q and cannot be modified", actionID, existing.Status))
 		}
+		if existing.CreatedAt.IsZero() || time.Since(existing.CreatedAt) > contracts.DefaultPendingActionTTL {
+			return status.Error(codes.FailedPrecondition, fmt.Sprintf("proposed action %q has expired", actionID))
+		}
 		toWrite := *updated
 		toWrite.ActionID = actionID
 		toWrite.UserID = userID
+		toWrite.CreatedAt = existing.CreatedAt
 		toWrite.Status = contracts.ActionStatusApproved
 		if !toWrite.Validate() {
 			return fmt.Errorf("invalid proposed action %q", actionID)
