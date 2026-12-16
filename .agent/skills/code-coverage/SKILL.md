@@ -18,7 +18,7 @@ tests against. Don't add a test whose only purpose is moving the number.
 ## Targets
 
 - Go packages (`pkg/`, `cmd/`, `frontend/server/`): **80% line coverage**, measured with
-  `go test ./pkg/... ./cmd/... ./frontend/server/... -coverprofile=coverage.out && go tool cover -func=coverage.out`
+  `go test -race ./pkg/... ./cmd/... ./frontend/server/... -coverprofile=coverage.out && go tool cover -func=coverage.out`
 - `frontend/` (Vue/TS): **60% line coverage**, advisory rather than
   enforced — UI code has a lower ratio of logic to markup, so the number
   is less meaningful here
@@ -36,10 +36,10 @@ Don't count against the target, and don't chase coverage on:
 
 ## Where enforced
 
-Run coverage locally before opening a PR (CI runs Go and frontend test suites on every PR):
+Run coverage locally before opening a PR (CI runs path-filtered Go, frontend, and Python script suites on PRs, and all suites on push to `main`):
 
 ```bash
-go test ./pkg/... ./cmd/... ./frontend/server/... -cover
+go test -race ./pkg/... ./cmd/... ./frontend/server/... -cover
 cd frontend && npm run test -- --coverage
 ```
 
