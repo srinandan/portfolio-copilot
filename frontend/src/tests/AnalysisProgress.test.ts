@@ -14,14 +14,14 @@
  * limitations under the License.
  */
 
-import { describe, it, expect, afterEach } from 'vitest';
-import { render, screen, cleanup } from '@testing-library/vue';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { render, screen } from '@testing-library/vue';
 import AnalysisProgress from '../components/dashboard/AnalysisProgress.vue';
 import type { ProgressStage } from '../types';
 
 describe('AnalysisProgress.vue', () => {
   afterEach(() => {
-    cleanup();
+    vi.useRealTimers();
   });
 
   const stages: ProgressStage[] = [
@@ -80,9 +80,12 @@ describe('AnalysisProgress.vue', () => {
   });
 
   it('renders an elapsed timer derived from startedAt', () => {
-    const startedAt = Date.now() - 42_000; // 42s ago
+    vi.useFakeTimers();
+    const now = new Date('2026-10-24T12:00:42Z').getTime();
+    vi.setSystemTime(now);
+    const startedAt = now - 42_000; // 42s ago
     render(AnalysisProgress, { props: { stages, startedAt } });
     const elapsed = screen.getByTestId('analysis-elapsed');
-    expect(elapsed.textContent).toMatch(/^0:4\d$/);
+    expect(elapsed.textContent?.trim()).toBe('0:42');
   });
 });

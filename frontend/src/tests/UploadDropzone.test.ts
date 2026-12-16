@@ -14,15 +14,11 @@
  * limitations under the License.
  */
 
-import { describe, it, expect, afterEach } from 'vitest';
-import { render, screen, fireEvent, cleanup } from '@testing-library/vue';
+import { describe, it, expect } from 'vitest';
+import { render, screen, fireEvent } from '@testing-library/vue';
 import UploadDropzone from '../components/documents/UploadDropzone.vue';
 
 describe('UploadDropzone.vue', () => {
-  afterEach(() => {
-    cleanup();
-  });
-
   it('renders dropzone instructions and privacy badge without leaking backend store names', () => {
     const { container } = render(UploadDropzone);
     expect(screen.getByText('Drop File Here')).toBeDefined();

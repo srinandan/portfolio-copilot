@@ -14,8 +14,8 @@
  * limitations under the License.
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, waitFor, cleanup } from '@testing-library/vue';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, waitFor } from '@testing-library/vue';
 import SpendingView from '../views/SpendingView.vue';
 import { apiService } from '../services/api';
 import type { SpendingReport } from '../types';
@@ -23,10 +23,6 @@ import type { SpendingReport } from '../types';
 describe('SpendingView.vue', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
-  });
-
-  afterEach(() => {
-    cleanup();
   });
 
   const mockReport: SpendingReport = {

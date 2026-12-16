@@ -14,45 +14,41 @@
  * limitations under the License.
  */
 
-import { describe, it, expect, afterEach } from 'vitest';
-import { render, screen, fireEvent, cleanup } from '@testing-library/vue';
+import { describe, it, expect } from 'vitest';
+import { render, screen, fireEvent } from '@testing-library/vue';
 import PortfolioSummaryBar from '../components/dashboard/PortfolioSummaryBar.vue';
 import type { HoldingsSnapshot } from '../types';
 
 const sampleHoldings: HoldingsSnapshot = {
   total_value_usd: 1248500,
   cash_usd: 62400,
-  as_of: '2026-10-24',
+  as_of: '2026-10-24T12:00:00Z',
   positions: [
-    {
-      ticker: 'VTI',
-      name: 'Vanguard Total Stock Market ETF',
-      asset_class: 'Equities (US)',
-      quantity: 2500,
-      current_value_usd: 750000
-    },
     {
       ticker: 'BND',
       name: 'Vanguard Total Bond Market ETF',
       asset_class: 'Fixed Income',
       quantity: 3000,
       current_value_usd: 436100
+    },
+    {
+      ticker: 'VTI',
+      name: 'Vanguard Total Stock Market ETF',
+      asset_class: 'Equities (US)',
+      quantity: 2500,
+      current_value_usd: 750000
     }
   ]
 };
 
 describe('PortfolioSummaryBar.vue', () => {
-  afterEach(() => {
-    cleanup();
-  });
-
   it('renders net worth, cash, allocation summary, and starts with holdings drawer collapsed', () => {
     render(PortfolioSummaryBar, { props: { holdings: sampleHoldings } });
 
     expect(screen.getByTestId('summary-net-worth').textContent).toContain('$1,248,500.00');
     expect(screen.getByTestId('summary-cash').textContent).toContain('$62,400.00');
     expect(screen.getByText('Asset allocation')).toBeDefined();
-    expect(screen.getByText(/As of Oct 24, 2026|Current mix/)).toBeDefined();
+    expect(screen.getByText('As of Oct 24, 2026')).toBeDefined();
     expect(screen.getByTestId('btn-toggle-holdings').textContent).toContain('Holdings (2)');
     expect(screen.queryByTestId('holdings-drawer')).toBeNull();
   });

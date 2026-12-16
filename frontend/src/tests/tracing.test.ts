@@ -36,6 +36,7 @@ describe('tracing', () => {
   afterEach(() => {
     _resetTracingForTest();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it('generates W3C-shaped ids and traceparent', () => {

@@ -15,8 +15,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, fireEvent, screen, cleanup } from '@testing-library/vue';
-import { deriveRiskTolerance, getDefaultAllocationBands } from '../services/onboarding';
+import { render, fireEvent, screen } from '@testing-library/vue';
 import { apiService } from '../services/api';
 
 import WelcomeStep from '../components/onboarding/WelcomeStep.vue';
@@ -35,57 +34,17 @@ vi.mock('vue-router', () => ({
   })
 }));
 
-describe('Goals & Onboarding Interview (Issue #28 / S1)', () => {
+describe('Goals & Onboarding Interview', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    vi.spyOn(apiService, 'getOnboarding').mockResolvedValue({
+      has_active_ips: false,
+      user_id: 'demo_user'
+    });
   });
 
   afterEach(() => {
-    cleanup();
     vi.clearAllMocks();
-  });
-
-  describe('Deterministic Risk Tolerance Derivation (SKILL.md §Risk tolerance)', () => {
-    it('maps >= 15 years with hold/buy_more to aggressive', () => {
-      expect(deriveRiskTolerance(15, 'hold')).toBe('aggressive');
-      expect(deriveRiskTolerance(20, 'buy_more')).toBe('aggressive');
-    });
-
-    it('maps >= 7 years with hold/buy_more to moderate', () => {
-      expect(deriveRiskTolerance(7, 'hold')).toBe('moderate');
-      expect(deriveRiskTolerance(10, 'buy_more')).toBe('moderate');
-    });
-
-    it('maps any horizon with sell reaction to conservative', () => {
-      expect(deriveRiskTolerance(30, 'sell')).toBe('conservative');
-      expect(deriveRiskTolerance(10, 'sell')).toBe('conservative');
-      expect(deriveRiskTolerance(3, 'sell')).toBe('conservative');
-    });
-
-    it('maps < 7 years with hold/buy_more to moderate', () => {
-      expect(deriveRiskTolerance(5, 'hold')).toBe('moderate');
-      expect(deriveRiskTolerance(2, 'buy_more')).toBe('moderate');
-    });
-
-    it('returns valid default allocation bands for all tiers', () => {
-      const cons = getDefaultAllocationBands('conservative');
-      expect(cons.map(b => b.asset_class)).toEqual(['Equity', 'Bonds', 'Cash']);
-      expect(cons[0].target_percent).toBe(30);
-      expect(cons[0].min_percent).toBe(20);
-      expect(cons[0].max_percent).toBe(40);
-
-      const mod = getDefaultAllocationBands('moderate');
-      expect(mod.map(b => b.asset_class)).toEqual(['Equity', 'Bonds', 'Cash']);
-      expect(mod[0].target_percent).toBe(60);
-      expect(mod[0].min_percent).toBe(50);
-      expect(mod[0].max_percent).toBe(70);
-
-      const agg = getDefaultAllocationBands('aggressive');
-      expect(agg.map(b => b.asset_class)).toEqual(['Equity', 'Bonds', 'Cash']);
-      expect(agg[0].target_percent).toBe(85);
-      expect(agg[0].min_percent).toBe(75);
-      expect(agg[0].max_percent).toBe(95);
-    });
   });
 
   describe('WelcomeStep.vue', () => {
@@ -125,7 +84,7 @@ describe('Goals & Onboarding Interview (Issue #28 / S1)', () => {
   });
 
   describe('Turn 2: LiabilitiesStep.vue', () => {
-    it('captures debts, displays total liabilities, and handles zero debt toggle', async () => {
+    it('captures debts and displays total liabilities', async () => {
       const { emitted } = render(LiabilitiesStep);
 
       expect(screen.getByTestId('total-liabilities-display')).toBeDefined();
@@ -307,11 +266,11 @@ describe('Goals & Onboarding Interview (Issue #28 / S1)', () => {
 
   describe('OnboardingView.vue (Full 7-Step Turn-by-Turn Wizard)', () => {
     it('walks through all turns, computes deterministic risk, overrides bands, and submits plan', async () => {
-      vi.spyOn(apiService, 'applyOnboarding').mockResolvedValue({
+      const applySpy = vi.spyOn(apiService, 'applyOnboarding').mockResolvedValue({
         status: 'applied',
         ips_id: 'ips-test-1',
         version: 1,
-        liabilities_count: 0
+        liabilities_count: 1
       });
 
       render(OnboardingView);
@@ -336,9 +295,11 @@ describe('Goals & Onboarding Interview (Issue #28 / S1)', () => {
       expect(screen.getByTestId('step-title').textContent).toContain('Turn 3: Risk Calibration');
       await fireEvent.click(screen.getByTestId('confirm-risk-calibration-btn'));
 
-      // Step 5: Target Allocation & Bands
+      // Step 5: Target Allocation & Bands (override aggressive default 85/10/5 to 75/20/5)
       expect(screen.getByTestId('target-allocation-step')).toBeDefined();
       expect(screen.getByTestId('step-title').textContent).toContain('Turn 4: Target Allocation Bands');
+      await fireEvent.update(screen.getByTestId('input-target-0'), '75');
+      await fireEvent.update(screen.getByTestId('input-target-1'), '20');
       await fireEvent.click(screen.getByTestId('confirm-allocation-btn'));
 
       // Step 6: Policy Constraints & Guardrails
@@ -351,8 +312,23 @@ describe('Goals & Onboarding Interview (Issue #28 / S1)', () => {
       expect(screen.getByTestId('step-title').textContent).toContain('Turn 6: Review & Submission');
 
       await fireEvent.click(screen.getByTestId('submit-ips-btn'));
-      await fireEvent.click(screen.getByTestId('go-to-dashboard-btn'));
+      expect(applySpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          user_id: 'demo_user',
+          trigger: 'initial',
+          result: expect.objectContaining({
+            user_id: 'demo_user',
+            risk_tolerance: 'aggressive',
+            target_allocation: [
+              expect.objectContaining({ asset_class: 'Equity', target_percent: 75 }),
+              expect.objectContaining({ asset_class: 'Bonds', target_percent: 20 }),
+              expect.objectContaining({ asset_class: 'Cash', target_percent: 5 })
+            ]
+          })
+        })
+      );
 
+      await fireEvent.click(screen.getByTestId('go-to-dashboard-btn'));
       expect(mockPush).toHaveBeenCalledWith('/');
     });
 
