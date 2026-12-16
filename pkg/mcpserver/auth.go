@@ -33,6 +33,7 @@ import (
 )
 
 const (
+	//nolint:gosec // G101: public Google OAuth2 tokeninfo endpoint URL, not a credential.
 	defaultGoogleTokenInfoURL = "https://oauth2.googleapis.com/tokeninfo"
 	defaultTokenInfoTimeout   = 5 * time.Second
 	defaultTokenCacheTTL      = 5 * time.Minute
