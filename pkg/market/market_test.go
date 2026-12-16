@@ -18,6 +18,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -341,6 +342,53 @@ func TestAlpacaQuoteClient(t *testing.T) {
 		}
 		if _, err := c.GetQuoteWithCredentials(context.Background(), "SPY", "", ""); err == nil {
 			t.Fatal("expected GetQuoteWithCredentials to fail closed on empty creds")
+		}
+	})
+
+	t.Run("rejects invalid tickers even when mock fallback enabled", func(t *testing.T) {
+		c := NewAlpacaQuoteClient(AlpacaQuoteConfig{AllowMockFallback: true})
+		for _, bad := range []string{".", "..", "AAPL/FOO", `AAPL\FOO`, "AA PL"} {
+			if _, err := c.GetQuote(context.Background(), bad); err == nil {
+				t.Errorf("GetQuote(%q) = nil error, want rejection", bad)
+			}
+			if _, err := c.GetQuoteWithCredentials(context.Background(), bad, "k", "s"); err == nil {
+				t.Errorf("GetQuoteWithCredentials(%q) = nil error, want rejection", bad)
+			}
+		}
+	})
+
+	t.Run("does not follow HTTP redirects and limits response body size", func(t *testing.T) {
+		targetHit := false
+		target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			targetHit = true
+			_, _ = w.Write([]byte(`{"trade":{"p":123.0}}`))
+		}))
+		defer target.Close()
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/v2/stocks/REDIR/trades/latest":
+				http.Redirect(w, r, target.URL, http.StatusFound)
+			case "/v2/stocks/HUGE/trades/latest":
+				_, _ = w.Write([]byte(`{"pad":"` + strings.Repeat("a", 128<<10) + `","trade":{"p":123.0}}`))
+			}
+		}))
+		defer srv.Close()
+
+		c := NewAlpacaQuoteClient(AlpacaQuoteConfig{
+			APIKeyID:   "k",
+			APISecret:  "s",
+			BaseURL:    srv.URL,
+			HTTPClient: srv.Client(),
+		})
+		if _, err := c.GetQuote(context.Background(), "REDIR"); err == nil {
+			t.Fatal("expected redirect response to fail")
+		}
+		if targetHit {
+			t.Fatal("quote client must not follow HTTP redirects")
+		}
+		if _, err := c.GetQuote(context.Background(), "HUGE"); err == nil {
+			t.Fatal("expected oversized (>64KiB) response to fail decoding")
 		}
 	})
 }

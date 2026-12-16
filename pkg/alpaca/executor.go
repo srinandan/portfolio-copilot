@@ -21,11 +21,14 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"portfolio-copilot/pkg/contracts"
 )
@@ -87,19 +90,55 @@ type PaperExecutor struct {
 	httpClient *http.Client
 }
 
+func isLoopbackHost(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func rejectRedirects(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
+}
+
+func isValidTicker(ticker string) bool {
+	if ticker == "" || ticker == "." || ticker == ".." || len(ticker) > 32 {
+		return false
+	}
+	for _, r := range ticker {
+		if unicode.IsSpace(r) || r == '/' || r == '\\' || r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
 // NewPaperExecutor constructs a PaperExecutor using config or ALPACA_API_KEY_ID / ALPACA_API_SECRET env vars.
 func NewPaperExecutor(cfg Config) (*PaperExecutor, error) {
-	base := strings.TrimRight(cfg.BaseURL, "/")
+	base := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 	if base == "" {
 		base = PaperBaseURL
 	}
-	// Guard against accidental live-trading endpoint configuration.
-	if strings.Contains(strings.ToLower(base), "api.alpaca.markets") && !strings.Contains(strings.ToLower(base), "paper-api.alpaca.markets") {
+	// Guard against accidental live-trading or non-paper endpoint configuration.
+	parsed, err := url.Parse(base)
+	if err != nil || parsed.Host == "" || parsed.User != nil {
+		return nil, fmt.Errorf("invalid Alpaca endpoint %q", base)
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	host := strings.ToLower(parsed.Hostname())
+	isPaper := scheme == "https" && host == "paper-api.alpaca.markets"
+	isLoopback := (scheme == "http" || scheme == "https") && isLoopbackHost(host)
+	if !isPaper && !isLoopback {
 		return nil, fmt.Errorf("refusing non-paper Alpaca endpoint %q: paper trading only", base)
 	}
-	hc := cfg.HTTPClient
-	if hc == nil {
-		hc = &http.Client{Timeout: 15 * time.Second}
+	var hc *http.Client
+	if cfg.HTTPClient == nil {
+		hc = &http.Client{Timeout: 15 * time.Second, CheckRedirect: rejectRedirects}
+	} else {
+		cp := *cfg.HTTPClient
+		cp.CheckRedirect = rejectRedirects
+		hc = &cp
 	}
 	return &PaperExecutor{
 		apiKeyID:   strings.TrimSpace(cfg.APIKeyID),
@@ -140,6 +179,9 @@ func buildOrderPayload(action *contracts.ProposedAction) (*orderRequestPayload, 
 	}
 	if action.ActionID == "" || action.Ticker == "" || action.Quantity <= 0 {
 		return nil, fmt.Errorf("malformed proposed action %q: ticker and positive quantity are required", action.ActionID)
+	}
+	if !isValidTicker(action.Ticker) {
+		return nil, fmt.Errorf("invalid ticker %q", action.Ticker)
 	}
 	if action.Side != contracts.ActionSideBuy && action.Side != contracts.ActionSideSell {
 		return nil, fmt.Errorf("unsupported trade side %q", action.Side)

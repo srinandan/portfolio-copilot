@@ -239,6 +239,7 @@ var hex32 = regexp.MustCompile(`^[0-9a-f]{32}$`)
 const (
 	maxBrowserSpansPerBatch = 50
 	maxBrowserSpanNameLen   = 128
+	maxBrowserSpanKindLen   = 32
 	maxBrowserSpanAttrs     = 16
 	maxBrowserAttrKeyLen    = 64
 	maxBrowserAttrValLen    = 256
@@ -416,10 +417,10 @@ func (t *TelemetryIngest) logSpan(reqCtx context.Context, s browserSpan) {
 	)
 	attrs := []any{
 		slog.String("span.name", s.Name),
-		slog.String("span.kind", s.Kind),
+		slog.String("span.kind", truncateStr(strings.TrimSpace(s.Kind), maxBrowserSpanKindLen)),
 		slog.Float64("span.duration_ms", s.EndTimeUnixMs-s.StartTimeUnixMs),
 	}
-	if s.ParentSpanID != "" {
+	if hex16.MatchString(s.ParentSpanID) {
 		attrs = append(attrs, slog.String("span.parent_id", s.ParentSpanID))
 	}
 	if sanitized := sanitizeBrowserAttributes(s.Attributes); len(sanitized) > 0 {

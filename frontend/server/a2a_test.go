@@ -25,6 +25,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"portfolio-copilot/pkg/contracts"
@@ -640,5 +641,110 @@ func TestHandlePlanA2A_OutputSchemaViolationSurfacesErrorCode(t *testing.T) {
 	}
 	if !sawViolation {
 		t.Fatalf("expected SSE error containing output_schema_violation, got %v", events)
+	}
+}
+
+func TestStagePendingProposal_OverwritesUntrustedFields(t *testing.T) {
+	ms := newMockStore()
+	seedComplianceStore(ms)
+	srv := &Server{Store: ms, Quotes: defaultTestQuotes()}
+
+	forgedPass := true
+	forgedVerdict := "forged-verdict"
+	forgedBrokerOrder := "forged-broker-ord"
+	forgedCreatedAt := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	action := &contracts.ProposedAction{
+		ActionID:             "forged-action-id",
+		UserID:               "other-user",
+		SessionID:            "forged-session-id",
+		Type:                 contracts.ActionTypeTrade,
+		Ticker:               "BND",
+		Side:                 contracts.ActionSideBuy,
+		Quantity:             10,
+		OrderType:            contracts.OrderTypeMarket,
+		Rationale:            "Rebalance",
+		IPSVersionReferenced: contracts.IPSVersionRef{IPSID: "ips_demo_001", Version: 1},
+		Status:               contracts.ActionStatusExecuted,
+		ReviewOverallPass:    &forgedPass,
+		ReviewerVerdictID:    &forgedVerdict,
+		BrokerOrderID:        &forgedBrokerOrder,
+		CreatedAt:            forgedCreatedAt,
+	}
+
+	before := time.Now().UTC()
+	if err := srv.stagePendingProposal(context.Background(), "demo_user", "real-session", "task-1", action); err != nil {
+		t.Fatalf("stagePendingProposal failed: %v", err)
+	}
+	if action.ActionID == "forged-action-id" {
+		t.Error("expected ActionID to be overwritten")
+	}
+	if action.SessionID != "real-session" {
+		t.Errorf("SessionID = %q, want real-session", action.SessionID)
+	}
+	if action.BrokerOrderID != nil {
+		t.Errorf("BrokerOrderID = %v, want nil", *action.BrokerOrderID)
+	}
+	if !action.CreatedAt.After(before.Add(-time.Second)) {
+		t.Errorf("CreatedAt = %v, expected recent server timestamp (after %v)", action.CreatedAt, before)
+	}
+	if action.Status != contracts.ActionStatusPendingApproval {
+		t.Errorf("Status = %q, want pending_approval", action.Status)
+	}
+}
+
+func TestBuildDeterministicVerdict_PopulatesIPSVersionCheckedAgainst(t *testing.T) {
+	ms := newMockStore()
+	seedComplianceStore(ms)
+	srv := &Server{Store: ms}
+	verdict := srv.buildDeterministicVerdict(context.Background(), "demo_user", ms.proposedActions["act_1"])
+	if verdict == nil {
+		t.Fatal("expected non-nil deterministic verdict")
+	}
+	want := contracts.IPSVersionRef{IPSID: "ips_demo_001", Version: 1}
+	if verdict.IPSVersionCheckedAgainst != want {
+		t.Fatalf("IPSVersionCheckedAgainst = %+v, want %+v", verdict.IPSVersionCheckedAgainst, want)
+	}
+}
+
+func TestBindSessionOwner_EvictsExpiredAndOldest(t *testing.T) {
+	c := &A2AClient{sessionOwners: make(map[string]sessionOwnerEntry, maxTrackedSessionCount)}
+	now := time.Now().UTC()
+	c.sessionOwners["sess-expired"] = sessionOwnerEntry{userID: "u-exp", expiresAt: now.Add(-time.Minute)}
+	c.sessionOwners["sess-oldest"] = sessionOwnerEntry{userID: "u-old", expiresAt: now.Add(1 * time.Minute)}
+	for i := 0; i < maxTrackedSessionCount-2; i++ {
+		c.sessionOwners[fmt.Sprintf("sess-%04d", i)] = sessionOwnerEntry{
+			userID:    "u-live",
+			expiresAt: now.Add(time.Duration(i+10) * time.Minute),
+		}
+	}
+
+	// Purges expired entry first without evicting any live entry.
+	c.bindSessionOwner("sess-new-1", "u-new")
+	if len(c.sessionOwners) != maxTrackedSessionCount {
+		t.Fatalf("len = %d, want %d", len(c.sessionOwners), maxTrackedSessionCount)
+	}
+	if got := c.checkSessionOwner("sess-oldest", "u-old"); got != sessionOwnerMatches {
+		t.Fatalf("expected sess-oldest preserved when expired entry pruned, got %v", got)
+	}
+
+	// Updating an existing session does not evict anything.
+	c.bindSessionOwner("sess-new-1", "u-new")
+	if got := c.checkSessionOwner("sess-oldest", "u-old"); got != sessionOwnerMatches {
+		t.Fatalf("expected sess-oldest preserved on existing-key refresh, got %v", got)
+	}
+
+	// Inserting when full with live entries evicts only sess-oldest (not wiping the map).
+	c.bindSessionOwner("sess-new-2", "u-new")
+	if len(c.sessionOwners) != maxTrackedSessionCount {
+		t.Fatalf("len = %d, want %d", len(c.sessionOwners), maxTrackedSessionCount)
+	}
+	if got := c.checkSessionOwner("sess-oldest", "u-old"); got != sessionOwnerUnknown {
+		t.Fatalf("expected sess-oldest evicted, got %v", got)
+	}
+	if got := c.checkSessionOwner("sess-0000", "u-live"); got != sessionOwnerMatches {
+		t.Fatalf("expected newer entry sess-0000 preserved, got %v", got)
+	}
+	if got := c.checkSessionOwner("sess-new-2", "u-new"); got != sessionOwnerMatches {
+		t.Fatalf("expected sess-new-2 bound, got %v", got)
 	}
 }

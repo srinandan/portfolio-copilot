@@ -135,3 +135,37 @@ func TestSPARoutes_APIRouteNotFoundReturns404JSON(t *testing.T) {
 		t.Errorf("body = %q, want json not found error", w.Body.String())
 	}
 }
+
+func TestSPARoutes_RejectsDotSegments(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<html>spa-app</html>"), 0o644); err != nil {
+		t.Fatalf("write index: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("SECRET=1"), 0o644); err != nil {
+		t.Fatalf("write .env: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, ".git"), 0o755); err != nil {
+		t.Fatalf("mkdir .git: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".git", "config"), []byte("[core]"), 0o644); err != nil {
+		t.Fatalf("write .git/config: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "assets"), 0o755); err != nil {
+		t.Fatalf("mkdir assets: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "assets", ".hidden"), []byte("secret"), 0o644); err != nil {
+		t.Fatalf("write .hidden: %v", err)
+	}
+
+	r := gin.New()
+	setupSPARoutes(r, dir)
+
+	for _, p := range []string{"/.env", "/.git/config", "/.git", "/assets/.hidden"} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, p, nil))
+		if w.Code != http.StatusNotFound {
+			t.Errorf("GET %s status = %d, want 404 (body=%q)", p, w.Code, w.Body.String())
+		}
+	}
+}

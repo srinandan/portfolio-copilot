@@ -683,6 +683,73 @@ func TestHandlePlanResumeA2A_SecurityHardening(t *testing.T) {
 	})
 }
 
+func TestRecomputeActionValuation_LimitSell(t *testing.T) {
+	t.Run("uses max(limit_price, live_quote) for limit sell", func(t *testing.T) {
+		srv := &Server{Quotes: defaultTestQuotes()} // AAPL = 200
+		lowLimit := 1.0
+		actLow := &contracts.ProposedAction{
+			Ticker: "AAPL", Side: contracts.ActionSideSell, Quantity: 10,
+			OrderType: contracts.OrderTypeLimit, LimitPriceUSD: &lowLimit,
+		}
+		if err := srv.recomputeActionValuation(context.Background(), actLow); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if *actLow.EstimatedPriceUSD != 200.0 || *actLow.EstimatedValueUSD != 2000.0 {
+			t.Fatalf("got price=%v val=%v, want 200/2000", *actLow.EstimatedPriceUSD, *actLow.EstimatedValueUSD)
+		}
+
+		highLimit := 250.0
+		actHigh := &contracts.ProposedAction{
+			Ticker: "AAPL", Side: contracts.ActionSideSell, Quantity: 10,
+			OrderType: contracts.OrderTypeLimit, LimitPriceUSD: &highLimit,
+		}
+		if err := srv.recomputeActionValuation(context.Background(), actHigh); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if *actHigh.EstimatedPriceUSD != 250.0 || *actHigh.EstimatedValueUSD != 2500.0 {
+			t.Fatalf("got price=%v val=%v, want 250/2500", *actHigh.EstimatedPriceUSD, *actHigh.EstimatedValueUSD)
+		}
+	})
+
+	t.Run("fails closed in RequireIAP mode when quote unavailable or nil", func(t *testing.T) {
+		lp := 100.0
+		for _, tc := range []struct {
+			name   string
+			quotes market.QuoteProvider
+		}{
+			{"nil quotes", nil},
+			{"quote error", &staticQuoteProvider{err: errors.New("upstream down")}},
+			{"non-positive quote", &staticQuoteProvider{prices: map[string]float64{"AAPL": 0}}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				srv := &Server{RequireIAP: true, Quotes: tc.quotes}
+				act := &contracts.ProposedAction{
+					Ticker: "AAPL", Side: contracts.ActionSideSell, Quantity: 5,
+					OrderType: contracts.OrderTypeLimit, LimitPriceUSD: &lp,
+				}
+				if err := srv.recomputeActionValuation(context.Background(), act); err == nil {
+					t.Fatal("expected error in RequireIAP mode")
+				}
+			})
+		}
+	})
+
+	t.Run("keeps limit_price in non-IAP mode when quote provider is nil", func(t *testing.T) {
+		lp := 100.0
+		srv := &Server{RequireIAP: false, Quotes: nil}
+		act := &contracts.ProposedAction{
+			Ticker: "AAPL", Side: contracts.ActionSideSell, Quantity: 5,
+			OrderType: contracts.OrderTypeLimit, LimitPriceUSD: &lp,
+		}
+		if err := srv.recomputeActionValuation(context.Background(), act); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if *act.EstimatedPriceUSD != 100.0 || *act.EstimatedValueUSD != 500.0 {
+			t.Fatalf("got price=%v val=%v, want 100/500", *act.EstimatedPriceUSD, *act.EstimatedValueUSD)
+		}
+	})
+}
+
 type racyGetStore struct {
 	*mockStore
 	afterGet func(actionID string)

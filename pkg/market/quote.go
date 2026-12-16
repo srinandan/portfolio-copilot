@@ -18,12 +18,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
 	"time"
+	"unicode"
 
 	"portfolio-copilot/pkg/finance"
 )
@@ -60,6 +62,22 @@ type AlpacaQuoteClient struct {
 	httpClient        *http.Client
 }
 
+func rejectQuoteRedirects(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
+}
+
+func isValidQuoteTicker(symbol string) bool {
+	if symbol == "" || symbol == "." || symbol == ".." || len(symbol) > 32 {
+		return false
+	}
+	for _, r := range symbol {
+		if unicode.IsSpace(r) || r == '/' || r == '\\' || r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
 // NewAlpacaQuoteClient builds a quote client from config or ALPACA_API_KEY_ID / ALPACA_API_SECRET env vars.
 func NewAlpacaQuoteClient(cfg AlpacaQuoteConfig) *AlpacaQuoteClient {
 	key := strings.TrimSpace(cfg.APIKeyID)
@@ -74,9 +92,13 @@ func NewAlpacaQuoteClient(cfg AlpacaQuoteConfig) *AlpacaQuoteClient {
 	if base == "" {
 		base = DefaultAlpacaDataBaseURL
 	}
-	hc := cfg.HTTPClient
-	if hc == nil {
-		hc = &http.Client{Timeout: 10 * time.Second}
+	var hc *http.Client
+	if cfg.HTTPClient == nil {
+		hc = &http.Client{Timeout: 10 * time.Second, CheckRedirect: rejectQuoteRedirects}
+	} else {
+		cp := *cfg.HTTPClient
+		cp.CheckRedirect = rejectQuoteRedirects
+		hc = &cp
 	}
 	return &AlpacaQuoteClient{
 		apiKeyID:          key,
@@ -93,6 +115,9 @@ func (c *AlpacaQuoteClient) GetQuote(ctx context.Context, ticker string) (float6
 	symbol := strings.ToUpper(strings.TrimSpace(ticker))
 	if symbol == "" {
 		return 0, fmt.Errorf("ticker must not be empty")
+	}
+	if !isValidQuoteTicker(symbol) {
+		return 0, fmt.Errorf("invalid ticker %q", ticker)
 	}
 	price, err := c.fetchLiveQuote(ctx, symbol)
 	if err == nil {
@@ -111,6 +136,9 @@ func (c *AlpacaQuoteClient) GetQuoteWithCredentials(ctx context.Context, ticker,
 	symbol := strings.ToUpper(strings.TrimSpace(ticker))
 	if symbol == "" {
 		return 0, fmt.Errorf("ticker must not be empty")
+	}
+	if !isValidQuoteTicker(symbol) {
+		return 0, fmt.Errorf("invalid ticker %q", ticker)
 	}
 	price, err := c.fetchLiveQuoteWithCredentials(ctx, symbol, strings.TrimSpace(apiKeyID), strings.TrimSpace(apiSecret))
 	if err != nil {
@@ -150,7 +178,7 @@ func (c *AlpacaQuoteClient) fetchLiveQuoteWithCredentials(ctx context.Context, s
 			Price float64 `json:"p"`
 		} `json:"trade"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&payload); err != nil {
 		return 0, fmt.Errorf("decode Alpaca quote JSON: %w", err)
 	}
 	if payload.Trade.Price <= 0 {

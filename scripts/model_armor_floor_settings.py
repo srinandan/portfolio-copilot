@@ -82,7 +82,15 @@ def build_floor_setting_payload(
     pi_confidence: str = "MEDIUM_AND_ABOVE",
 ) -> Dict[str, Any]:
     """Constructs the canonical Model Armor floor setting specification for Portfolio Copilot."""
-    is_inspect_only = enforcement_mode.upper() == "INSPECT_ONLY"
+    mode = enforcement_mode.upper()
+    if mode == "INSPECT_ONLY":
+        mode_field = {"inspectOnly": True}
+    elif mode == "INSPECT_AND_BLOCK":
+        mode_field = {"inspectAndBlock": True}
+    else:
+        raise ValueError(
+            f"Unsupported enforcement_mode {enforcement_mode!r}; expected 'INSPECT_ONLY' or 'INSPECT_AND_BLOCK'."
+        )
     return {
         "enableFloorSettingEnforcement": enable_enforcement,
         "integratedServices": [
@@ -90,11 +98,11 @@ def build_floor_setting_payload(
             "GOOGLE_MCP_SERVER",
         ],
         "aiPlatformFloorSetting": {
-            "inspectOnly": is_inspect_only,
+            **mode_field,
             "enableCloudLogging": enable_cloud_logging,
         },
         "googleMcpServerFloorSetting": {
-            "inspectOnly": is_inspect_only,
+            **mode_field,
             "enableCloudLogging": enable_cloud_logging,
         },
         "floorSettingMetadata": {

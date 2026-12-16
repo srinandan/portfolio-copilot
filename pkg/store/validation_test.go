@@ -379,3 +379,56 @@ func TestRejectProposedAction_InputValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestStoreMethods_ValidateDocID(t *testing.T) {
+	c := getTestClient(t)
+	ctx := context.Background()
+	badIDs := []string{"", " ", "a/b", "../escape", ".", "..", "id.with.dot", strings.Repeat("a", 129)}
+
+	for _, bad := range badIDs {
+		t.Run("id="+bad, func(t *testing.T) {
+			if _, err := c.GetProposedAction(ctx, bad); err == nil {
+				t.Errorf("GetProposedAction(%q) = nil, want error", bad)
+			}
+			if err := c.UpdateProposedActionStatus(ctx, bad, contracts.ActionStatusApproved); err == nil {
+				t.Errorf("UpdateProposedActionStatus(%q) = nil, want error", bad)
+			}
+			if err := c.ClaimProposedActionForExecution(ctx, bad, "demo_user", &contracts.ProposedAction{}); err == nil {
+				t.Errorf("ClaimProposedActionForExecution(%q) = nil, want error", bad)
+			}
+			if err := c.CreateProposedAction(ctx, &contracts.ProposedAction{ActionID: bad}); err == nil {
+				t.Errorf("CreateProposedAction(%q) = nil, want error", bad)
+			}
+			if err := c.SetProposedAction(ctx, &contracts.ProposedAction{ActionID: bad}); err == nil {
+				t.Errorf("SetProposedAction(%q) = nil, want error", bad)
+			}
+			if _, err := c.GetW2Document(ctx, "demo_user", bad); err == nil {
+				t.Errorf("GetW2Document(%q) = nil, want error", bad)
+			}
+			if err := c.DeleteW2Document(ctx, "demo_user", bad); err == nil {
+				t.Errorf("DeleteW2Document(%q) = nil, want error", bad)
+			}
+			if err := c.SetDocument(ctx, &contracts.DocumentItem{ID: bad, UserID: "demo_user"}); err == nil {
+				t.Errorf("SetDocument(%q) = nil, want error", bad)
+			}
+			if err := c.SetW2Document(ctx, &contracts.W2Document{ID: bad, UserID: "demo_user"}); err == nil {
+				t.Errorf("SetW2Document(%q) = nil, want error", bad)
+			}
+			if err := c.AppendAuditLog(ctx, &contracts.AuditLogEntry{LogID: bad}); err == nil {
+				t.Errorf("AppendAuditLog(%q) = nil, want error", bad)
+			}
+		})
+	}
+}
+
+func TestNextIPSVersion(t *testing.T) {
+	if got := nextIPSVersion(nil); got != 1 {
+		t.Errorf("nextIPSVersion(nil) = %d, want 1", got)
+	}
+	if got := nextIPSVersion([]int{1}); got != 2 {
+		t.Errorf("nextIPSVersion([1]) = %d, want 2", got)
+	}
+	if got := nextIPSVersion([]int{2, 5, 3}); got != 6 {
+		t.Errorf("nextIPSVersion([2,5,3]) = %d, want 6", got)
+	}
+}

@@ -20,6 +20,18 @@
 # Usage: ./scripts/deploy_gchat.sh [PROJECT_ID] [REGION]
 set -euo pipefail
 
+IAP_TMP=""
+RENDERED_TMP=""
+cleanup_tmp_files() {
+  if [[ -n "${IAP_TMP}" ]]; then
+    rm -f "${IAP_TMP}"
+  fi
+  if [[ -n "${RENDERED_TMP}" ]]; then
+    rm -f "${RENDERED_TMP}"
+  fi
+}
+trap cleanup_tmp_files EXIT
+
 PROJECT_ID="${1:-${GOOGLE_CLOUD_PROJECT:-$(gcloud config get-value project 2>/dev/null)}}"
 REGION="${2:-${GOOGLE_CLOUD_LOCATION:-us-central1}}"
 COPILOT_SERVICE_NAME="${COPILOT_SERVICE_NAME:-portfolio-copilot-agent}"
@@ -114,6 +126,7 @@ PY
     --region="${REGION}" \
     --service="${COPILOT_SERVICE_NAME}" >/dev/null
   rm -f "${IAP_TMP}"
+  IAP_TMP=""
   echo "    Verified IAP access for ${GCHAT_RUNTIME_SA} (clientId=${ADAPTER_CLIENT_ID})"
 else
   A2A_USE_CLOUD_RUN_IAM="true"
@@ -154,6 +167,7 @@ GCHAT_HTTP_ENDPOINT="${EXISTING_URL:-https://pending.invalid}"
 render_and_replace() {
   local rendered
   rendered="$(mktemp -t gchat-service-XXXXXX.yaml)"
+  RENDERED_TMP="${rendered}"
   export GCHAT_SERVICE_NAME GCHAT_RUNTIME_SA GCHAT_IMAGE A2A_TARGET_URL A2A_IAP_AUDIENCE A2A_USE_CLOUD_RUN_IAM A2A_REQUEST_TIMEOUT GCHAT_OIDC_VERIFY GCHAT_HTTP_ENDPOINT GCHAT_ALLOWED_CALLER_EMAILS GCHAT_ASYNC_MODE GCHAT_SYNC_BUDGET GCHAT_MULTIUSER_SPACES GCHAT_WELCOME_MESSAGE GCHAT_CARD_TITLE
   python3 - <<'PY' > "${rendered}"
 import os
@@ -184,6 +198,7 @@ PY
     --region="${REGION}" \
     --quiet
   rm -f "${rendered}"
+  RENDERED_TMP=""
 }
 
 echo "==> [4/5] Deploying private Cloud Run service ${GCHAT_SERVICE_NAME} (${GCHAT_IMAGE})"

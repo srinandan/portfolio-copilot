@@ -15,12 +15,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -54,6 +56,37 @@ func validateUserID(userID string) (string, error) {
 		return "", fmt.Errorf("invalid user_id format: %q", userID)
 	}
 	return trimmed, nil
+}
+
+func sanitizeUploadFilename(name string) string {
+	normalized := strings.ReplaceAll(name, "\\", "/")
+	base := filepath.Base(normalized)
+	var b strings.Builder
+	b.Grow(len(base))
+	for _, r := range base {
+		if r < 0x20 || r == 0x7f || r == '/' || r == '\\' {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	cleaned := strings.TrimSpace(b.String())
+	if cleaned == "" || cleaned == "." || cleaned == ".." {
+		return "upload"
+	}
+	return cleaned
+}
+
+func matchesExpectedMagicBytes(mimeType string, data []byte) bool {
+	switch mimeType {
+	case "application/pdf":
+		return bytes.HasPrefix(data, []byte("%PDF-"))
+	case "image/png":
+		return bytes.HasPrefix(data, []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
+	case "image/jpeg":
+		return bytes.HasPrefix(data, []byte{0xff, 0xd8, 0xff})
+	default:
+		return false
+	}
 }
 
 // Server holds dependencies for HTTP handlers, using interfaces for testability.
@@ -622,7 +655,8 @@ func (s *Server) HandleUploadDocument(c *gin.Context) {
 		return
 	}
 
-	ext := strings.ToLower(filepath.Ext(fileHeader.Filename))
+	filename := sanitizeUploadFilename(fileHeader.Filename)
+	ext := strings.ToLower(filepath.Ext(filename))
 	var expectedExt string
 	switch documentType {
 	case "transactions":
@@ -653,7 +687,7 @@ func (s *Server) HandleUploadDocument(c *gin.Context) {
 	docItem := contracts.DocumentItem{
 		ID:           docID,
 		UserID:       userID,
-		Filename:     fileHeader.Filename,
+		Filename:     filename,
 		DocumentType: documentType,
 		AccountType:  documentType,
 		TargetTable:  targetTable,
@@ -758,7 +792,7 @@ func (s *Server) HandleUploadDocument(c *gin.Context) {
 
 			amtStr := strings.TrimSpace(row[2])
 			amt, err := strconv.ParseFloat(amtStr, 64)
-			if err != nil {
+			if err != nil || math.IsNaN(amt) || math.IsInf(amt, 0) {
 				errMsg := fmt.Sprintf("row %d: invalid amount '%s'", rowNum, amtStr)
 				docItem.Status = "FAILED"
 				docItem.ErrorMessage = &errMsg
@@ -943,7 +977,8 @@ func (s *Server) HandleUploadW2(c *gin.Context) {
 		return
 	}
 
-	ext := strings.ToLower(filepath.Ext(fileHeader.Filename))
+	filename := sanitizeUploadFilename(fileHeader.Filename)
+	ext := strings.ToLower(filepath.Ext(filename))
 	var mimeType string
 	switch ext {
 	case ".pdf":
@@ -970,8 +1005,13 @@ func (s *Server) HandleUploadW2(c *gin.Context) {
 		return
 	}
 
+	if !matchesExpectedMagicBytes(mimeType, fileBytes) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("file content does not match declared file type %q", mimeType)})
+		return
+	}
+
 	ctx := c.Request.Context()
-	w2Doc, err := s.DocAIParser.ParseW2(ctx, fileBytes, mimeType, fileHeader.Filename, userID)
+	w2Doc, err := s.DocAIParser.ParseW2(ctx, fileBytes, mimeType, filename, userID)
 	if err != nil {
 		slog.ErrorContext(ctx, "Document AI W-2 extraction failed", "user_id", userID, "error", err)
 		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("failed to extract W-2 data: %v", err)})
@@ -979,7 +1019,7 @@ func (s *Server) HandleUploadW2(c *gin.Context) {
 	}
 
 	w2Doc.UserID = userID
-	w2Doc.Filename = fileHeader.Filename
+	w2Doc.Filename = filename
 	w2Doc.SizeBytes = fileHeader.Size
 
 	if s.Store != nil {
@@ -992,7 +1032,7 @@ func (s *Server) HandleUploadW2(c *gin.Context) {
 		docItem := contracts.DocumentItem{
 			ID:           w2Doc.ID,
 			UserID:       userID,
-			Filename:     fileHeader.Filename,
+			Filename:     filename,
 			DocumentType: "w2",
 			AccountType:  "tax",
 			SizeBytes:    fileHeader.Size,

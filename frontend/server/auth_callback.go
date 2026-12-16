@@ -42,7 +42,9 @@ const (
 	authCallbackCSRFCookie = "pc_auth_csrf"
 	authResumeCookie       = "pc_auth_resume"
 	maxAuthResumeCookieLen = 3500
+	authResumeTTL          = 120 * time.Second
 	pendingConsentTTL      = 15 * time.Minute
+	maxPendingConsents     = 1024
 )
 
 type pendingConsent struct {
@@ -61,6 +63,7 @@ type authResumePayload struct {
 	Prompt      string `json:"prompt"`
 	SessionID   string `json:"session_id,omitempty"`
 	ServerName  string `json:"server_name,omitempty"`
+	ExpiresAt   int64  `json:"exp"`
 }
 
 type authFinalizeRequest struct {
@@ -73,10 +76,19 @@ type authFinalizeRequest struct {
 	ConsentNonce          string `json:"consent_nonce"`
 }
 
+func pendingConsentKey(initiatorUserID, key string) string {
+	return initiatorUserID + "\x00" + key
+}
+
 func (c *A2AClient) recordPendingConsent(p pendingConsent) {
 	if p.ConsentNonce == "" && p.AuthProviderID == "" {
 		return
 	}
+	initiatorUserID := strings.TrimSpace(p.InitiatorUserID)
+	if initiatorUserID == "" {
+		return
+	}
+	p.InitiatorUserID = initiatorUserID
 	now := time.Now().UTC()
 	if p.ExpiresAt.IsZero() {
 		p.ExpiresAt = now.Add(pendingConsentTTL)
@@ -88,6 +100,7 @@ func (c *A2AClient) recordPendingConsent(p pendingConsent) {
 	if key == "" {
 		return
 	}
+	scopedKey := pendingConsentKey(initiatorUserID, key)
 
 	c.consentMu.Lock()
 	defer c.consentMu.Unlock()
@@ -95,7 +108,47 @@ func (c *A2AClient) recordPendingConsent(p pendingConsent) {
 		c.pendingConsents = make(map[string]pendingConsent)
 	}
 	c.pruneExpiredConsentsLocked(now)
-	c.pendingConsents[key] = p
+	if _, exists := c.pendingConsents[scopedKey]; !exists {
+		for len(c.pendingConsents) >= maxPendingConsents {
+			var oldestKey string
+			var oldestExp time.Time
+			first := true
+			for k, v := range c.pendingConsents {
+				if first || v.ExpiresAt.Before(oldestExp) {
+					oldestKey = k
+					oldestExp = v.ExpiresAt
+					first = false
+				}
+			}
+			if first {
+				break
+			}
+			delete(c.pendingConsents, oldestKey)
+		}
+	}
+	c.pendingConsents[scopedKey] = p
+}
+
+func (c *A2AClient) findPendingConsentLocked(initiatorUserID, uid, authProvider string) (string, pendingConsent, bool) {
+	if uid != "" {
+		scoped := pendingConsentKey(initiatorUserID, uid)
+		if p, ok := c.pendingConsents[scoped]; ok && p.InitiatorUserID == initiatorUserID {
+			return scoped, p, true
+		}
+	}
+	if authProvider != "" {
+		scoped := pendingConsentKey(initiatorUserID, authProvider)
+		if p, ok := c.pendingConsents[scoped]; ok && p.InitiatorUserID == initiatorUserID {
+			return scoped, p, true
+		}
+		prefix := initiatorUserID + "\x00"
+		for k, p := range c.pendingConsents {
+			if strings.HasPrefix(k, prefix) && p.InitiatorUserID == initiatorUserID && authProviderMatches(authProvider, p.AuthProviderID) {
+				return k, p, true
+			}
+		}
+	}
+	return "", pendingConsent{}, false
 }
 
 func (c *A2AClient) lookupPendingConsent(initiatorUserID, uid, authProvider string) (string, pendingConsent, bool) {
@@ -110,29 +163,27 @@ func (c *A2AClient) lookupPendingConsent(initiatorUserID, uid, authProvider stri
 	c.consentMu.Lock()
 	defer c.consentMu.Unlock()
 	c.pruneExpiredConsentsLocked(now)
-
-	if uid != "" {
-		if p, ok := c.pendingConsents[uid]; ok && p.InitiatorUserID == initiatorUserID {
-			return uid, p, true
-		}
-	}
-	if authProvider != "" {
-		if p, ok := c.pendingConsents[authProvider]; ok && p.InitiatorUserID == initiatorUserID {
-			return authProvider, p, true
-		}
-		for k, p := range c.pendingConsents {
-			if p.InitiatorUserID == initiatorUserID && authProviderMatches(authProvider, p.AuthProviderID) {
-				return k, p, true
-			}
-		}
-	}
-	return "", pendingConsent{}, false
+	return c.findPendingConsentLocked(initiatorUserID, uid, authProvider)
 }
 
-func (c *A2AClient) deletePendingConsent(key string) {
+func (c *A2AClient) takePendingConsent(initiatorUserID, uid, authProvider string) (pendingConsent, bool) {
+	now := time.Now().UTC()
+	initiatorUserID = strings.TrimSpace(initiatorUserID)
+	uid = strings.TrimSpace(uid)
+	authProvider = strings.TrimSpace(authProvider)
+	if initiatorUserID == "" {
+		return pendingConsent{}, false
+	}
+
 	c.consentMu.Lock()
 	defer c.consentMu.Unlock()
+	c.pruneExpiredConsentsLocked(now)
+	key, p, ok := c.findPendingConsentLocked(initiatorUserID, uid, authProvider)
+	if !ok {
+		return pendingConsent{}, false
+	}
 	delete(c.pendingConsents, key)
+	return p, true
 }
 
 func (c *A2AClient) pruneExpiredConsentsLocked(now time.Time) {
@@ -336,8 +387,8 @@ func (s *Server) HandleAuthCallbackGet(ctx *gin.Context) {
 	if err := authCallbackConfirmTmpl.Execute(&buf, authCallbackConfirmData{
 		TargetLabel:           targetLabel,
 		CSRFToken:             csrfToken,
-		UUID:                  firstNonEmpty(uid, pending.UID),
-		AuthProviderName:      firstNonEmpty(authProvider, pending.AuthProviderID),
+		UUID:                  pending.UID,
+		AuthProviderName:      pending.AuthProviderID,
 		UserIDValidationState: validationState,
 	}); err != nil {
 		renderAuthCallbackError(ctx, http.StatusInternalServerError, "Failed to render confirmation page.")
@@ -391,7 +442,7 @@ func (s *Server) HandleAuthCallbackPost(ctx *gin.Context) {
 		return
 	}
 
-	key, pending, ok := s.Agent.lookupPendingConsent(caller.UserID, uid, authProvider)
+	pending, ok := s.Agent.takePendingConsent(caller.UserID, uid, authProvider)
 	if !ok {
 		renderAuthCallbackError(ctx, http.StatusBadRequest, "Pending authorization request was not found or expired. Please return to Portfolio Copilot and ask again.")
 		return
@@ -399,10 +450,10 @@ func (s *Server) HandleAuthCallbackPost(ctx *gin.Context) {
 
 	err = s.Agent.finalizeConsent(ctx.Request.Context(), authFinalizeRequest{
 		SessionID:             pending.SessionID,
-		UID:                   firstNonEmpty(pending.UID, uid),
-		UUID:                  firstNonEmpty(uid, pending.UID),
+		UID:                   pending.UID,
+		UUID:                  pending.UID,
 		AuthProviderID:        pending.AuthProviderID,
-		AuthProviderName:      firstNonEmpty(authProvider, pending.AuthProviderID),
+		AuthProviderName:      pending.AuthProviderID,
 		UserIDValidationState: validationState,
 		ConsentNonce:          pending.ConsentNonce,
 	})
@@ -412,7 +463,6 @@ func (s *Server) HandleAuthCallbackPost(ctx *gin.Context) {
 		return
 	}
 
-	s.Agent.deletePendingConsent(key)
 	s.setAuthResumeCookie(ctx, pending)
 	redirectTarget := "/?auth_finalized=1"
 	if pending.ServerName != "" {
@@ -487,6 +537,7 @@ func (s *Server) setAuthResumeCookie(ctx *gin.Context, pending pendingConsent) {
 		Prompt:      prompt,
 		SessionID:   pending.SessionID,
 		ServerName:  pending.ServerName,
+		ExpiresAt:   time.Now().UTC().Add(authResumeTTL).Unix(),
 	})
 	if err != nil {
 		return
@@ -544,6 +595,10 @@ func (s *Server) HandleAuthResume(ctx *gin.Context) {
 		return
 	}
 	if payload.OwnerUserID == "" || payload.OwnerUserID != caller.UserID {
+		ctx.Status(http.StatusNoContent)
+		return
+	}
+	if payload.ExpiresAt <= 0 || time.Now().UTC().Unix() > payload.ExpiresAt {
 		ctx.Status(http.StatusNoContent)
 		return
 	}

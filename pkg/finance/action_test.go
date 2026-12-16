@@ -235,3 +235,40 @@ func TestCalculateDraftAction_DriftTrimBandResolution(t *testing.T) {
 		})
 	}
 }
+
+func TestCalculateDraftAction_ReconciledTotalAndDuplicateTickers(t *testing.T) {
+	now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+
+	t.Run("ignores inflated reported TotalValueUSD", func(t *testing.T) {
+		holdings := &contracts.HoldingsSnapshot{
+			UserID: "demo_user",
+			AsOf:   now,
+			Positions: []contracts.Position{
+				{Ticker: "AAPL", Quantity: 100, AssetClass: "US Equity", MarketValueUSD: 20000},
+				{Ticker: "BND", Quantity: 800, AssetClass: "Fixed Income", MarketValueUSD: 80000},
+			},
+			TotalValueUSD: fptr(1000000),
+		}
+		req := &RequestedTrade{Ticker: "AAPL", Side: contracts.ActionSideBuy, Quantity: 100} // 100 * 150 = 15k -> 35% > 25%
+		if _, err := CalculateDraftAction(nil, req, holdings, sampleIPS(), nil, nil); err == nil || !strings.Contains(err.Error(), "concentration limit") {
+			t.Fatalf("expected concentration limit error with reconciled total, got %v", err)
+		}
+	})
+
+	t.Run("sums duplicate ticker positions", func(t *testing.T) {
+		holdings := &contracts.HoldingsSnapshot{
+			UserID: "demo_user",
+			AsOf:   now,
+			Positions: []contracts.Position{
+				{Ticker: "AAPL", Quantity: 75, AssetClass: "US Equity", MarketValueUSD: 15000},
+				{Ticker: "aapl", Quantity: 50, AssetClass: "US Equity", MarketValueUSD: 10000},
+				{Ticker: "BND", Quantity: 750, AssetClass: "Fixed Income", MarketValueUSD: 75000},
+			},
+			TotalValueUSD: fptr(100000),
+		}
+		req := &RequestedTrade{Ticker: "AAPL", Side: contracts.ActionSideBuy, Quantity: 10} // 1.5k -> 26.5% > 25%
+		if _, err := CalculateDraftAction(nil, req, holdings, sampleIPS(), nil, nil); err == nil || !strings.Contains(err.Error(), "concentration limit") {
+			t.Fatalf("expected concentration limit error summing duplicate lots, got %v", err)
+		}
+	})
+}

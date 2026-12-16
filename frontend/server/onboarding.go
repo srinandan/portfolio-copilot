@@ -104,6 +104,9 @@ func (s *Server) HandleApplyOnboarding(ctx *gin.Context) {
 		ctx.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("apply_failed: %v", err)})
 		return
 	}
+	if artifacts.AuditEntry != nil && artifacts.AuditEntry.RelatedIPSVersion != nil {
+		artifacts.AuditEntry.RelatedIPSVersion.Version = artifacts.IPS.Version
+	}
 	if err := s.Store.SetLiabilities(reqCtx, validUID, artifacts.Liabilities); err != nil {
 		slog.ErrorContext(reqCtx, "failed to persist liabilities", "user_id", validUID, "error", err)
 		ctx.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("apply_failed: %v", err)})

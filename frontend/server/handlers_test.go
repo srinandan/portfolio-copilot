@@ -1518,3 +1518,77 @@ func TestHandlers_RejectMalformedUserID(t *testing.T) {
 		}
 	}
 }
+
+func TestHandlers_UploadSanitizationAndValidation(t *testing.T) {
+	t.Run("sanitizeUploadFilename strips paths and control chars", func(t *testing.T) {
+		cases := []struct {
+			in   string
+			want string
+		}{
+			{"statement.csv", "statement.csv"},
+			{"../../etc/passwd.csv", "passwd.csv"},
+			{`C:\Users\alice\w2_2024.pdf`, "w2_2024.pdf"},
+			{"bad\r\nname\x00.pdf", "badname.pdf"},
+			{"..", "upload"},
+			{"   ", "upload"},
+		}
+		for _, tc := range cases {
+			if got := sanitizeUploadFilename(tc.in); got != tc.want {
+				t.Errorf("sanitizeUploadFilename(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		}
+	})
+
+	t.Run("CSV rejects NaN and Inf amounts", func(t *testing.T) {
+		mock := newMockStore()
+		srv := &Server{Store: mock, BQRunner: newMockBQRunner()}
+		r := setupTestRouterWithServer(srv)
+		for _, amt := range []string{"NaN", "nan", "Inf", "+Inf", "-Inf", "Infinity"} {
+			csvBody := "user_id,transaction_date,amount,description,raw_category,normalized_category\n" +
+				"u1,2026-01-15," + amt + ",coffee,dining,dining\n"
+			req, err := createMultipartUpload("file", "tx.csv", "transactions", "checking_transactions", "demo_user", []byte(csvBody))
+			if err != nil {
+				t.Fatalf("createMultipartUpload: %v", err)
+			}
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			if w.Code != http.StatusBadRequest {
+				t.Errorf("amount %q: status = %d, want 400; body=%s", amt, w.Code, w.Body.String())
+			}
+		}
+	})
+
+	t.Run("W2 upload validates magic bytes", func(t *testing.T) {
+		mock := newMockStore()
+		srv := &Server{Store: mock, DocAIParser: documentai.NewMockW2Parser()}
+		r := setupTestRouterWithServer(srv)
+
+		cases := []struct {
+			name     string
+			filename string
+			data     []byte
+			wantCode int
+		}{
+			{"valid pdf", "w2.pdf", []byte("%PDF-1.7 body"), http.StatusOK},
+			{"spoofed pdf", "w2.pdf", []byte("<html>not a pdf</html>"), http.StatusBadRequest},
+			{"valid png", "w2.png", []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0x00}, http.StatusOK},
+			{"spoofed png", "w2.png", []byte("%PDF-1.4"), http.StatusBadRequest},
+			{"valid jpeg", "w2.jpg", []byte{0xff, 0xd8, 0xff, 0xe0}, http.StatusOK},
+			{"spoofed jpeg", "w2.jpeg", []byte("not-jpeg"), http.StatusBadRequest},
+			{"empty pdf", "w2.pdf", []byte{}, http.StatusBadRequest},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				req, err := createW2MultipartUpload(tc.filename, "user_magic", tc.data)
+				if err != nil {
+					t.Fatalf("createW2MultipartUpload: %v", err)
+				}
+				w := httptest.NewRecorder()
+				r.ServeHTTP(w, req)
+				if w.Code != tc.wantCode {
+					t.Errorf("status = %d, want %d; body=%s", w.Code, tc.wantCode, w.Body.String())
+				}
+			})
+		}
+	})
+}

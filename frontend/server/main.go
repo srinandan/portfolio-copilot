@@ -128,7 +128,7 @@ func run() error {
 	})
 
 	// Data and governance API routes behind IAP identity extraction/enforcement and same-origin CSRF protection.
-	api := r.Group("/api", IAPIdentityMiddleware(srv.RequireIAP, srv.IAPJWTAudience), SameOriginMiddleware())
+	api := r.Group("/api", NoStoreCacheMiddleware(), IAPIdentityMiddleware(srv.RequireIAP, srv.IAPJWTAudience), SameOriginMiddleware())
 	api.GET("/me", srv.HandleGetMe)
 	api.GET("/holdings", srv.HandleGetHoldings)
 	api.GET("/spending_report", srv.HandleGetSpendingReport)
