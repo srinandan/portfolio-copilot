@@ -600,3 +600,26 @@ func TestInvokeReviewer_DoesNotForwardUserAssertion(t *testing.T) {
 		t.Fatalf("Reviewer received X-User-Assertion = %q, want empty", gotHeader)
 	}
 }
+
+func TestReviewProposedAction_NilReviewerFailsClosedInIAPMode(t *testing.T) {
+	ms := newMockStore()
+	seedComplianceStore(ms)
+	srv := &Server{
+		Store:      ms,
+		RequireIAP: true,
+		Reviewer:   nil,
+	}
+	verdict := srv.reviewProposedAction(t.Context(), nil, "demo_user", ms.proposedActions["act_1"])
+	if verdict == nil || verdict.OverallPass || !verdict.RequiresHumanApproval {
+		t.Fatalf("expected fail-closed verdict when RequireIAP && Reviewer==nil, got %+v", verdict)
+	}
+	var sawAvail bool
+	for _, rr := range verdict.RuleResults {
+		if rr.RuleID == "reviewer_service_availability" && !rr.Passed {
+			sawAvail = true
+		}
+	}
+	if !sawAvail {
+		t.Fatalf("expected failed reviewer_service_availability rule, got %+v", verdict.RuleResults)
+	}
+}

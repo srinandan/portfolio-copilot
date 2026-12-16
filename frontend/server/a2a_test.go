@@ -785,8 +785,17 @@ func TestStagePendingProposal_OverwritesUntrustedFields(t *testing.T) {
 	if action.ActionID == "forged-action-id" {
 		t.Error("expected ActionID to be overwritten")
 	}
+	if action.UserID != "demo_user" {
+		t.Errorf("UserID = %q, want demo_user", action.UserID)
+	}
 	if action.SessionID != "real-session" {
 		t.Errorf("SessionID = %q, want real-session", action.SessionID)
+	}
+	if action.ReviewOverallPass != nil {
+		t.Errorf("ReviewOverallPass = %v, want nil", *action.ReviewOverallPass)
+	}
+	if action.ReviewerVerdictID != nil {
+		t.Errorf("ReviewerVerdictID = %q, want nil", *action.ReviewerVerdictID)
 	}
 	if action.BrokerOrderID != nil {
 		t.Errorf("BrokerOrderID = %v, want nil", *action.BrokerOrderID)
@@ -952,7 +961,7 @@ func TestHandlePlanA2A_ForwardsUserAssertionAndScope(t *testing.T) {
 			Quotes:           defaultTestQuotes(),
 			RequireIAP:       true,
 			IAPJWTAudience:   testAud,
-			ReviewerScopeKey: []byte("test-scope-key-0123456789abcdef"),
+			ReviewerScopeKey: []byte("0123456789abcdef0123456789abcdef"),
 			Agent: &A2AClient{
 				baseURL:              copilotSrv.URL,
 				authMode:             "none",

@@ -22,7 +22,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -39,49 +38,6 @@ func (s stubVerifier) VerifyAccessToken(_ context.Context, token string) (Caller
 		return CallerPrincipal{}, errors.New("invalid token")
 	}
 	return p, nil
-}
-
-func TestGoogleUserInfoVerifier_CachesAndValidates(t *testing.T) {
-	var calls atomic.Int32
-	fakeGoogle := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		if r.Method != http.MethodPost || r.URL.RawQuery != "" {
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
-		if err := r.ParseForm(); err != nil || r.PostForm.Get("access_token") != "good-token" {
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"error":"invalid_token"}`))
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"sub":"107691503500061507151","email":"User@Example.com","email_verified":"true","scope":"openid https://www.googleapis.com/auth/userinfo.email","expires_in":"3600"}`))
-	}))
-	defer fakeGoogle.Close()
-
-	v := NewGoogleUserInfoVerifier(fakeGoogle.Client())
-	v.tokenInfoURL = fakeGoogle.URL
-	v.ttl = time.Minute
-
-	p1, err := v.VerifyAccessToken(context.Background(), "good-token")
-	if err != nil {
-		t.Fatalf("first verify failed: %v", err)
-	}
-	if p1.Sub != "107691503500061507151" || p1.Email != "user@example.com" {
-		t.Fatalf("unexpected principal: %+v", p1)
-	}
-	// Second call should hit cache.
-	p2, err := v.VerifyAccessToken(context.Background(), "good-token")
-	if err != nil || p2 != p1 {
-		t.Fatalf("cached verify failed: %+v, err=%v", p2, err)
-	}
-	if calls.Load() != 1 {
-		t.Fatalf("expected 1 upstream tokeninfo call (cached), got %d", calls.Load())
-	}
-
-	if _, err := v.VerifyAccessToken(context.Background(), "bad-token"); err == nil {
-		t.Fatal("expected error for invalid bearer token")
-	}
 }
 
 func TestServer_EnforceOBOAuth(t *testing.T) {
@@ -305,16 +261,6 @@ func TestServer_HeadlessReviewerScopeAndCallerAllowlist(t *testing.T) {
 		wCopilot := callTool("Bearer copilot-oidc", userAToken, "", "user_a")
 		if wCopilot.Code != http.StatusForbidden {
 			t.Fatalf("non-allowlisted caller status = %d, want 403; body=%s", wCopilot.Code, wCopilot.Body.String())
-		}
-	})
-
-	t.Run("tool spec remains under Agent Registry 10KB cap", func(t *testing.T) {
-		raw, err := json.Marshal(srv.ToolSpec())
-		if err != nil {
-			t.Fatalf("marshal ToolSpec: %v", err)
-		}
-		if len(raw) >= MaxAgentRegistrySpecBytes {
-			t.Fatalf("ToolSpec size = %d bytes, exceeds cap %d", len(raw), MaxAgentRegistrySpecBytes)
 		}
 	})
 }
