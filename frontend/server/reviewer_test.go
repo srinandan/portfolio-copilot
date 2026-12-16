@@ -281,8 +281,9 @@ func TestHandlePlanA2A_IndependentReviewerVerdictAndFailClosed(t *testing.T) {
 		copilotSrv := newFakeCopilot(proposalText)
 		defer copilotSrv.Close()
 
-		var gotReviewerPrompt string
+		var gotReviewerPrompt, gotScopeHeader string
 		reviewerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotScopeHeader = r.Header.Get(mcpserver.ReviewerScopeTokenHeader)
 			var rpc map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&rpc)
 			params, _ := rpc["params"].(map[string]any)
@@ -328,13 +329,19 @@ func TestHandlePlanA2A_IndependentReviewerVerdictAndFailClosed(t *testing.T) {
 		req.Header.Set("Content-Type", "application/json")
 		r.ServeHTTP(w, req)
 
-		m := regexp.MustCompile(`scope_token="([^"]+)"`).FindStringSubmatch(gotReviewerPrompt)
-		if len(m) != 2 {
-			t.Fatalf("expected scope_token in reviewer prompt, got: %s", gotReviewerPrompt)
+		if gotScopeHeader == "" {
+			t.Fatalf("expected %s header on reviewer request", mcpserver.ReviewerScopeTokenHeader)
 		}
-		principal, err := mcpserver.VerifyScopeToken(scopeKey, m[1], time.Now().UTC())
-		if err != nil || principal.Sub != "demo_user" {
-			t.Fatalf("VerifyScopeToken failed: principal=%+v err=%v", principal, err)
+		if strings.Contains(gotReviewerPrompt, "scope_token") || strings.Contains(gotReviewerPrompt, gotScopeHeader) {
+			t.Fatalf("reviewer prompt must not contain scope_token, got: %s", gotReviewerPrompt)
+		}
+		m := regexp.MustCompile(`"action_id":"([^"]+)"`).FindStringSubmatch(gotReviewerPrompt)
+		if len(m) != 2 {
+			t.Fatalf("expected action_id in reviewer prompt, got: %s", gotReviewerPrompt)
+		}
+		principal, claims, err := mcpserver.VerifyScopeToken(scopeKey, gotScopeHeader, time.Now().UTC())
+		if err != nil || principal.Sub != "demo_user" || claims.ActionID != m[1] {
+			t.Fatalf("VerifyScopeToken failed: principal=%+v claims=%+v err=%v", principal, claims, err)
 		}
 	})
 

@@ -22,8 +22,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"google.golang.org/api/idtoken"
 	"portfolio-copilot/pkg/store"
@@ -33,23 +36,109 @@ const (
 	// ReviewerScopeTokenHeader carries an optional BFF-signed scope token for headless reviewer MCP calls.
 	//nolint:gosec // G101: HTTP header name constant, not a hardcoded credential.
 	ReviewerScopeTokenHeader = "X-Reviewer-Scope-Token"
-	defaultScopeTokenTTL     = 5 * time.Minute
+	// MinScopeTokenSecretLen is the minimum HMAC-SHA256 secret length in bytes (256 bits).
+	MinScopeTokenSecretLen = 32
+	// ScopeTokenAudience binds scope tokens exclusively to portfolio-copilot-mcp.
+	//nolint:gosec // G101: JWT-style audience identifier, not a hardcoded credential.
+	ScopeTokenAudience = "portfolio-copilot-mcp"
+	// ScopeTokenType distinguishes reviewer scope tokens from other HMAC-signed tokens.
+	//nolint:gosec // G101: token type discriminator, not a hardcoded credential.
+	ScopeTokenType = "reviewer-scope"
+
+	defaultScopeTokenTTL = 2 * time.Minute
+	maxScopeActionIDLen  = 128
 )
 
-type scopeTokenClaims struct {
-	Sub string `json:"sub"`
-	Exp int64  `json:"exp"`
+// ReviewerAllowedTools is the read-only MCP tool allowlist permitted for
+// headless Reviewer turns. MintScopeToken copies and normalizes it defensively.
+var ReviewerAllowedTools = []string{
+	"evaluate_ips_rules",
+	"get_portfolio_snapshot",
+	"calculate_portfolio_drift",
+}
+
+// ScopeClaims holds the verified claims of a BFF-signed reviewer scope token.
+type ScopeClaims struct {
+	Sub      string   `json:"sub"`
+	Exp      int64    `json:"exp"`
+	Aud      string   `json:"aud"`
+	Typ      string   `json:"typ"`
+	ActionID string   `json:"action_id"`
+	Tools    []string `json:"tools"`
+}
+
+// AllowsTool reports whether name is explicitly listed in the token's tool allowlist.
+func (c ScopeClaims) AllowsTool(name string) bool {
+	return slices.Contains(c.Tools, name)
+}
+
+type scopeClaimsContextKey struct{}
+
+func withScopeClaims(ctx context.Context, claims ScopeClaims) context.Context {
+	return context.WithValue(ctx, scopeClaimsContextKey{}, claims)
+}
+
+func scopeClaimsFromContext(ctx context.Context) (ScopeClaims, bool) {
+	claims, ok := ctx.Value(scopeClaimsContextKey{}).(ScopeClaims)
+	return claims, ok && claims.Sub != ""
+}
+
+func validateScopeActionID(raw string) (string, error) {
+	if !utf8.ValidString(raw) {
+		return "", fmt.Errorf("action_id must be valid UTF-8")
+	}
+	for _, r := range raw {
+		if unicode.IsControl(r) {
+			return "", fmt.Errorf("action_id must not contain control characters")
+		}
+	}
+	aid := strings.TrimSpace(raw)
+	if aid == "" {
+		return "", fmt.Errorf("action_id is required")
+	}
+	if len(aid) > maxScopeActionIDLen {
+		return "", fmt.Errorf("action_id exceeds maximum length of %d bytes", maxScopeActionIDLen)
+	}
+	return aid, nil
+}
+
+func normalizeScopeTools(tools []string) ([]string, error) {
+	if len(tools) == 0 {
+		return nil, fmt.Errorf("at least one allowed tool is required")
+	}
+	seen := make(map[string]struct{}, len(tools))
+	out := make([]string, 0, len(tools))
+	for _, raw := range tools {
+		t := strings.TrimSpace(raw)
+		if t == "" {
+			return nil, fmt.Errorf("allowed tool name must not be blank")
+		}
+		if _, dup := seen[t]; dup {
+			continue
+		}
+		seen[t] = struct{}{}
+		out = append(out, t)
+	}
+	return out, nil
 }
 
 // MintScopeToken signs a short-lived HMAC-SHA256 token scoping headless Reviewer
-// MCP calls strictly to a single validated userID.
-func MintScopeToken(secret []byte, userID string, ttl time.Duration, now time.Time) (string, error) {
-	if len(secret) == 0 {
-		return "", fmt.Errorf("scope token secret is empty")
+// MCP calls strictly to a single validated userID, actionID, and tool allowlist.
+func MintScopeToken(secret []byte, userID, actionID string, tools []string, ttl time.Duration, now time.Time) (string, error) {
+	if len(secret) < MinScopeTokenSecretLen {
+		return "", fmt.Errorf("scope token secret must be at least %d bytes", MinScopeTokenSecretLen)
 	}
 	uid := strings.TrimSpace(userID)
 	if err := store.ValidateUserID(uid); err != nil {
 		return "", fmt.Errorf("invalid scope user_id: %w", err)
+	}
+	aid, err := validateScopeActionID(actionID)
+	if err != nil {
+		return "", fmt.Errorf("invalid scope action_id: %w", err)
+	}
+	normTools, err := normalizeScopeTools(tools)
+	if err != nil {
+		return "", fmt.Errorf("invalid scope tools: %w", err)
 	}
 	if ttl <= 0 {
 		ttl = defaultScopeTokenTTL
@@ -57,9 +146,13 @@ func MintScopeToken(secret []byte, userID string, ttl time.Duration, now time.Ti
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	payloadBytes, err := json.Marshal(scopeTokenClaims{
-		Sub: uid,
-		Exp: now.Add(ttl).Unix(),
+	payloadBytes, err := json.Marshal(ScopeClaims{
+		Sub:      uid,
+		Exp:      now.Add(ttl).Unix(),
+		Aud:      ScopeTokenAudience,
+		Typ:      ScopeTokenType,
+		ActionID: aid,
+		Tools:    normTools,
 	})
 	if err != nil {
 		return "", fmt.Errorf("marshal scope token claims: %w", err)
@@ -72,46 +165,68 @@ func MintScopeToken(secret []byte, userID string, ttl time.Duration, now time.Ti
 }
 
 // VerifyScopeToken validates a BFF-signed HMAC-SHA256 reviewer scope token and
-// returns the bound CallerPrincipal.
-func VerifyScopeToken(secret []byte, token string, now time.Time) (CallerPrincipal, error) {
-	if len(secret) == 0 {
-		return CallerPrincipal{}, fmt.Errorf("scope token secret is not configured")
+// returns the bound CallerPrincipal and verified ScopeClaims.
+func VerifyScopeToken(secret []byte, token string, now time.Time) (CallerPrincipal, ScopeClaims, error) {
+	if len(secret) < MinScopeTokenSecretLen {
+		return CallerPrincipal{}, ScopeClaims{}, fmt.Errorf("scope token secret must be at least %d bytes", MinScopeTokenSecretLen)
 	}
 	trimmed := strings.TrimSpace(token)
 	parts := strings.Split(trimmed, ".")
 	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-		return CallerPrincipal{}, fmt.Errorf("malformed scope token")
+		return CallerPrincipal{}, ScopeClaims{}, fmt.Errorf("malformed scope token")
 	}
 	sigBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return CallerPrincipal{}, fmt.Errorf("decode scope token signature: %w", err)
+		return CallerPrincipal{}, ScopeClaims{}, fmt.Errorf("decode scope token signature: %w", err)
 	}
 	mac := hmac.New(sha256.New, secret)
 	_, _ = mac.Write([]byte(parts[0]))
 	expectedSig := mac.Sum(nil)
 	if !hmac.Equal(sigBytes, expectedSig) {
-		return CallerPrincipal{}, fmt.Errorf("invalid scope token signature")
+		return CallerPrincipal{}, ScopeClaims{}, fmt.Errorf("invalid scope token signature")
 	}
 
 	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
 	if err != nil {
-		return CallerPrincipal{}, fmt.Errorf("decode scope token payload: %w", err)
+		return CallerPrincipal{}, ScopeClaims{}, fmt.Errorf("decode scope token payload: %w", err)
 	}
-	var claims scopeTokenClaims
+	var claims ScopeClaims
 	if err := json.Unmarshal(payloadBytes, &claims); err != nil {
-		return CallerPrincipal{}, fmt.Errorf("unmarshal scope token claims: %w", err)
+		return CallerPrincipal{}, ScopeClaims{}, fmt.Errorf("unmarshal scope token claims: %w", err)
 	}
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
 	if claims.Exp <= now.Unix() {
-		return CallerPrincipal{}, fmt.Errorf("scope token expired")
+		return CallerPrincipal{}, ScopeClaims{}, fmt.Errorf("scope token expired")
 	}
 	sub := strings.TrimSpace(claims.Sub)
 	if err := store.ValidateUserID(sub); err != nil {
-		return CallerPrincipal{}, fmt.Errorf("invalid subject in scope token: %w", err)
+		return CallerPrincipal{}, ScopeClaims{}, fmt.Errorf("invalid subject in scope token: %w", err)
 	}
-	return CallerPrincipal{Sub: sub}, nil
+	if claims.Aud != ScopeTokenAudience {
+		return CallerPrincipal{}, ScopeClaims{}, fmt.Errorf("invalid scope token audience")
+	}
+	if claims.Typ != ScopeTokenType {
+		return CallerPrincipal{}, ScopeClaims{}, fmt.Errorf("invalid scope token type")
+	}
+	aid, err := validateScopeActionID(claims.ActionID)
+	if err != nil {
+		return CallerPrincipal{}, ScopeClaims{}, fmt.Errorf("invalid scope token action_id: %w", err)
+	}
+	normTools, err := normalizeScopeTools(claims.Tools)
+	if err != nil {
+		return CallerPrincipal{}, ScopeClaims{}, fmt.Errorf("invalid scope token tools: %w", err)
+	}
+	verified := ScopeClaims{
+		Sub:      sub,
+		Exp:      claims.Exp,
+		Aud:      claims.Aud,
+		Typ:      claims.Typ,
+		ActionID: aid,
+		Tools:    normTools,
+	}
+	return CallerPrincipal{Sub: sub}, verified, nil
 }
 
 // HeadlessCallerVerifier validates an X-Serverless-Authorization OIDC ID token
@@ -156,17 +271,4 @@ func extractServerlessBearerToken(r *http.Request) string {
 		return ""
 	}
 	return strings.TrimSpace(auth[7:])
-}
-
-func extractScopeTokenFromArgs(rawArgs json.RawMessage) string {
-	if len(rawArgs) == 0 {
-		return ""
-	}
-	var holder struct {
-		ScopeToken string `json:"scope_token"`
-	}
-	if err := json.Unmarshal(rawArgs, &holder); err != nil {
-		return ""
-	}
-	return strings.TrimSpace(holder.ScopeToken)
 }

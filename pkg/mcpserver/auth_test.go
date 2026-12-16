@@ -229,11 +229,11 @@ func TestServer_HeadlessReviewerScopeAndCallerAllowlist(t *testing.T) {
 	})
 	h := srv.Handler()
 
-	userAToken, err := MintScopeToken(secret, "user_a", 5*time.Minute, now)
+	userAToken, err := MintScopeToken(secret, "user_a", "act-test-1", ReviewerAllowedTools, 0, now)
 	if err != nil {
 		t.Fatalf("MintScopeToken: %v", err)
 	}
-	expiredToken, err := MintScopeToken(secret, "user_a", time.Minute, now.Add(-10*time.Minute))
+	expiredToken, err := MintScopeToken(secret, "user_a", "act-test-1", ReviewerAllowedTools, time.Minute, now.Add(-10*time.Minute))
 	if err != nil {
 		t.Fatalf("MintScopeToken expired: %v", err)
 	}
@@ -267,10 +267,14 @@ func TestServer_HeadlessReviewerScopeAndCallerAllowlist(t *testing.T) {
 		return w
 	}
 
-	t.Run("allows allowlisted headless reviewer reading scoped user via argument scope_token", func(t *testing.T) {
-		w := callTool("Bearer reviewer-oidc", "", userAToken, "user_a")
-		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "VTI") || strings.Contains(w.Body.String(), "SECRET_B") {
-			t.Fatalf("unexpected response: status=%d body=%s", w.Code, w.Body.String())
+	t.Run("allows header scope_token for scoped user and rejects argument fallback with 401", func(t *testing.T) {
+		wArg := callTool("Bearer reviewer-oidc", "", userAToken, "user_a")
+		if wArg.Code != http.StatusUnauthorized || strings.Contains(wArg.Body.String(), "VTI") {
+			t.Fatalf("expected argument scope_token fallback to be rejected with 401, status=%d body=%s", wArg.Code, wArg.Body.String())
+		}
+		wHdr := callTool("Bearer reviewer-oidc", userAToken, "", "user_a")
+		if wHdr.Code != http.StatusOK || !strings.Contains(wHdr.Body.String(), "VTI") || strings.Contains(wHdr.Body.String(), "SECRET_B") {
+			t.Fatalf("unexpected response: status=%d body=%s", wHdr.Code, wHdr.Body.String())
 		}
 	})
 
@@ -286,7 +290,7 @@ func TestServer_HeadlessReviewerScopeAndCallerAllowlist(t *testing.T) {
 
 	t.Run("rejects missing or tampered or expired scope_token with 401", func(t *testing.T) {
 		for _, tok := range []string{"", userAToken + "x", expiredToken, "not-a-token"} {
-			w := callTool("Bearer reviewer-oidc", "", tok, "user_a")
+			w := callTool("Bearer reviewer-oidc", tok, "", "user_a")
 			if w.Code != http.StatusUnauthorized {
 				t.Fatalf("token %q: status = %d, want 401; body=%s", tok, w.Code, w.Body.String())
 			}
@@ -294,11 +298,11 @@ func TestServer_HeadlessReviewerScopeAndCallerAllowlist(t *testing.T) {
 	})
 
 	t.Run("rejects missing X-Serverless-Authorization with 401 and non-allowlisted caller with 403", func(t *testing.T) {
-		wMissing := callTool("", "", userAToken, "user_a")
+		wMissing := callTool("", userAToken, "", "user_a")
 		if wMissing.Code != http.StatusUnauthorized {
 			t.Fatalf("missing serverless auth status = %d, want 401", wMissing.Code)
 		}
-		wCopilot := callTool("Bearer copilot-oidc", "", userAToken, "user_a")
+		wCopilot := callTool("Bearer copilot-oidc", userAToken, "", "user_a")
 		if wCopilot.Code != http.StatusForbidden {
 			t.Fatalf("non-allowlisted caller status = %d, want 403; body=%s", wCopilot.Code, wCopilot.Body.String())
 		}
