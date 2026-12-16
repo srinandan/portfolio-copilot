@@ -21,17 +21,46 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"portfolio-copilot/pkg/contracts"
 )
 
 // PaperBaseURL is Alpaca's paper-trading API endpoint. Live trading is never supported.
 const PaperBaseURL = "https://paper-api.alpaca.markets"
+
+const maxErrorBodyBytes = 1024
+
+// truncateUTF8 bounds s to at most maxBytes without splitting a multi-byte UTF-8 rune.
+func truncateUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	const suffix = "..."
+	if maxBytes <= len(suffix) {
+		cut := maxBytes
+		for cut > 0 && !utf8.RuneStart(s[cut]) {
+			cut--
+		}
+		return s[:cut]
+	}
+	cut := maxBytes - len(suffix)
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + suffix
+}
 
 // ExecutionResult captures the broker confirmation returned after order submission.
 type ExecutionResult struct {
@@ -87,19 +116,55 @@ type PaperExecutor struct {
 	httpClient *http.Client
 }
 
+func isLoopbackHost(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func rejectRedirects(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
+}
+
+func isValidTicker(ticker string) bool {
+	if ticker == "" || ticker == "." || ticker == ".." || len(ticker) > 32 {
+		return false
+	}
+	for _, r := range ticker {
+		if unicode.IsSpace(r) || r == '/' || r == '\\' || r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
 // NewPaperExecutor constructs a PaperExecutor using config or ALPACA_API_KEY_ID / ALPACA_API_SECRET env vars.
 func NewPaperExecutor(cfg Config) (*PaperExecutor, error) {
-	base := strings.TrimRight(cfg.BaseURL, "/")
+	base := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 	if base == "" {
 		base = PaperBaseURL
 	}
-	// Guard against accidental live-trading endpoint configuration.
-	if strings.Contains(strings.ToLower(base), "api.alpaca.markets") && !strings.Contains(strings.ToLower(base), "paper-api.alpaca.markets") {
+	// Guard against accidental live-trading or non-paper endpoint configuration.
+	parsed, err := url.Parse(base)
+	if err != nil || parsed.Host == "" || parsed.User != nil {
+		return nil, fmt.Errorf("invalid Alpaca endpoint %q", base)
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	host := strings.ToLower(parsed.Hostname())
+	isPaper := scheme == "https" && host == "paper-api.alpaca.markets"
+	isLoopback := (scheme == "http" || scheme == "https") && isLoopbackHost(host)
+	if !isPaper && !isLoopback {
 		return nil, fmt.Errorf("refusing non-paper Alpaca endpoint %q: paper trading only", base)
 	}
-	hc := cfg.HTTPClient
-	if hc == nil {
-		hc = &http.Client{Timeout: 15 * time.Second}
+	var hc *http.Client
+	if cfg.HTTPClient == nil {
+		hc = &http.Client{Timeout: 15 * time.Second, CheckRedirect: rejectRedirects}
+	} else {
+		cp := *cfg.HTTPClient
+		cp.CheckRedirect = rejectRedirects
+		hc = &cp
 	}
 	return &PaperExecutor{
 		apiKeyID:   strings.TrimSpace(cfg.APIKeyID),
@@ -140,6 +205,9 @@ func buildOrderPayload(action *contracts.ProposedAction) (*orderRequestPayload, 
 	}
 	if action.ActionID == "" || action.Ticker == "" || action.Quantity <= 0 {
 		return nil, fmt.Errorf("malformed proposed action %q: ticker and positive quantity are required", action.ActionID)
+	}
+	if !isValidTicker(action.Ticker) {
+		return nil, fmt.Errorf("invalid ticker %q", action.Ticker)
 	}
 	if action.Side != contracts.ActionSideBuy && action.Side != contracts.ActionSideSell {
 		return nil, fmt.Errorf("unsupported trade side %q", action.Side)
@@ -218,7 +286,7 @@ func (e *PaperExecutor) SubmitOrderWithCredentials(ctx context.Context, action *
 		return nil, fmt.Errorf("read Alpaca order response for %s: %w", action.ActionID, err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("alpaca API rejected order %s (status %d): %s", action.ActionID, resp.StatusCode, strings.TrimSpace(string(respBody)))
+		return nil, fmt.Errorf("alpaca API rejected order %s (status %d): %s", action.ActionID, resp.StatusCode, truncateUTF8(strings.TrimSpace(string(respBody)), maxErrorBodyBytes))
 	}
 
 	var parsed struct {
@@ -276,7 +344,7 @@ func (e *PaperExecutor) VerifyCredentials(ctx context.Context, creds Credentials
 		return nil, fmt.Errorf("alpaca paper API rejected these credentials (status %d) — make sure you are using a Paper Trading key, not a Live key", resp.StatusCode)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("alpaca account check failed (status %d): %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+		return nil, fmt.Errorf("alpaca account check failed (status %d): %s", resp.StatusCode, truncateUTF8(strings.TrimSpace(string(respBody)), maxErrorBodyBytes))
 	}
 
 	var acct AccountInfo

@@ -59,7 +59,13 @@ func setupSPARoutes(r *gin.Engine, staticDir string) {
 		}
 
 		relPath := strings.TrimPrefix(filepath.Clean("/"+reqPath), "/")
-		if relPath != "" && relPath != "." {
+		if relPath != "" {
+			for _, seg := range strings.Split(relPath, "/") {
+				if strings.HasPrefix(seg, ".") {
+					c.Status(http.StatusNotFound)
+					return
+				}
+			}
 			if info, err := root.Stat(relPath); err == nil && !info.IsDir() {
 				c.FileFromFS(relPath, http.FS(root.FS()))
 				return

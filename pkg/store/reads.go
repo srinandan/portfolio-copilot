@@ -207,6 +207,9 @@ func (c *Client) GetDocuments(ctx context.Context, userID string) ([]contracts.D
 
 // GetProposedAction reads a proposed action by action_id from Firestore.
 func (c *Client) GetProposedAction(ctx context.Context, actionID string) (*contracts.ProposedAction, error) {
+	if err := ValidateDocID(actionID); err != nil {
+		return nil, fmt.Errorf("invalid action_id: %w", err)
+	}
 	docRef := c.fs.Collection(collectionProposedActions).Doc(actionID)
 	doc, err := docRef.Get(ctx)
 	if err != nil {
@@ -227,6 +230,9 @@ func (c *Client) GetProposedAction(ctx context.Context, actionID string) (*contr
 
 // UpdateProposedActionStatus updates the status of an existing proposed action in Firestore.
 func (c *Client) UpdateProposedActionStatus(ctx context.Context, actionID string, newStatus contracts.ActionStatus) error {
+	if err := ValidateDocID(actionID); err != nil {
+		return fmt.Errorf("invalid action_id: %w", err)
+	}
 	docRef := c.fs.Collection(collectionProposedActions).Doc(actionID)
 	_, err := docRef.Update(ctx, []firestore.Update{
 		{Path: "status", Value: string(newStatus)},
@@ -297,6 +303,9 @@ func (c *Client) GetW2Documents(ctx context.Context, userID string) ([]contracts
 func (c *Client) GetW2Document(ctx context.Context, userID string, docID string) (*contracts.W2Document, error) {
 	if err := ValidateUserID(userID); err != nil {
 		return nil, err
+	}
+	if err := ValidateDocID(docID); err != nil {
+		return nil, fmt.Errorf("invalid doc_id: %w", err)
 	}
 	ctx, span := tracer.Start(ctx, "store.GetW2Document", trace.WithAttributes(
 		attribute.String("user_id", userID),

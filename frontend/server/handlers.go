@@ -15,12 +15,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -32,6 +34,7 @@ import (
 
 	cloudbigquery "cloud.google.com/go/bigquery"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"portfolio-copilot/pkg/alpaca"
 	"portfolio-copilot/pkg/bigquery"
 	"portfolio-copilot/pkg/contracts"
@@ -46,6 +49,7 @@ var validUserIDRegex = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 const (
 	maxCSVTransactionRows = 5000
 	maxCSVTextFieldLen    = 256
+	errStorageUnavailable = "storage backend is unavailable"
 )
 
 func validateUserID(userID string) (string, error) {
@@ -54,6 +58,37 @@ func validateUserID(userID string) (string, error) {
 		return "", fmt.Errorf("invalid user_id format: %q", userID)
 	}
 	return trimmed, nil
+}
+
+func sanitizeUploadFilename(name string) string {
+	normalized := strings.ReplaceAll(name, "\\", "/")
+	base := filepath.Base(normalized)
+	var b strings.Builder
+	b.Grow(len(base))
+	for _, r := range base {
+		if r < 0x20 || r == 0x7f || r == '/' || r == '\\' {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	cleaned := strings.TrimSpace(b.String())
+	if cleaned == "" || cleaned == "." || cleaned == ".." {
+		return "upload"
+	}
+	return cleaned
+}
+
+func matchesExpectedMagicBytes(mimeType string, data []byte) bool {
+	switch mimeType {
+	case "application/pdf":
+		return bytes.HasPrefix(data, []byte("%PDF-"))
+	case "image/png":
+		return bytes.HasPrefix(data, []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
+	case "image/jpeg":
+		return bytes.HasPrefix(data, []byte{0xff, 0xd8, 0xff})
+	default:
+		return false
+	}
 }
 
 // Server holds dependencies for HTTP handlers, using interfaces for testability.
@@ -70,11 +105,13 @@ type Server struct {
 	BrokerCipher     BrokerCipher
 	RequireIAP       bool
 	IAPJWTAudience   string
+	PendingActionTTL time.Duration // defaults to contracts.DefaultPendingActionTTL when <= 0
 }
 
 // NewServer initializes a Server, attempting to connect to Firestore, BigQuery, and Document AI if configured.
 func NewServer() *Server {
 	ctx := context.Background()
+	requireIAP := strings.EqualFold(strings.TrimSpace(os.Getenv("REQUIRE_IAP")), "true")
 	projectID := os.Getenv("FIRESTORE_PROJECT_ID")
 	if projectID == "" {
 		projectID = os.Getenv("GOOGLE_CLOUD_PROJECT")
@@ -96,7 +133,11 @@ func NewServer() *Server {
 		}
 		client, err := store.NewClient(ctx)
 		if err != nil {
-			slog.Warn("Failed to initialize Firestore store client; using fallback mode", "error", err)
+			if requireIAP {
+				slog.Error("Failed to initialize Firestore store client; storage-backed endpoints will fail closed because REQUIRE_IAP=true", "error", err)
+			} else {
+				slog.Warn("Failed to initialize Firestore store client; using fallback mode", "error", err)
+			}
 		} else {
 			storeClient = client
 			slog.Info("Connected to Firestore store client", "project_id", projectID)
@@ -109,6 +150,8 @@ func NewServer() *Server {
 			bqRunner = bigquery.NewBigQueryRunner(bqClient)
 			slog.Info("Connected to BigQuery client", "project_id", projectID)
 		}
+	} else if requireIAP {
+		slog.Error("No PROJECT_ID set; storage-backed endpoints will fail closed because REQUIRE_IAP=true")
 	} else {
 		slog.Info("No PROJECT_ID set; server running in fallback mode")
 	}
@@ -126,12 +169,18 @@ func NewServer() *Server {
 	if docAIProcessorID != "" && docAIProjectID != "" {
 		gcpParser, err := documentai.NewGCPW2Parser(ctx, docAIProjectID, docAILocation, docAIProcessorID)
 		if err != nil {
-			slog.Warn("Failed to initialize GCP Document AI client; falling back to MockW2Parser", "error", err)
-			docAIParser = documentai.NewMockW2Parser()
+			if requireIAP {
+				slog.Error("Failed to initialize GCP Document AI client; W-2 parsing disabled because REQUIRE_IAP=true", "error", err)
+			} else {
+				slog.Warn("Failed to initialize GCP Document AI client; falling back to MockW2Parser", "error", err)
+				docAIParser = documentai.NewMockW2Parser()
+			}
 		} else {
 			docAIParser = gcpParser
 			slog.Info("Connected to GCP Document AI client", "project_id", docAIProjectID, "processor_id", docAIProcessorID)
 		}
+	} else if requireIAP {
+		slog.Warn("No DOCUMENT_AI_PROCESSOR_ID configured; W-2 parsing disabled because REQUIRE_IAP=true")
 	} else {
 		slog.Info("No DOCUMENT_AI_PROCESSOR_ID configured; using MockW2Parser for dev/test")
 		docAIParser = documentai.NewMockW2Parser()
@@ -142,11 +191,12 @@ func NewServer() *Server {
 		edgar := market.NewEdgarFundamentalsProvider(market.NewSECEdgarClient(market.SECEdgarConfig{}))
 		fundamentalsProvider = market.NewCachedFundamentalsProvider(edgar, market.NewInMemoryTTLCache(market.DefaultCacheTTL, nil))
 		slog.Info("Configured cached SEC EDGAR fundamentals provider")
+	} else if requireIAP {
+		slog.Warn("No SEC_EDGAR_USER_AGENT configured; equity fundamentals unavailable because REQUIRE_IAP=true")
 	} else {
 		fundamentalsProvider = market.NewMockFundamentalsProvider(nil)
 		slog.Info("No SEC_EDGAR_USER_AGENT configured; using MockFundamentalsProvider for dev/test")
 	}
-	requireIAP := strings.EqualFold(strings.TrimSpace(os.Getenv("REQUIRE_IAP")), "true")
 	// In production (REQUIRE_IAP=true), never silently fall back to synthetic $100 mock quotes:
 	// market-order valuation must use live BYO Alpaca quotes or fail closed (issue #420).
 	quoteProvider := market.NewAlpacaQuoteClient(market.AlpacaQuoteConfig{AllowMockFallback: !requireIAP})
@@ -189,7 +239,7 @@ func NewServer() *Server {
 		Reviewer:         reviewerClient,
 		ReviewerScopeKey: reviewerScopeKey,
 		BrokerCipher:     brokerCipher,
-		RequireIAP:       strings.EqualFold(strings.TrimSpace(os.Getenv("REQUIRE_IAP")), "true"),
+		RequireIAP:       requireIAP,
 		IAPJWTAudience:   strings.TrimSpace(os.Getenv("IAP_JWT_AUDIENCE")),
 	}
 }
@@ -226,6 +276,10 @@ func (s *Server) HandleGetHoldings(c *gin.Context) {
 	}
 	userID := caller.UserID
 	if s.Store == nil {
+		if s.RequireIAP {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": errStorageUnavailable})
+			return
+		}
 		c.JSON(http.StatusOK, defaultHoldings())
 		return
 	}
@@ -254,6 +308,10 @@ func (s *Server) HandleGetSpendingReport(c *gin.Context) {
 	}
 	userID := caller.UserID
 	if s.Store == nil {
+		if s.RequireIAP {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": errStorageUnavailable})
+			return
+		}
 		c.JSON(http.StatusOK, defaultSpendingReport())
 		return
 	}
@@ -388,6 +446,10 @@ func (s *Server) HandleGetDriftReport(c *gin.Context) {
 	}
 	userID := caller.UserID
 	if s.Store == nil {
+		if s.RequireIAP {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": errStorageUnavailable})
+			return
+		}
 		c.JSON(http.StatusOK, defaultDriftReport())
 		return
 	}
@@ -421,6 +483,10 @@ func (s *Server) HandleGetDocuments(c *gin.Context) {
 	}
 	userID := caller.UserID
 	if s.Store == nil {
+		if s.RequireIAP {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": errStorageUnavailable})
+			return
+		}
 		c.JSON(http.StatusOK, defaultDocuments())
 		return
 	}
@@ -447,6 +513,10 @@ func (s *Server) HandleGetUserProfile(c *gin.Context) {
 	}
 	userID := caller.UserID
 	if s.Store == nil {
+		if s.RequireIAP {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": errStorageUnavailable})
+			return
+		}
 		c.JSON(http.StatusOK, defaultUserProfile())
 		return
 	}
@@ -483,6 +553,10 @@ func (s *Server) HandleSetUserProfile(c *gin.Context) {
 	profile.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 
 	if s.Store == nil {
+		if s.RequireIAP {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": errStorageUnavailable})
+			return
+		}
 		c.JSON(http.StatusOK, gin.H{"status": "ok", "profile": profile})
 		return
 	}
@@ -504,6 +578,10 @@ func (s *Server) HandleGetOnboarding(c *gin.Context) {
 	}
 	userID := caller.UserID
 	if s.Store == nil {
+		if s.RequireIAP {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": errStorageUnavailable})
+			return
+		}
 		c.JSON(http.StatusOK, contracts.OnboardingProfile{
 			HasActiveIPS: false,
 			UserID:       userID,
@@ -622,7 +700,8 @@ func (s *Server) HandleUploadDocument(c *gin.Context) {
 		return
 	}
 
-	ext := strings.ToLower(filepath.Ext(fileHeader.Filename))
+	filename := sanitizeUploadFilename(fileHeader.Filename)
+	ext := strings.ToLower(filepath.Ext(filename))
 	var expectedExt string
 	switch documentType {
 	case "transactions":
@@ -638,22 +717,24 @@ func (s *Server) HandleUploadDocument(c *gin.Context) {
 
 	file, err := fileHeader.Open()
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to open uploaded file: %v", err)})
+		slog.ErrorContext(c.Request.Context(), "Failed to open uploaded file", "user_id", userID, "error", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to open uploaded file"})
 		return
 	}
 	defer file.Close()
 
 	fileBytes, err := io.ReadAll(file)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to read uploaded file: %v", err)})
+		slog.ErrorContext(c.Request.Context(), "Failed to read uploaded file", "user_id", userID, "error", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to read uploaded file"})
 		return
 	}
 
-	docID := fmt.Sprintf("doc-%d", time.Now().UnixNano())
+	docID := "doc-" + uuid.NewString()
 	docItem := contracts.DocumentItem{
 		ID:           docID,
 		UserID:       userID,
-		Filename:     fileHeader.Filename,
+		Filename:     filename,
 		DocumentType: documentType,
 		AccountType:  documentType,
 		TargetTable:  targetTable,
@@ -758,7 +839,7 @@ func (s *Server) HandleUploadDocument(c *gin.Context) {
 
 			amtStr := strings.TrimSpace(row[2])
 			amt, err := strconv.ParseFloat(amtStr, 64)
-			if err != nil {
+			if err != nil || math.IsNaN(amt) || math.IsInf(amt, 0) {
 				errMsg := fmt.Sprintf("row %d: invalid amount '%s'", rowNum, amtStr)
 				docItem.Status = "FAILED"
 				docItem.ErrorMessage = &errMsg
@@ -804,7 +885,8 @@ func (s *Server) HandleUploadDocument(c *gin.Context) {
 			dataset = "portfolio_copilot"
 		}
 		if err := s.BQRunner.InsertTransactions(ctx, dataset, docItem.TargetTable, txRecords); err != nil {
-			errMsg := fmt.Sprintf("failed to insert transactions into BigQuery: %v", err)
+			slog.ErrorContext(ctx, "Failed to insert transactions into BigQuery", "user_id", userID, "doc_id", docID, "error", err)
+			errMsg := "failed to insert transactions"
 			docItem.Status = "FAILED"
 			docItem.ErrorMessage = &errMsg
 			_ = s.Store.SetDocument(ctx, &docItem)
@@ -828,7 +910,8 @@ func (s *Server) HandleUploadDocument(c *gin.Context) {
 		snapshot.UserID = userID
 		recordsParsed = len(snapshot.Positions)
 		if err := s.Store.SetHoldings(ctx, userID, &snapshot); err != nil {
-			errMsg := fmt.Sprintf("failed to persist holdings: %v", err)
+			slog.ErrorContext(ctx, "Failed to persist holdings", "user_id", userID, "doc_id", docID, "error", err)
+			errMsg := "failed to persist holdings"
 			docItem.Status = "FAILED"
 			docItem.ErrorMessage = &errMsg
 			_ = s.Store.SetDocument(ctx, &docItem)
@@ -850,7 +933,8 @@ func (s *Server) HandleUploadDocument(c *gin.Context) {
 		snapshot.UserID = userID
 		recordsParsed = len(snapshot.Liabilities)
 		if err := s.Store.SetLiabilities(ctx, userID, &snapshot); err != nil {
-			errMsg := fmt.Sprintf("failed to persist liabilities: %v", err)
+			slog.ErrorContext(ctx, "Failed to persist liabilities", "user_id", userID, "doc_id", docID, "error", err)
+			errMsg := "failed to persist liabilities"
 			docItem.Status = "FAILED"
 			docItem.ErrorMessage = &errMsg
 			_ = s.Store.SetDocument(ctx, &docItem)
@@ -902,7 +986,8 @@ func (s *Server) HandleUploadDocument(c *gin.Context) {
 		}
 		recordsParsed = 1
 		if err := s.Store.UpdateIPS(ctx, &ips); err != nil {
-			errMsg := fmt.Sprintf("failed to update IPS: %v", err)
+			slog.ErrorContext(ctx, "Failed to update IPS", "user_id", userID, "doc_id", docID, "error", err)
+			errMsg := "failed to update IPS"
 			docItem.Status = "FAILED"
 			docItem.ErrorMessage = &errMsg
 			_ = s.Store.SetDocument(ctx, &docItem)
@@ -931,6 +1016,10 @@ func (s *Server) HandleUploadW2(c *gin.Context) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Document AI parsing is unavailable"})
 		return
 	}
+	if s.Store == nil && s.RequireIAP {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": errStorageUnavailable})
+		return
+	}
 
 	fileHeader, err := c.FormFile("file")
 	if err != nil {
@@ -943,7 +1032,8 @@ func (s *Server) HandleUploadW2(c *gin.Context) {
 		return
 	}
 
-	ext := strings.ToLower(filepath.Ext(fileHeader.Filename))
+	filename := sanitizeUploadFilename(fileHeader.Filename)
+	ext := strings.ToLower(filepath.Ext(filename))
 	var mimeType string
 	switch ext {
 	case ".pdf":
@@ -959,28 +1049,36 @@ func (s *Server) HandleUploadW2(c *gin.Context) {
 
 	file, err := fileHeader.Open()
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to open uploaded file: %v", err)})
+		slog.ErrorContext(c.Request.Context(), "Failed to open uploaded W-2 file", "user_id", userID, "error", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to open uploaded file"})
 		return
 	}
 	defer file.Close()
 
 	fileBytes, err := io.ReadAll(file)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to read uploaded file: %v", err)})
+		slog.ErrorContext(c.Request.Context(), "Failed to read uploaded W-2 file", "user_id", userID, "error", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to read uploaded file"})
+		return
+	}
+
+	if !matchesExpectedMagicBytes(mimeType, fileBytes) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("file content does not match declared file type %q", mimeType)})
 		return
 	}
 
 	ctx := c.Request.Context()
-	w2Doc, err := s.DocAIParser.ParseW2(ctx, fileBytes, mimeType, fileHeader.Filename, userID)
+	w2Doc, err := s.DocAIParser.ParseW2(ctx, fileBytes, mimeType, filename, userID)
 	if err != nil {
 		slog.ErrorContext(ctx, "Document AI W-2 extraction failed", "user_id", userID, "error", err)
-		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("failed to extract W-2 data: %v", err)})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "failed to extract W-2 data"})
 		return
 	}
 
 	w2Doc.UserID = userID
-	w2Doc.Filename = fileHeader.Filename
+	w2Doc.Filename = filename
 	w2Doc.SizeBytes = fileHeader.Size
+	w2Doc.RawEntities = nil
 
 	if s.Store != nil {
 		if err := s.Store.SetW2Document(ctx, w2Doc); err != nil {
@@ -992,7 +1090,7 @@ func (s *Server) HandleUploadW2(c *gin.Context) {
 		docItem := contracts.DocumentItem{
 			ID:           w2Doc.ID,
 			UserID:       userID,
-			Filename:     fileHeader.Filename,
+			Filename:     filename,
 			DocumentType: "w2",
 			AccountType:  "tax",
 			SizeBytes:    fileHeader.Size,
@@ -1013,6 +1111,10 @@ func (s *Server) HandleGetW2Documents(c *gin.Context) {
 	}
 	userID := caller.UserID
 	if s.Store == nil {
+		if s.RequireIAP {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": errStorageUnavailable})
+			return
+		}
 		c.JSON(http.StatusOK, []contracts.W2Document{})
 		return
 	}
@@ -1042,6 +1144,10 @@ func (s *Server) HandleDeleteW2Document(c *gin.Context) {
 	}
 
 	if s.Store == nil {
+		if s.RequireIAP {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": errStorageUnavailable})
+			return
+		}
 		if docID != "w2-demo-1" && !strings.HasPrefix(docID, "w2-") {
 			c.JSON(http.StatusNotFound, gin.H{"error": "w2 document not found"})
 			return
@@ -1077,6 +1183,10 @@ func (s *Server) HandleApplyW2ToProfile(c *gin.Context) {
 	}
 
 	if s.Store == nil {
+		if s.RequireIAP {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": errStorageUnavailable})
+			return
+		}
 		if docID != "w2-demo-1" && !strings.HasPrefix(docID, "w2-") {
 			c.JSON(http.StatusNotFound, gin.H{"error": "w2 document not found"})
 			return
@@ -1095,7 +1205,8 @@ func (s *Server) HandleApplyW2ToProfile(c *gin.Context) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "w2 document not found"})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to retrieve w2 document: %v", err)})
+		slog.ErrorContext(ctx, "Failed to retrieve W-2 document from Firestore", "user_id", userID, "doc_id", docID, "error", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to retrieve w2 document"})
 		return
 	}
 

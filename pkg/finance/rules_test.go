@@ -423,3 +423,103 @@ func TestRuleAllocationBandDirection_ProjectedPostTradeBreach(t *testing.T) {
 		})
 	}
 }
+
+func TestRuleConcentrationLimit_ReconciledTotalAndDuplicateTickers(t *testing.T) {
+	now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+
+	t.Run("ignores inflated reported TotalValueUSD", func(t *testing.T) {
+		holdings := &contracts.HoldingsSnapshot{
+			UserID: "demo_user",
+			AsOf:   now,
+			Positions: []contracts.Position{
+				{Ticker: "AAPL", Quantity: 100, AssetClass: "US Equity", MarketValueUSD: 20000},
+				{Ticker: "BND", Quantity: 800, AssetClass: "Fixed Income", MarketValueUSD: 80000},
+			},
+			TotalValueUSD: fptr(1000000), // inflated 10x; actual sum is 100k
+		}
+		res := RuleConcentrationLimit(ReviewInput{
+			Action:   sampleAction("AAPL", contracts.ActionSideBuy, 10000), // 30k / 100k = 30% > 25%
+			IPS:      sampleIPS(),
+			Holdings: holdings,
+		})
+		if res.Passed {
+			t.Fatal("expected inflated TotalValueUSD to be ignored and concentration_limit to fail")
+		}
+	})
+
+	t.Run("sums duplicate ticker positions", func(t *testing.T) {
+		holdings := &contracts.HoldingsSnapshot{
+			UserID: "demo_user",
+			AsOf:   now,
+			Positions: []contracts.Position{
+				{Ticker: "AAPL", Quantity: 75, AssetClass: "US Equity", MarketValueUSD: 15000},
+				{Ticker: "aapl", Quantity: 50, AssetClass: "US Equity", MarketValueUSD: 10000},
+				{Ticker: "BND", Quantity: 750, AssetClass: "Fixed Income", MarketValueUSD: 75000},
+			},
+			TotalValueUSD: fptr(100000),
+		}
+		res := RuleConcentrationLimit(ReviewInput{
+			Action:   sampleAction("AAPL", contracts.ActionSideBuy, 1000), // (15k+10k+1k)/100k = 26% > 25%
+			IPS:      sampleIPS(),
+			Holdings: holdings,
+		})
+		if res.Passed {
+			t.Fatal("expected duplicate ticker positions to be summed and concentration_limit to fail")
+		}
+	})
+}
+
+func TestRuleAllocationBandDirection_UnclassifiedAssetClass(t *testing.T) {
+	now := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+	ips := sampleIPS()
+	holdings := &contracts.HoldingsSnapshot{
+		UserID: "demo_user",
+		AsOf:   now,
+		Positions: []contracts.Position{
+			{Ticker: "IBIT", Quantity: 100, AssetClass: "Crypto", MarketValueUSD: 5000},
+			{Ticker: "VTI", Quantity: 500, AssetClass: "US Equity", MarketValueUSD: 60000},
+			{Ticker: "BND", Quantity: 350, AssetClass: "Fixed Income", MarketValueUSD: 35000},
+		},
+		TotalValueUSD: fptr(100000),
+	}
+	buyRes := RuleAllocationBandDirection(ReviewInput{
+		Action:   sampleAction("IBIT", contracts.ActionSideBuy, 1000),
+		IPS:      ips,
+		Holdings: holdings,
+	})
+	if buyRes.Passed {
+		t.Fatal("expected BUY of asset class outside IPS bands to fail closed")
+	}
+	sellRes := RuleAllocationBandDirection(ReviewInput{
+		Action:   sampleAction("IBIT", contracts.ActionSideSell, 1000),
+		IPS:      ips,
+		Holdings: holdings,
+	})
+	if !sellRes.Passed {
+		t.Fatalf("expected SELL of asset class outside IPS bands to pass, detail=%v", sellRes.Detail)
+	}
+}
+
+func TestComputeRequiresHumanApproval_IgnoresInflatedTotal(t *testing.T) {
+	now := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+	ips := sampleIPS()
+	ips.ApprovalRequiredAboveUSD = nil
+	ips.ApprovalRequiredAbovePercent = fptr(5.0)
+	holdings := &contracts.HoldingsSnapshot{
+		UserID: "demo_user",
+		AsOf:   now,
+		Positions: []contracts.Position{
+			{Ticker: "VTI", Quantity: 600, AssetClass: "US Equity", MarketValueUSD: 60000},
+			{Ticker: "BND", Quantity: 400, AssetClass: "Fixed Income", MarketValueUSD: 40000},
+		},
+		TotalValueUSD: fptr(10000000), // inflated 100x; actual sum is 100k
+	}
+	// $10k trade is 10% of reconciled $100k (> 5%), even though 0.1% of inflated $10M.
+	if !ComputeRequiresHumanApproval(ReviewInput{
+		Action:   sampleAction("BND", contracts.ActionSideBuy, 10000),
+		IPS:      ips,
+		Holdings: holdings,
+	}, true) {
+		t.Fatal("expected ComputeRequiresHumanApproval to use reconciled total and require approval")
+	}
+}

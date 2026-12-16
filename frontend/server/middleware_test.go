@@ -15,7 +15,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -28,6 +31,8 @@ import (
 func TestStructuredLogMiddleware_ExtractsTraceID(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
+	prev := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(prev) })
 	InitLogger()
 
 	r := gin.New()
@@ -174,4 +179,59 @@ func TestSameOriginMiddleware_AndRequireJSON(t *testing.T) {
 			assert.Equal(t, tc.wantStatus, w.Code)
 		})
 	}
+}
+
+func TestNoStoreCacheMiddleware(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	api := r.Group("/api", NoStoreCacheMiddleware())
+	api.GET("/sensitive", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	})
+	api.GET("/stream", func(c *gin.Context) {
+		c.Writer.Header().Set("Cache-Control", "no-cache")
+		c.String(http.StatusOK, "data: hi\n\n")
+	})
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/sensitive", nil))
+	assert.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+
+	wSSE := httptest.NewRecorder()
+	r.ServeHTTP(wSSE, httptest.NewRequest(http.MethodGet, "/api/stream", nil))
+	assert.Equal(t, "no-cache", wSSE.Header().Get("Cache-Control"))
+}
+
+func TestStructuredLogMiddleware_RedactsAuthCallbackQueryPrefix(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	r := gin.New()
+	r.Use(StructuredLogMiddleware())
+	r.GET("/auth/callback", func(c *gin.Context) { c.Status(http.StatusOK) })
+	r.GET("/auth/callback/extra", func(c *gin.Context) { c.Status(http.StatusOK) })
+	r.GET("/api/holdings", func(c *gin.Context) { c.Status(http.StatusOK) })
+
+	for _, p := range []string{
+		"/auth/callback?user_id_validation_state=secret1",
+		"/auth/callback/extra?code=secret2",
+		"/api/holdings?user_id=demo_user",
+	} {
+		r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, p, nil))
+	}
+
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("expected 3 log lines, got %d: %s", len(lines), buf.String())
+	}
+	var e0, e1, e2 map[string]any
+	_ = json.Unmarshal([]byte(lines[0]), &e0)
+	_ = json.Unmarshal([]byte(lines[1]), &e1)
+	_ = json.Unmarshal([]byte(lines[2]), &e2)
+	assert.Equal(t, "/auth/callback", e0["path"])
+	assert.Equal(t, "/auth/callback/extra", e1["path"])
+	assert.Equal(t, "/api/holdings?user_id=demo_user", e2["path"])
 }

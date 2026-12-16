@@ -22,6 +22,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"portfolio-copilot/pkg/contracts"
 )
@@ -43,11 +44,32 @@ func sampleOrderAction(orderType contracts.OrderType, limitPrice *float64) *cont
 }
 
 func TestNewPaperExecutor_RejectsLiveEndpoint(t *testing.T) {
-	if _, err := NewPaperExecutor(Config{BaseURL: "https://api.alpaca.markets"}); err == nil {
-		t.Fatal("expected live Alpaca endpoint to be rejected")
+	rejected := []string{
+		"https://api.alpaca.markets",
+		"https://api.alpaca.markets/paper-api.alpaca.markets",
+		"https://paper-api.alpaca.markets@api.alpaca.markets",
+		"http://paper-api.alpaca.markets",
+		"https://evil.example",
+		"https://evil.example?x=paper-api.alpaca.markets",
+		"not-a-url",
 	}
-	if _, err := NewPaperExecutor(Config{BaseURL: PaperBaseURL}); err != nil {
-		t.Fatalf("expected paper endpoint to succeed, got %v", err)
+	for _, u := range rejected {
+		if _, err := NewPaperExecutor(Config{BaseURL: u}); err == nil {
+			t.Errorf("expected endpoint %q to be rejected", u)
+		}
+	}
+
+	allowed := []string{
+		"",
+		PaperBaseURL,
+		"http://127.0.0.1:8080",
+		"http://localhost:8080",
+		"http://[::1]:8080",
+	}
+	for _, u := range allowed {
+		if _, err := NewPaperExecutor(Config{BaseURL: u}); err != nil {
+			t.Errorf("expected endpoint %q to succeed, got %v", u, err)
+		}
 	}
 }
 
@@ -129,6 +151,45 @@ func TestPaperExecutor_SubmitOrder(t *testing.T) {
 			t.Fatalf("expected buying power error, got %v", err)
 		}
 	})
+
+	t.Run("rejects invalid tickers", func(t *testing.T) {
+		exec, err := NewPaperExecutor(Config{APIKeyID: "pk", APISecret: "ps", BaseURL: "http://127.0.0.1"})
+		if err != nil {
+			t.Fatalf("NewPaperExecutor: %v", err)
+		}
+		for _, bad := range []string{".", "..", "AAPL/FOO", `AAPL\FOO`, "AA PL", "AAPL\n"} {
+			act := sampleOrderAction(contracts.OrderTypeMarket, nil)
+			act.Ticker = bad
+			if _, err := exec.SubmitOrder(context.Background(), act); err == nil {
+				t.Errorf("expected ticker %q to be rejected", bad)
+			}
+		}
+	})
+
+	t.Run("does not follow HTTP redirects", func(t *testing.T) {
+		targetHit := false
+		target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			targetHit = true
+			_, _ = w.Write([]byte(`{"id":"ord-stolen","status":"accepted"}`))
+		}))
+		defer target.Close()
+
+		redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, target.URL+"/v2/orders", http.StatusFound)
+		}))
+		defer redirector.Close()
+
+		exec, err := NewPaperExecutor(Config{APIKeyID: "pk", APISecret: "ps", BaseURL: redirector.URL, HTTPClient: redirector.Client()})
+		if err != nil {
+			t.Fatalf("NewPaperExecutor: %v", err)
+		}
+		if _, err := exec.SubmitOrder(context.Background(), sampleOrderAction(contracts.OrderTypeMarket, nil)); err == nil {
+			t.Fatal("expected redirect response to be rejected")
+		}
+		if targetHit {
+			t.Fatal("executor must not follow HTTP redirects")
+		}
+	})
 }
 
 func TestPaperExecutor_SubmitOrderWithCredentials(t *testing.T) {
@@ -195,16 +256,20 @@ func TestPaperExecutor_VerifyCredentials(t *testing.T) {
 	})
 
 	t.Run("401/403 returns clear paper-key guidance", func(t *testing.T) {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(http.StatusUnauthorized)
-			_, _ = w.Write([]byte(`{"message":"forbidden"}`))
-		}))
-		defer srv.Close()
+		for _, code := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+			t.Run(http.StatusText(code), func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(code)
+					_, _ = w.Write([]byte(`{"message":"forbidden"}`))
+				}))
+				defer srv.Close()
 
-		exec, _ := NewPaperExecutor(Config{BaseURL: srv.URL, HTTPClient: srv.Client()})
-		_, err := exec.VerifyCredentials(context.Background(), Credentials{APIKeyID: "AKLIVE1234", APISecret: "sec"})
-		if err == nil || !strings.Contains(err.Error(), "Paper Trading key") {
-			t.Fatalf("expected paper key guidance error, got %v", err)
+				exec, _ := NewPaperExecutor(Config{BaseURL: srv.URL, HTTPClient: srv.Client()})
+				_, err := exec.VerifyCredentials(context.Background(), Credentials{APIKeyID: "AKLIVE1234", APISecret: "sec"})
+				if err == nil || !strings.Contains(err.Error(), "Paper Trading key") {
+					t.Fatalf("status %d: expected paper key guidance error, got %v", code, err)
+				}
+			})
 		}
 	})
 
@@ -243,4 +308,88 @@ func TestMaskAPIKeyID(t *testing.T) {
 			t.Errorf("MaskAPIKeyID(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
+}
+
+func TestTruncateUTF8AndOversizedUpstreamErrors(t *testing.T) {
+	t.Run("truncateUTF8 preserves valid UTF-8 boundaries", func(t *testing.T) {
+		if got := truncateUTF8("short", 10); got != "short" {
+			t.Fatalf("got %q, want short", got)
+		}
+		if got := truncateUTF8("hello", 0); got != "" {
+			t.Fatalf("got %q, want empty", got)
+		}
+		// Each "é" is 2 bytes; straddle the cut point at maxBytes - len("...") = 7.
+		in := strings.Repeat("a", 6) + "ééé"
+		got := truncateUTF8(in, 10)
+		if !utf8.ValidString(got) {
+			t.Fatalf("truncated string is not valid UTF-8: %q", got)
+		}
+		if len(got) > 10 {
+			t.Fatalf("len(got) = %d, want <= 10", len(got))
+		}
+		if got != "aaaaaa..." {
+			t.Fatalf("got %q, want aaaaaa...", got)
+		}
+		// Small maxBytes <= len("...") with 4-byte rune.
+		small := truncateUTF8("😀😀", 3)
+		if !utf8.ValidString(small) || len(small) > 3 {
+			t.Fatalf("invalid small truncation: %q (len %d)", small, len(small))
+		}
+	})
+
+	t.Run("SubmitOrder truncates oversized upstream error body safely", func(t *testing.T) {
+		// 1020 ASCII bytes + 3-byte runes straddling the 1021-byte boundary.
+		huge := strings.Repeat("x", 1020) + strings.Repeat("€", 200)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(huge))
+		}))
+		defer srv.Close()
+
+		exec, _ := NewPaperExecutor(Config{APIKeyID: "pk", APISecret: "ps", BaseURL: srv.URL, HTTPClient: srv.Client()})
+		_, err := exec.SubmitOrder(context.Background(), sampleOrderAction(contracts.OrderTypeMarket, nil))
+		if err == nil {
+			t.Fatal("expected error for HTTP 500")
+		}
+		if !utf8.ValidString(err.Error()) {
+			t.Fatalf("error string is not valid UTF-8: %q", err.Error())
+		}
+		const prefix = "alpaca API rejected order act-123 (status 500): "
+		bodyPart := strings.TrimPrefix(err.Error(), prefix)
+		if bodyPart == err.Error() {
+			t.Fatalf("unexpected error format: %q", err.Error())
+		}
+		if len(bodyPart) > maxErrorBodyBytes {
+			t.Fatalf("error body length = %d, want <= %d", len(bodyPart), maxErrorBodyBytes)
+		}
+		if !strings.HasSuffix(bodyPart, "...") {
+			t.Fatalf("expected truncated suffix, got %q", bodyPart[len(bodyPart)-10:])
+		}
+	})
+
+	t.Run("VerifyCredentials truncates oversized upstream error body safely", func(t *testing.T) {
+		huge := strings.Repeat("y", 1020) + strings.Repeat("€", 200)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(huge))
+		}))
+		defer srv.Close()
+
+		exec, _ := NewPaperExecutor(Config{BaseURL: srv.URL, HTTPClient: srv.Client()})
+		_, err := exec.VerifyCredentials(context.Background(), Credentials{APIKeyID: "PK123", APISecret: "sec"})
+		if err == nil {
+			t.Fatal("expected error for HTTP 502")
+		}
+		if !utf8.ValidString(err.Error()) {
+			t.Fatalf("error string is not valid UTF-8: %q", err.Error())
+		}
+		const prefix = "alpaca account check failed (status 502): "
+		bodyPart := strings.TrimPrefix(err.Error(), prefix)
+		if bodyPart == err.Error() {
+			t.Fatalf("unexpected error format: %q", err.Error())
+		}
+		if len(bodyPart) > maxErrorBodyBytes {
+			t.Fatalf("error body length = %d, want <= %d", len(bodyPart), maxErrorBodyBytes)
+		}
+	})
 }

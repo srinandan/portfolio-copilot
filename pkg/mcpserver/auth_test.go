@@ -45,18 +45,22 @@ func TestGoogleUserInfoVerifier_CachesAndValidates(t *testing.T) {
 	var calls atomic.Int32
 	fakeGoogle := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		if r.Header.Get("Authorization") != "Bearer good-token" {
-			w.WriteHeader(http.StatusUnauthorized)
+		if r.Method != http.MethodPost || r.URL.RawQuery != "" {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if err := r.ParseForm(); err != nil || r.PostForm.Get("access_token") != "good-token" {
+			w.WriteHeader(http.StatusBadRequest)
 			_, _ = w.Write([]byte(`{"error":"invalid_token"}`))
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"sub":"107691503500061507151","email":"User@Example.com"}`))
+		_, _ = w.Write([]byte(`{"sub":"107691503500061507151","email":"User@Example.com","email_verified":"true","scope":"openid https://www.googleapis.com/auth/userinfo.email","expires_in":"3600"}`))
 	}))
 	defer fakeGoogle.Close()
 
 	v := NewGoogleUserInfoVerifier(fakeGoogle.Client())
-	v.userInfoURL = fakeGoogle.URL
+	v.tokenInfoURL = fakeGoogle.URL
 	v.ttl = time.Minute
 
 	p1, err := v.VerifyAccessToken(context.Background(), "good-token")
@@ -72,7 +76,7 @@ func TestGoogleUserInfoVerifier_CachesAndValidates(t *testing.T) {
 		t.Fatalf("cached verify failed: %+v, err=%v", p2, err)
 	}
 	if calls.Load() != 1 {
-		t.Fatalf("expected 1 upstream userinfo call (cached), got %d", calls.Load())
+		t.Fatalf("expected 1 upstream tokeninfo call (cached), got %d", calls.Load())
 	}
 
 	if _, err := v.VerifyAccessToken(context.Background(), "bad-token"); err == nil {

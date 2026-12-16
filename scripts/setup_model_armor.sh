@@ -20,11 +20,11 @@ set -e
 # Arguments:
 #   PROJECT_ID          GCP Project ID (default: current gcloud configured project or $PROJECT_ID)
 #   ENABLE_MODEL_ARMOR  Whether floor settings enforcement is enabled: "true" | "false" (default: true)
-#   ENFORCEMENT_MODE    Sanitization mode: "INSPECT_ONLY" | "INSPECT_AND_BLOCK" (default: INSPECT_ONLY)
+#   ENFORCEMENT_MODE    Sanitization mode: "INSPECT_ONLY" | "INSPECT_AND_BLOCK" (default: INSPECT_AND_BLOCK)
 
 PROJECT_ID=${1:-${PROJECT_ID:-$(gcloud config get-value project 2>/dev/null || echo "")}}
 ENABLE_MODEL_ARMOR=${2:-${ENABLE_MODEL_ARMOR:-true}}
-ENFORCEMENT_MODE=${3:-${ENFORCEMENT_MODE:-INSPECT_ONLY}}
+ENFORCEMENT_MODE=${3:-${ENFORCEMENT_MODE:-INSPECT_AND_BLOCK}}
 
 if [ -z "$PROJECT_ID" ]; then
   echo "Error: PROJECT_ID is not set and could not be determined from gcloud config." >&2
@@ -78,7 +78,7 @@ else
     --quiet
 fi
 
-echo "--- 3. Provisioning Model Armor Templates (Layer 2) ---"
+echo "--- 3. Provisioning Model Armor Template (Layer 2: portfolio-copilot) ---"
 LOCATION=${REGION:-${GOOGLE_CLOUD_LOCATION:-us-central1}}
 if command -v uv &> /dev/null; then
   uv run --with google-auth --with httpx python "$DIR/setup_model_armor_templates.py" \
@@ -91,5 +91,5 @@ elif command -v python3 &> /dev/null; then
 fi
 
 echo "========================================"
-echo "Model Armor configured successfully (Floor Settings & Templates)!"
+echo "Model Armor configured successfully (Floor Settings & Template: portfolio-copilot)!"
 echo "========================================"

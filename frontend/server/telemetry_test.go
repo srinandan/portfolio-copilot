@@ -37,6 +37,8 @@ import (
 )
 
 func TestInitTracing_DisabledIsNoopButPropagates(t *testing.T) {
+	prevProp := otel.GetTextMapPropagator()
+	t.Cleanup(func() { otel.SetTextMapPropagator(prevProp) })
 	t.Setenv("OTEL_TRACES_ENABLED", "false")
 	shutdown, replayTP, err := InitTracing(context.Background())
 	if err != nil {
@@ -351,5 +353,49 @@ func TestLogSpan_CapsAttributes(t *testing.T) {
 		if len(strVal) > maxBrowserAttrValLen {
 			t.Errorf("attribute value length %d exceeds cap %d", len(strVal), maxBrowserAttrValLen)
 		}
+	}
+}
+
+func TestLogSpan_TruncatesKindAndValidatesParentSpanID(t *testing.T) {
+	var buf bytes.Buffer
+	prevLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
+	ti := &TelemetryIngest{projectID: "test-project"}
+	ti.logSpan(context.Background(), browserSpan{
+		TraceID:      "0af7651916cd43dd8448eb211c80319c",
+		SpanID:       "b7ad6b7169203331",
+		ParentSpanID: "not-valid-hex-" + strings.Repeat("a", 100),
+		Name:         "test",
+		Kind:         strings.Repeat("k", 100),
+	})
+	ti.logSpan(context.Background(), browserSpan{
+		TraceID:      "0af7651916cd43dd8448eb211c80319c",
+		SpanID:       "b7ad6b7169203331",
+		ParentSpanID: "00f067aa0ba902b7",
+		Name:         "test-valid-parent",
+		Kind:         "client",
+	})
+
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 log lines, got %d", len(lines))
+	}
+	var e1, e2 map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &e1); err != nil {
+		t.Fatalf("unmarshal e1: %v", err)
+	}
+	if kind, _ := e1["span.kind"].(string); len(kind) != maxBrowserSpanKindLen {
+		t.Errorf("span.kind len = %d, want %d", len(kind), maxBrowserSpanKindLen)
+	}
+	if _, exists := e1["span.parent_id"]; exists {
+		t.Errorf("expected invalid ParentSpanID to be omitted, got %v", e1["span.parent_id"])
+	}
+	if err := json.Unmarshal([]byte(lines[1]), &e2); err != nil {
+		t.Fatalf("unmarshal e2: %v", err)
+	}
+	if pid, _ := e2["span.parent_id"].(string); pid != "00f067aa0ba902b7" {
+		t.Errorf("span.parent_id = %q, want 00f067aa0ba902b7", pid)
 	}
 }

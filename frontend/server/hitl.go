@@ -17,10 +17,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -46,6 +49,34 @@ type hitlResumePayload struct {
 	OrderType     *contracts.OrderType `json:"order_type,omitempty"`
 	LimitPriceUSD *float64             `json:"limit_price_usd,omitempty"`
 	Changes       *hitlEditChanges     `json:"changes,omitempty"`
+}
+
+const (
+	maxAuditErrorBytes        = 1024
+	errProposedActionNotFound = "proposed action not found"
+)
+
+// truncateUTF8 bounds s to at most maxBytes without splitting a multi-byte UTF-8 rune.
+func truncateUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	const suffix = "..."
+	if maxBytes <= len(suffix) {
+		cut := maxBytes
+		for cut > 0 && !utf8.RuneStart(s[cut]) {
+			cut--
+		}
+		return s[:cut]
+	}
+	cut := maxBytes - len(suffix)
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + suffix
 }
 
 // HandlePlanResumeA2A processes human approve / edit / reject decisions strictly in trusted Go
@@ -89,16 +120,19 @@ func (s *Server) HandlePlanResumeA2A(ctx *gin.Context, req PlanRequest) {
 	action, err := s.Store.GetProposedAction(reqCtx, req.InterruptID)
 	if err != nil {
 		if store.IsNotFound(err) {
-			logAndWriteSSEError(ctx, fmt.Sprintf("proposed action %q not found", req.InterruptID), "action_id", req.InterruptID)
+			slog.WarnContext(reqCtx, "proposed action not found", "action_id", req.InterruptID, "user_id", validUID)
+			writeSSEError(ctx, errProposedActionNotFound)
 			return
 		}
-		logAndWriteSSEError(ctx, fmt.Sprintf("failed to load proposed action: %v", err), "action_id", req.InterruptID, "error", err)
+		slog.ErrorContext(reqCtx, "failed to load proposed action", "action_id", req.InterruptID, "user_id", validUID, "error", err)
+		writeSSEError(ctx, "failed to load proposed action")
 		return
 	}
 
 	if action.UserID == "" || action.UserID != validUID {
-		logAndWriteSSEError(ctx, fmt.Sprintf("proposed action %q does not belong to the authenticated user", action.ActionID),
+		slog.WarnContext(reqCtx, "proposed action does not belong to the authenticated user",
 			"action_id", action.ActionID, "user_id", validUID)
+		writeSSEError(ctx, errProposedActionNotFound)
 		return
 	}
 
@@ -113,18 +147,26 @@ func (s *Server) HandlePlanResumeA2A(ctx *gin.Context, req PlanRequest) {
 
 	if choice == "reject" {
 		if err := s.Store.RejectProposedAction(reqCtx, action.ActionID, validUID); err != nil {
-			logAndWriteSSEError(ctx, fmt.Sprintf("failed to mark action rejected: %v", err), "action_id", action.ActionID, "error", err)
+			slog.ErrorContext(reqCtx, "failed to mark action rejected", "action_id", action.ActionID, "error", err)
+			writeSSEError(ctx, "failed to mark action rejected")
 			return
 		}
 		detail := fmt.Sprintf("Human rejected %s %g %s (%s; trace_id=%s)", action.Side, action.Quantity, action.Ticker, decision.Reason, traceID)
 		if err := s.appendHumanAudit(reqCtx, validUID, contracts.AuditEventApprovalRejected, action, detail, now); err != nil {
-			logAndWriteSSEError(ctx, fmt.Sprintf("failed to record rejection audit: %v", err), "action_id", action.ActionID, "error", err)
+			slog.ErrorContext(reqCtx, "failed to record rejection audit", "action_id", action.ActionID, "error", err)
+			writeSSEError(ctx, "failed to record rejection audit")
 			return
 		}
 		writeSSEData(ctx, gin.H{
 			"session_id": req.SessionID,
 			"content":    gin.H{"parts": []gin.H{{"text": fmt.Sprintf("Proposed action %s (%s %g %s) was rejected. No order was placed.", action.ActionID, action.Side, action.Quantity, action.Ticker)}}},
 		})
+		return
+	}
+
+	if action.CreatedAt.IsZero() || now.Sub(action.CreatedAt) > s.pendingActionTTL() {
+		logAndWriteSSEError(ctx, fmt.Sprintf("proposed action %q has expired; please generate a new proposal", action.ActionID),
+			"action_id", action.ActionID, "user_id", validUID, "created_at", action.CreatedAt)
 		return
 	}
 
@@ -215,45 +257,55 @@ func (s *Server) HandlePlanResumeA2A(ctx *gin.Context, req PlanRequest) {
 	// unconnected user keeps the drafted trade in pending_approval and can connect in Profile.
 	userCreds, err := s.resolveUserAlpacaCredentials(reqCtx, validUID)
 	if err != nil {
-		logAndWriteSSEError(ctx, err.Error(), "action_id", action.ActionID, "user_id", validUID, "error", err)
+		slog.ErrorContext(reqCtx, "failed to resolve Alpaca paper credentials", "action_id", action.ActionID, "user_id", validUID, "error", err)
+		clientMsg := "failed to load brokerage credentials"
+		if errors.Is(err, errBrokerNotConnected) || errors.Is(err, errBrokerEncryptionDisabled) {
+			clientMsg = err.Error()
+		}
+		writeSSEError(ctx, clientMsg)
 		return
 	}
 
 	if err := s.Store.ClaimProposedActionForExecution(reqCtx, action.ActionID, validUID, action); err != nil {
-		logAndWriteSSEError(ctx, fmt.Sprintf("proposed action %q could not be claimed for execution: %v", action.ActionID, err),
+		slog.ErrorContext(reqCtx, "proposed action could not be claimed for execution",
 			"action_id", action.ActionID, "user_id", validUID, "error", err)
+		writeSSEError(ctx, "proposed action could not be claimed for execution")
 		return
 	}
 	action.Status = contracts.ActionStatusApproved
 
 	if err := s.appendHumanAudit(reqCtx, validUID, contracts.AuditEventApprovalGranted, action,
 		fmt.Sprintf("Human approved %s %g %s (trace_id=%s)", action.Side, action.Quantity, action.Ticker, traceID), now); err != nil {
-		logAndWriteSSEError(ctx, fmt.Sprintf("failed to record approval audit: %v", err), "action_id", action.ActionID, "error", err)
+		slog.ErrorContext(reqCtx, "failed to record approval audit", "action_id", action.ActionID, "error", err)
+		writeSSEError(ctx, "failed to record approval audit")
 		return
 	}
 
 	execRes, err := s.Alpaca.SubmitOrderWithCredentials(reqCtx, action, userCreds)
 	if err != nil {
+		slog.ErrorContext(reqCtx, "paper order execution failed", "action_id", action.ActionID, "user_id", validUID, "error", err)
 		action.Status = contracts.ActionStatusFailed
 		_ = s.Store.SetProposedAction(reqCtx, action)
 		_ = s.appendAgentExecutionAudit(reqCtx, validUID, contracts.AuditEventActionFailed, action,
-			fmt.Sprintf("Alpaca paper execution failed: %v (trace_id=%s)", err, traceID), time.Now().UTC())
-		logAndWriteSSEError(ctx, fmt.Sprintf("paper order execution failed: %v", err), "action_id", action.ActionID, "error", err)
+			fmt.Sprintf("Alpaca paper execution failed: %s (trace_id=%s)", truncateUTF8(err.Error(), maxAuditErrorBytes), traceID), time.Now().UTC())
+		writeSSEError(ctx, "paper order execution failed")
 		return
 	}
 
 	action.Status = contracts.ActionStatusExecuted
 	action.BrokerOrderID = &execRes.BrokerOrderID
 	if err := s.Store.SetProposedAction(reqCtx, action); err != nil {
-		logAndWriteSSEError(ctx, fmt.Sprintf("order submitted (%s) but failed to persist status: %v", execRes.BrokerOrderID, err),
+		slog.ErrorContext(reqCtx, "order submitted but failed to persist status",
 			"action_id", action.ActionID, "broker_order_id", execRes.BrokerOrderID, "error", err)
+		writeSSEError(ctx, fmt.Sprintf("order submitted (%s) but failed to persist status", execRes.BrokerOrderID))
 		return
 	}
 	if err := s.appendAgentExecutionAudit(reqCtx, validUID, contracts.AuditEventActionExecuted, action,
 		fmt.Sprintf("Executed paper order %s (%s %g %s, status=%s, trace_id=%s)",
 			execRes.BrokerOrderID, action.Side, action.Quantity, action.Ticker, execRes.RawStatus, traceID), execRes.SubmittedAt); err != nil {
-		logAndWriteSSEError(ctx, fmt.Sprintf("order submitted (%s) but failed to write audit log: %v", execRes.BrokerOrderID, err),
-			"action_id", action.ActionID, "error", err)
+		slog.ErrorContext(reqCtx, "order submitted but failed to write audit log",
+			"action_id", action.ActionID, "broker_order_id", execRes.BrokerOrderID, "error", err)
+		writeSSEError(ctx, fmt.Sprintf("order submitted (%s) but failed to write audit log", execRes.BrokerOrderID))
 		return
 	}
 
@@ -266,6 +318,13 @@ func (s *Server) HandlePlanResumeA2A(ctx *gin.Context, req PlanRequest) {
 			}},
 		},
 	})
+}
+
+func (s *Server) pendingActionTTL() time.Duration {
+	if s != nil && s.PendingActionTTL > 0 {
+		return s.PendingActionTTL
+	}
+	return contracts.DefaultPendingActionTTL
 }
 
 func (s *Server) verifyIPSCompliance(ctx context.Context, userID string, action *contracts.ProposedAction) error {

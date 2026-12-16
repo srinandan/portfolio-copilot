@@ -75,14 +75,22 @@ def get_floor_setting(project_id: str, timeout: float = 30.0) -> Dict[str, Any]:
 
 def build_floor_setting_payload(
     enable_enforcement: bool = True,
-    enforcement_mode: str = "INSPECT_ONLY",
+    enforcement_mode: str = "INSPECT_AND_BLOCK",
     enable_cloud_logging: bool = True,
     multi_language: bool = True,
     rai_confidence: str = "HIGH",
     pi_confidence: str = "MEDIUM_AND_ABOVE",
 ) -> Dict[str, Any]:
     """Constructs the canonical Model Armor floor setting specification for Portfolio Copilot."""
-    is_inspect_only = enforcement_mode.upper() == "INSPECT_ONLY"
+    mode = enforcement_mode.upper()
+    if mode == "INSPECT_ONLY":
+        mode_field = {"inspectOnly": True}
+    elif mode == "INSPECT_AND_BLOCK":
+        mode_field = {"inspectAndBlock": True}
+    else:
+        raise ValueError(
+            f"Unsupported enforcement_mode {enforcement_mode!r}; expected 'INSPECT_ONLY' or 'INSPECT_AND_BLOCK'."
+        )
     return {
         "enableFloorSettingEnforcement": enable_enforcement,
         "integratedServices": [
@@ -90,11 +98,11 @@ def build_floor_setting_payload(
             "GOOGLE_MCP_SERVER",
         ],
         "aiPlatformFloorSetting": {
-            "inspectOnly": is_inspect_only,
+            **mode_field,
             "enableCloudLogging": enable_cloud_logging,
         },
         "googleMcpServerFloorSetting": {
-            "inspectOnly": is_inspect_only,
+            **mode_field,
             "enableCloudLogging": enable_cloud_logging,
         },
         "floorSettingMetadata": {
@@ -130,7 +138,7 @@ def build_floor_setting_payload(
 def update_floor_setting(
     project_id: str,
     enable_enforcement: bool = True,
-    enforcement_mode: str = "INSPECT_ONLY",
+    enforcement_mode: str = "INSPECT_AND_BLOCK",
     enable_cloud_logging: bool = True,
     multi_language: bool = True,
     rai_confidence: str = "HIGH",
@@ -193,8 +201,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument(
         "--mode",
         choices=["INSPECT_ONLY", "INSPECT_AND_BLOCK"],
-        default="INSPECT_ONLY",
-        help="Enforcement mode for integrated services (default: INSPECT_ONLY).",
+        default="INSPECT_AND_BLOCK",
+        help="Enforcement mode for integrated services (default: INSPECT_AND_BLOCK).",
     )
     parser.add_argument(
         "--no-cloud-logging",

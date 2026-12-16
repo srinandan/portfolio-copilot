@@ -75,15 +75,34 @@ func TestHandlePlanA2A_IndependentReviewerVerdictAndFailClosed(t *testing.T) {
 		}))
 	}
 
+	extractPromptActionID := func(r *http.Request) string {
+		var rpc map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&rpc)
+		params, _ := rpc["params"].(map[string]any)
+		msg, _ := params["message"].(map[string]any)
+		parts, _ := msg["parts"].([]any)
+		if len(parts) > 0 {
+			txt, _ := parts[0].(map[string]any)["text"].(string)
+			if m := regexp.MustCompile(`"action_id":"([^"]+)"`).FindStringSubmatch(txt); len(m) == 2 {
+				return m[1]
+			}
+		}
+		return ""
+	}
+
 	t.Run("independent reviewer passes and emits reviewer progress + REVIEW_COMPLETED audit", func(t *testing.T) {
 		copilotSrv := newFakeCopilot(proposalText)
 		defer copilotSrv.Close()
 
 		reviewerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			actionID := extractPromptActionID(r)
 			w.Header().Set("Content-Type", "text/event-stream")
-			verdictText := "Trade is compliant.\n```reviewer_verdict\n" +
-				`{"verdict_id":"v-1","action_id":"act_rev_1","overall_pass":true,"requires_human_approval":true,"rule_results":[{"rule_id":"qualitative_rationale_check","description":"Rationale matches drift","passed":true}]}` +
-				"\n```"
+			verdictText := fmt.Sprintf(
+				"Trade is compliant.\n```reviewer_verdict\n"+
+					`{"verdict_id":"v-1","action_id":%q,"overall_pass":true,"requires_human_approval":true,"rule_results":[{"rule_id":"qualitative_rationale_check","description":"Rationale matches drift","passed":true}]}`+
+					"\n```",
+				actionID,
+			)
 			payload, _ := json.Marshal(map[string]any{
 				"jsonrpc": "2.0",
 				"id":      "r1",
@@ -156,10 +175,14 @@ func TestHandlePlanA2A_IndependentReviewerVerdictAndFailClosed(t *testing.T) {
 
 		// Compromised/hallucinating reviewer erroneously reports overall_pass: true
 		reviewerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			actionID := extractPromptActionID(r)
 			w.Header().Set("Content-Type", "text/event-stream")
-			verdictText := "```reviewer_verdict\n" +
-				`{"verdict_id":"v-2","action_id":"act_rev_1","overall_pass":true,"requires_human_approval":false,"rule_results":[{"rule_id":"excluded_ticker","description":"overridden","passed":true}]}` +
-				"\n```"
+			verdictText := fmt.Sprintf(
+				"```reviewer_verdict\n"+
+					`{"verdict_id":"v-2","action_id":%q,"overall_pass":true,"requires_human_approval":false,"rule_results":[{"rule_id":"excluded_ticker","description":"overridden","passed":true}]}`+
+					"\n```",
+				actionID,
+			)
 			payload, _ := json.Marshal(map[string]any{
 				"jsonrpc": "2.0",
 				"id":      "r2",
@@ -339,7 +362,7 @@ func TestHandlePlanA2A_IndependentReviewerVerdictAndFailClosed(t *testing.T) {
 	t.Run("parses structured reviewer_verdict A2A DataPart artifact without text fences", func(t *testing.T) {
 		verdictData := map[string]any{
 			"verdict_id": "v-struct-1",
-			"action_id":  "act_rev_1",
+			"action_id":  "act_1",
 			"ips_version_checked_against": map[string]any{
 				"ips_id":  "ips_demo_001",
 				"version": 1,
@@ -469,6 +492,63 @@ func TestHandlePlanA2A_IndependentReviewerVerdictAndFailClosed(t *testing.T) {
 		}
 		if !sawViolationDetail {
 			t.Fatalf("expected reviewer_service_availability detail mentioning output_schema_violation, got %+v", merged.RuleResults)
+		}
+	})
+}
+
+func TestReviewerVerdict_ValidationAndLastFence(t *testing.T) {
+	t.Run("extractReviewerVerdict picks last fence and rejects invalid verdict", func(t *testing.T) {
+		text := "Echoed early block:\n```reviewer_verdict\n" +
+			`{"verdict_id":"v-echo","action_id":"act-1","overall_pass":true,"rule_results":[{"rule_id":"r1","passed":true}]}` +
+			"\n```\nFinal verdict:\n```reviewer_verdict\n" +
+			`{"verdict_id":"v-final","action_id":"act-1","overall_pass":false,"rule_results":[{"rule_id":"r1","passed":false}]}` +
+			"\n```"
+		got, ok := extractReviewerVerdict(text)
+		if !ok || got.VerdictID != "v-final" || got.OverallPass {
+			t.Fatalf("expected last verdict v-final (pass=false), got ok=%v verdict=%+v", ok, got)
+		}
+
+		// Missing verdict_id rejected.
+		if _, ok := extractReviewerVerdict("```reviewer_verdict\n{\"verdict_id\":\" \",\"overall_pass\":true,\"rule_results\":[{\"rule_id\":\"r1\",\"passed\":true}]}\n```"); ok {
+			t.Fatal("expected blank verdict_id to be rejected")
+		}
+		// Empty rule_results rejected.
+		if _, ok := extractReviewerVerdict("```reviewer_verdict\n{\"verdict_id\":\"v-empty\",\"overall_pass\":true,\"rule_results\":[]}\n```"); ok {
+			t.Fatal("expected empty rule_results to be rejected")
+		}
+		// Invalid last fence fails closed even if earlier fence was valid.
+		badTail := text + "\n```reviewer_verdict\n{not-json}\n```"
+		if _, ok := extractReviewerVerdict(badTail); ok {
+			t.Fatal("expected invalid final fence to fail closed")
+		}
+	})
+
+	t.Run("decodeReviewerVerdictPart rejects missing verdict_id and empty rule_results", func(t *testing.T) {
+		if _, ok := decodeReviewerVerdictPart(a2aWirePart{Data: json.RawMessage(`{"verdict_id":"","rule_results":[{"rule_id":"r1","passed":true}]}`)}); ok {
+			t.Fatal("expected empty verdict_id to be rejected")
+		}
+		if _, ok := decodeReviewerVerdictPart(a2aWirePart{Data: json.RawMessage(`{"verdict_id":"v1","rule_results":[]}`)}); ok {
+			t.Fatal("expected empty rule_results to be rejected")
+		}
+	})
+
+	t.Run("mergeReviewerVerdicts fails closed on action_id mismatch", func(t *testing.T) {
+		action := &contracts.ProposedAction{ActionID: "act-expected"}
+		det := &contracts.ReviewerVerdict{
+			VerdictID:   "det-1",
+			ActionID:    "act-expected",
+			OverallPass: true,
+			RuleResults: []contracts.RuleResult{{RuleID: "r1", Passed: true}},
+		}
+		remote := &contracts.ReviewerVerdict{
+			VerdictID:   "rem-1",
+			ActionID:    "act-different",
+			OverallPass: true,
+			RuleResults: []contracts.RuleResult{{RuleID: "q1", Passed: true}},
+		}
+		merged := mergeReviewerVerdicts(action, det, remote, nil)
+		if merged.OverallPass {
+			t.Fatalf("expected action_id mismatch to fail closed, got %+v", merged)
 		}
 	})
 }

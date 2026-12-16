@@ -24,6 +24,8 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"os"
 	"regexp"
 	"strings"
@@ -64,6 +66,33 @@ func writeSSEError(ctx *gin.Context, msg string) {
 	payload, _ := json.Marshal(gin.H{"error": msg})
 	_, _ = fmt.Fprintf(ctx.Writer, "event: error\ndata: %s\n\n", string(payload))
 	ctx.Writer.Flush()
+}
+
+// validateConsentURL requires an https:// URL with a non-empty host, no userinfo,
+// and no loopback, private, link-local, multicast, or unspecified IP literals.
+func validateConsentURL(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", false
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.User != nil {
+		return "", false
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return "", false
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		if addr.Zone() != "" {
+			return "", false
+		}
+		addr = addr.Unmap()
+		if addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsUnspecified() || addr.IsMulticast() {
+			return "", false
+		}
+	}
+	return trimmed, true
 }
 
 const (
@@ -109,18 +138,38 @@ func (c *A2AClient) bindSessionOwner(sessionID, userID string) {
 	if c.sessionOwners == nil {
 		c.sessionOwners = make(map[string]sessionOwnerEntry)
 	}
+	if existing, ok := c.sessionOwners[sid]; ok {
+		if now.Before(existing.expiresAt) && existing.userID != uid {
+			return
+		}
+		c.sessionOwners[sid] = sessionOwnerEntry{
+			userID:    uid,
+			expiresAt: now.Add(sessionOwnerTTL),
+		}
+		return
+	}
 	if len(c.sessionOwners) >= maxTrackedSessionCount {
 		for k, entry := range c.sessionOwners {
 			if now.After(entry.expiresAt) {
 				delete(c.sessionOwners, k)
 			}
 		}
-		if len(c.sessionOwners) >= maxTrackedSessionCount {
-			c.sessionOwners = make(map[string]sessionOwnerEntry)
+		for len(c.sessionOwners) >= maxTrackedSessionCount {
+			var oldestKey string
+			var oldestExp time.Time
+			first := true
+			for k, entry := range c.sessionOwners {
+				if first || entry.expiresAt.Before(oldestExp) {
+					oldestKey = k
+					oldestExp = entry.expiresAt
+					first = false
+				}
+			}
+			if first {
+				break
+			}
+			delete(c.sessionOwners, oldestKey)
 		}
-	}
-	if existing, ok := c.sessionOwners[sid]; ok && now.Before(existing.expiresAt) && existing.userID != uid {
-		return
 	}
 	c.sessionOwners[sid] = sessionOwnerEntry{
 		userID:    uid,
@@ -391,15 +440,17 @@ func (s *Server) HandlePlanA2A(ctx *gin.Context, req PlanRequest) {
 	reqCtx := ctx.Request.Context()
 	resp, err := s.Agent.sendStreamingMessage(reqCtx, req)
 	if err != nil {
-		logAndWriteSSEError(ctx, fmt.Sprintf("agent A2A call failed: %v", err), "user_id", req.UserID, "error", err)
+		slog.ErrorContext(reqCtx, "agent A2A call failed", "user_id", req.UserID, "error", err)
+		writeSSEError(ctx, "agent service is unavailable")
 		return
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode >= 400 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
-		logAndWriteSSEError(ctx, fmt.Sprintf("agent returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body))),
-			"user_id", req.UserID, "status", resp.StatusCode)
+		slog.ErrorContext(reqCtx, "agent returned error status",
+			"user_id", req.UserID, "status", resp.StatusCode, "body", strings.TrimSpace(string(body)))
+		writeSSEError(ctx, fmt.Sprintf("agent returned %d", resp.StatusCode))
 		return
 	}
 
@@ -433,8 +484,9 @@ func (s *Server) HandlePlanA2A(ctx *gin.Context, req PlanRequest) {
 			continue
 		}
 		if frame.Error != nil {
-			logAndWriteSSEError(ctx, fmt.Sprintf("agent error (%d): %s", frame.Error.Code, frame.Error.Message),
-				"user_id", req.UserID, "code", frame.Error.Code)
+			slog.ErrorContext(reqCtx, "agent returned JSON-RPC error",
+				"user_id", req.UserID, "code", frame.Error.Code, "message", frame.Error.Message)
+			writeSSEError(ctx, "agent returned an error")
 			return
 		}
 		if frame.Result == nil {
@@ -513,7 +565,15 @@ func (s *Server) HandlePlanA2A(ctx *gin.Context, req PlanRequest) {
 					authProviderID, _ := ar["auth_provider_id"].(string)
 					consentNonce, _ := ar["consent_nonce"].(string)
 					uid, _ := ar["uid"].(string)
-					urlStr, _ = ar["consent_url"].(string)
+					rawURL, _ := ar["consent_url"].(string)
+					validURL, urlOK := validateConsentURL(rawURL)
+					if !urlOK {
+						slog.WarnContext(reqCtx, "rejected invalid consent_url in TASK_STATE_AUTH_REQUIRED",
+							"user_id", req.UserID, "task_id", taskID, "server_name", serverName)
+						writeSSEError(ctx, "authorization failed: invalid consent URL")
+						return
+					}
+					urlStr = validURL
 					s.Agent.recordPendingConsent(pendingConsent{
 						InitiatorUserID: req.UserID,
 						SessionID:       contextID,
@@ -526,6 +586,11 @@ func (s *Server) HandlePlanA2A(ctx *gin.Context, req PlanRequest) {
 					if serverName != "" {
 						msg = fmt.Sprintf("Authorization is required to access %s.", serverName)
 					}
+				} else {
+					slog.WarnContext(reqCtx, "missing auth_required metadata in TASK_STATE_AUTH_REQUIRED",
+						"user_id", req.UserID, "task_id", taskID)
+					writeSSEError(ctx, "authorization failed: invalid consent URL")
+					return
 				}
 				writeSSEData(ctx, gin.H{
 					"kind":        "auth_required",
@@ -586,8 +651,9 @@ func (s *Server) HandlePlanA2A(ctx *gin.Context, req PlanRequest) {
 	}
 	if hasAction {
 		if persistErr := s.stagePendingProposal(reqCtx, req.UserID, contextID, taskID, action); persistErr != nil {
-			logAndWriteSSEError(ctx, fmt.Sprintf("failed to stage proposed action for approval: %v", persistErr),
+			slog.ErrorContext(reqCtx, "failed to stage proposed action for approval",
 				"user_id", req.UserID, "action_id", action.ActionID, "error", persistErr)
+			writeSSEError(ctx, "failed to stage proposed action for approval")
 			return
 		}
 		if cleanText != "" {
@@ -604,8 +670,9 @@ func (s *Server) HandlePlanA2A(ctx *gin.Context, req PlanRequest) {
 			action.ReviewerVerdictID = &vid
 		}
 		if persistErr := s.Store.SetProposedAction(reqCtx, action); persistErr != nil {
-			logAndWriteSSEError(ctx, fmt.Sprintf("failed to persist review verdict for proposed action: %v", persistErr),
+			slog.ErrorContext(reqCtx, "failed to persist review verdict for proposed action",
 				"user_id", req.UserID, "action_id", action.ActionID, "error", persistErr)
+			writeSSEError(ctx, "failed to persist review verdict for proposed action")
 			return
 		}
 		hitlPayload := gin.H{
@@ -666,6 +733,26 @@ func (s *Server) recomputeActionValuation(ctx context.Context, action *contracts
 			return fmt.Errorf("limit order requires positive limit_price_usd")
 		}
 		unitPrice = *action.LimitPriceUSD
+		if action.Side == contracts.ActionSideSell {
+			if s.Quotes == nil {
+				if s.RequireIAP {
+					return fmt.Errorf("quote provider is not configured; cannot verify limit sell order notional value")
+				}
+			} else {
+				price, err := s.fetchAuthoritativeQuote(ctx, action.UserID, action.Ticker)
+				if err != nil || price <= 0 {
+					if s.RequireIAP {
+						if err != nil {
+							return fmt.Errorf("failed to fetch authoritative quote for %s: %w", action.Ticker, err)
+						}
+						return fmt.Errorf("failed to fetch authoritative quote for %s: non-positive price %g", action.Ticker, price)
+					}
+					slog.WarnContext(ctx, "live quote unavailable for limit sell; falling back to limit_price_usd", "ticker", action.Ticker, "error", err)
+				} else if price > unitPrice {
+					unitPrice = price
+				}
+			}
+		}
 	case contracts.OrderTypeMarket:
 		if s.Quotes == nil {
 			return fmt.Errorf("quote provider is not configured; cannot verify market order notional value")
@@ -693,18 +780,16 @@ func (s *Server) stagePendingProposal(ctx context.Context, userID, sessionID, ta
 	action.UserID = userID
 	action.ReviewOverallPass = nil
 	action.ReviewerVerdictID = nil
-	if action.SessionID == "" {
-		action.SessionID = sessionID
-		if action.SessionID == "" {
-			action.SessionID = "a2a-session"
-		}
+	action.BrokerOrderID = nil
+	if trimmedSession := strings.TrimSpace(sessionID); trimmedSession != "" {
+		action.SessionID = trimmedSession
+	} else {
+		action.SessionID = "a2a-session"
 	}
 	if action.Type == "" {
 		action.Type = contracts.ActionTypeTrade
 	}
-	if action.CreatedAt.IsZero() {
-		action.CreatedAt = time.Now().UTC()
-	}
+	action.CreatedAt = time.Now().UTC()
 	if action.ProposedBySkillVersion.SkillName == "" {
 		action.ProposedBySkillVersion = contracts.SkillVersionRef{SkillName: "action-drafting", SkillVersion: "0.1.0"}
 	}
@@ -769,11 +854,12 @@ func (s *Server) buildDeterministicVerdict(ctx context.Context, userID string, a
 		}
 	}
 	return &contracts.ReviewerVerdict{
-		VerdictID:             uuid.NewString(),
-		ActionID:              action.ActionID,
-		OverallPass:           overallPass,
-		RuleResults:           results,
-		RequiresHumanApproval: finance.ComputeRequiresHumanApproval(inp, overallPass),
-		ReviewedAt:            time.Now().UTC(),
+		VerdictID:                uuid.NewString(),
+		ActionID:                 action.ActionID,
+		IPSVersionCheckedAgainst: contracts.IPSVersionRef{IPSID: ips.IPSID, Version: ips.Version},
+		OverallPass:              overallPass,
+		RuleResults:              results,
+		RequiresHumanApproval:    finance.ComputeRequiresHumanApproval(inp, overallPass),
+		ReviewedAt:               time.Now().UTC(),
 	}
 }

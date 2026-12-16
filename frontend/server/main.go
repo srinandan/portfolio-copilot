@@ -76,6 +76,10 @@ func main() {
 func run() error {
 	InitLogger()
 
+	if err := validateProductionAuthConfig(os.Getenv); err != nil {
+		return err
+	}
+
 	// Initialize OpenTelemetry: installs the W3C propagator (always) and, when a
 	// destination is configured, a TracerProvider backed by the OTLP exporter
 	// (OTEL_EXPORTER_OTLP_ENDPOINT) or the Cloud Trace exporter. replayTP re-emits
@@ -128,7 +132,7 @@ func run() error {
 	})
 
 	// Data and governance API routes behind IAP identity extraction/enforcement and same-origin CSRF protection.
-	api := r.Group("/api", IAPIdentityMiddleware(srv.RequireIAP, srv.IAPJWTAudience), SameOriginMiddleware())
+	api := r.Group("/api", NoStoreCacheMiddleware(), IAPIdentityMiddleware(srv.RequireIAP, srv.IAPJWTAudience), SameOriginMiddleware())
 	api.GET("/me", srv.HandleGetMe)
 	api.GET("/holdings", srv.HandleGetHoldings)
 	api.GET("/spending_report", srv.HandleGetSpendingReport)
@@ -182,7 +186,7 @@ func run() error {
 	// OAuth 3LO callback proxy: Auth Manager redirects the browser here after consent;
 	// mounted behind IAPIdentityMiddleware so pending consents stay strictly bound to
 	// the initiating IAP user before calling POST /v1/auth/finalize.
-	authCallback := r.Group("/auth", IAPIdentityMiddleware(srv.RequireIAP, srv.IAPJWTAudience))
+	authCallback := r.Group("/auth", IAPIdentityMiddleware(srv.RequireIAP, srv.IAPJWTAudience), SameOriginMiddleware())
 	authCallback.GET("/callback", srv.HandleAuthCallbackGet)
 	authCallback.POST("/callback", srv.HandleAuthCallbackPost)
 	api.GET("/auth/resume", srv.HandleAuthResume)

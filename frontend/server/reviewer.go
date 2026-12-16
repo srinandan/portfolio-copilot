@@ -65,13 +65,21 @@ func NewReviewerClientFromEnv() *A2AClient {
 	}
 }
 
+func isValidReviewerVerdict(v *contracts.ReviewerVerdict) bool {
+	return v != nil && strings.TrimSpace(v.VerdictID) != "" && len(v.RuleResults) > 0
+}
+
 func extractReviewerVerdict(text string) (*contracts.ReviewerVerdict, bool) {
-	loc := reviewerVerdictFenceRe.FindStringSubmatchIndex(text)
-	if loc == nil {
+	matches := reviewerVerdictFenceRe.FindAllStringSubmatchIndex(text, -1)
+	if len(matches) == 0 {
 		return nil, false
 	}
+	loc := matches[len(matches)-1]
 	var verdict contracts.ReviewerVerdict
 	if err := json.Unmarshal([]byte(text[loc[2]:loc[3]]), &verdict); err != nil {
+		return nil, false
+	}
+	if !isValidReviewerVerdict(&verdict) {
 		return nil, false
 	}
 	return &verdict, true
@@ -90,7 +98,7 @@ func decodeReviewerVerdictPart(p a2aWirePart) (*contracts.ReviewerVerdict, bool)
 	if err := json.Unmarshal(raw, &verdict); err != nil {
 		return nil, false
 	}
-	if strings.TrimSpace(verdict.VerdictID) == "" || len(verdict.RuleResults) == 0 {
+	if !isValidReviewerVerdict(&verdict) {
 		return nil, false
 	}
 	return &verdict, true
@@ -135,6 +143,14 @@ func mergeReviewerVerdicts(action *contracts.ProposedAction, det *contracts.Revi
 			Passed:      false,
 			Detail:      &detail,
 		})
+	}
+
+	if remoteErr == nil && remote != nil {
+		if !isValidReviewerVerdict(remote) {
+			remoteErr = fmt.Errorf("reviewer verdict missing required verdict_id or rule_results")
+		} else if action != nil && strings.TrimSpace(action.ActionID) != "" && strings.TrimSpace(remote.ActionID) != strings.TrimSpace(action.ActionID) {
+			remoteErr = fmt.Errorf("reviewer verdict action_id %q does not match expected %q", remote.ActionID, action.ActionID)
+		}
 	}
 
 	if remoteErr != nil || remote == nil {
@@ -204,7 +220,9 @@ func (c *A2AClient) invokeReviewer(ctx context.Context, userID string, action *c
 
 	if resp.StatusCode >= 400 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, "", fmt.Errorf("reviewer returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		slog.ErrorContext(ctx, "reviewer returned error status",
+			"status", resp.StatusCode, "body", strings.TrimSpace(string(body)))
+		return nil, "", fmt.Errorf("reviewer returned HTTP %d", resp.StatusCode)
 	}
 
 	var (
@@ -304,6 +322,12 @@ func (c *A2AClient) invokeReviewer(ctx context.Context, userID string, action *c
 func (s *Server) reviewProposedAction(ctx context.Context, ginCtx *gin.Context, userID string, action *contracts.ProposedAction) *contracts.ReviewerVerdict {
 	det := s.buildDeterministicVerdict(ctx, userID, action)
 	if s.Reviewer == nil {
+		if s.RequireIAP {
+			slog.ErrorContext(ctx, "independent reviewer URL is not configured in IAP mode; failing closed", "action_id", action.ActionID)
+			merged := mergeReviewerVerdicts(action, det, nil, fmt.Errorf("independent reviewer service is not configured"))
+			s.appendReviewAudit(ctx, userID, action, merged, "")
+			return merged
+		}
 		if det == nil {
 			detail := "Active IPS or holdings unavailable for deterministic compliance verification"
 			det = &contracts.ReviewerVerdict{
@@ -354,6 +378,9 @@ func (s *Server) reviewProposedAction(ctx context.Context, ginCtx *gin.Context, 
 	}
 
 	remote, reviewerTaskID, err := s.Reviewer.invokeReviewer(ctx, userID, action, scopeToken)
+	if err == nil && remote != nil && strings.TrimSpace(action.ActionID) != "" && strings.TrimSpace(remote.ActionID) != strings.TrimSpace(action.ActionID) {
+		err = fmt.Errorf("reviewer verdict action_id %q does not match expected %q", remote.ActionID, action.ActionID)
+	}
 	if err != nil {
 		slog.WarnContext(ctx, "independent reviewer failed; failing closed", "action_id", action.ActionID, "error", err)
 	}

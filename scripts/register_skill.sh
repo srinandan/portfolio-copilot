@@ -18,6 +18,10 @@ set -e
 # Usage: ./register_skill.sh [SKILL_NAME] [PROJECT_ID] [REGION]
 
 SKILL_NAME=${1:-goals-onboarding}
+if [[ ! "$SKILL_NAME" =~ ^[a-z0-9-]+$ ]]; then
+  echo "Error: Invalid SKILL_NAME '$SKILL_NAME'. Must match ^[a-z0-9-]+$." >&2
+  exit 1
+fi
 PROJECT_ID=${2:-$PROJECT_ID}
 REGION=${3:-${REGION:-global}}
 
@@ -95,11 +99,12 @@ if [ -z "$DISPLAY_NAME" ]; then
   DISPLAY_NAME="$SKILL_NAME"
 fi
 
-# Package the skill directory into a ZIP file in /tmp/
-ZIP_PATH="/tmp/${SKILL_NAME}.zip"
+# Package the skill directory into a ZIP file in a private temporary directory
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+ZIP_PATH="${TMP_DIR}/${SKILL_NAME}.zip"
 echo "Creating ZIP payload at $ZIP_PATH..."
-rm -f "$ZIP_PATH"
-(cd "$SKILL_DIR" && zip -r "$ZIP_PATH" .)
+(cd "$SKILL_DIR" && zip -r "$ZIP_PATH" . -x '.*' '.*/*' '*/.*' '*/.*/*')
 
 # Determine if the skill is registered as private-{skill} or {skill}
 if gcloud alpha agent-registry skills describe "private-${SKILL_NAME}" --project="$PROJECT_ID" --location="$REGION" &>/dev/null; then

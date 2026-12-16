@@ -20,6 +20,16 @@ FROM alpine:3.21 AS mcp-config
 ARG MCP_URL=""
 RUN mkdir -p /out && \
     if [ -n "${MCP_URL}" ]; then \
+      case "${MCP_URL}" in \
+        https://?*|http://?*) ;; \
+        *) echo "ERROR: MCP_URL must start with https:// or http://" >&2; exit 1 ;; \
+      esac; \
+      case "${MCP_URL}" in \
+        *\"*|*\\*) echo "ERROR: MCP_URL contains invalid characters" >&2; exit 1 ;; \
+      esac; \
+      if [ "$(printf '%s' "${MCP_URL}" | LC_ALL=C tr -d '[:graph:]' | wc -c)" -ne 0 ]; then \
+        echo "ERROR: MCP_URL contains whitespace or control characters" >&2; exit 1; \
+      fi; \
       printf '[{"name":"portfolio_copilot_mcp","url":"%s/mcp","cloud_run_iam":true}]\n' "${MCP_URL%/}" > /out/mcp.json; \
     else \
       printf '[]\n' > /out/mcp.json; \

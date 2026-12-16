@@ -16,8 +16,6 @@ package main
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -140,27 +138,9 @@ func extractCallerFromIAP(c *gin.Context, jwtAudience string) (CallerIdentity, e
 		}, nil
 	}
 
-	sub := stripIdentityPrefix(c.GetHeader("X-Goog-Authenticated-User-ID"))
-	email := strings.ToLower(stripIdentityPrefix(c.GetHeader("X-Goog-Authenticated-User-Email")))
-	if jwtAssertion != "" {
-		jwtSub, jwtEmail := decodeUnverifiedIAPJWT(jwtAssertion)
-		if jwtSub != "" {
-			sub = jwtSub
-		}
-		if jwtEmail != "" {
-			email = jwtEmail
-		}
-	}
-
-	userID := canonicalUserID(sub, email)
-	if userID == "" {
-		return CallerIdentity{}, nil
-	}
-	return CallerIdentity{
-		UserID:        userID,
-		Email:         email,
-		Authenticated: true,
-	}, nil
+	// Without a configured IAP_JWT_AUDIENCE, never trust raw
+	// X-Goog-Authenticated-User-* headers or unverified JWT assertions.
+	return CallerIdentity{}, nil
 }
 
 // validateIAPJWT is a package-level var so unit tests can stub signature verification.
@@ -177,25 +157,6 @@ func stripIdentityPrefix(raw string) string {
 		trimmed = trimmed[idx+1:]
 	}
 	return strings.TrimSpace(trimmed)
-}
-
-func decodeUnverifiedIAPJWT(jwtAssertion string) (sub, email string) {
-	parts := strings.Split(jwtAssertion, ".")
-	if len(parts) != 3 {
-		return "", ""
-	}
-	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return "", ""
-	}
-	var claims struct {
-		Sub   string `json:"sub"`
-		Email string `json:"email"`
-	}
-	if err := json.Unmarshal(payloadBytes, &claims); err != nil {
-		return "", ""
-	}
-	return stripIdentityPrefix(claims.Sub), strings.ToLower(strings.TrimSpace(claims.Email))
 }
 
 // canonicalUserID produces a deterministic ADR-0031-compliant tenant ID
@@ -231,4 +192,20 @@ func canonicalUserID(sub, email string) string {
 		return valid
 	}
 	return ""
+}
+
+// validateProductionAuthConfig fails closed at startup when running on Cloud Run
+// without REQUIRE_IAP=true, or whenever REQUIRE_IAP=true without IAP_JWT_AUDIENCE.
+func validateProductionAuthConfig(getenv func(string) string) error {
+	onCloudRun := strings.TrimSpace(getenv("K_SERVICE")) != ""
+	requireIAP := strings.EqualFold(strings.TrimSpace(getenv("REQUIRE_IAP")), "true")
+	audience := strings.TrimSpace(getenv("IAP_JWT_AUDIENCE"))
+
+	if onCloudRun && !requireIAP {
+		return fmt.Errorf("refusing to start on Cloud Run: REQUIRE_IAP must be set to true")
+	}
+	if requireIAP && audience == "" {
+		return fmt.Errorf("refusing to start: IAP_JWT_AUDIENCE must be set when REQUIRE_IAP=true")
+	}
+	return nil
 }

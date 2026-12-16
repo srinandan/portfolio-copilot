@@ -27,11 +27,12 @@ local-server: build
 build: install
 	npm run build
 
-test-ui: install
-	npm run test
+test-ui:
+	@if [ ! -d node_modules ]; then npm ci; fi
+	npm run test -- --coverage
 
 test-server:
-	cd .. && go test ./frontend/server/...
+	cd .. && go test -race -cover ./frontend/server/...
 
 test: test-ui test-server
 

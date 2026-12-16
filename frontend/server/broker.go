@@ -153,7 +153,7 @@ func (s *Server) HandleSetAlpacaBrokerCredentials(c *gin.Context) {
 	acct, err := s.Alpaca.VerifyCredentials(c.Request.Context(), creds)
 	if err != nil {
 		slog.WarnContext(c.Request.Context(), "Alpaca paper key verification failed", "user_id", userID, "error", err)
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "failed to verify Alpaca paper credentials; ensure you are using an active Paper Trading key"})
 		return
 	}
 

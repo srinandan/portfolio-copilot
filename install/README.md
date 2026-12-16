@@ -9,7 +9,7 @@ This guide walks through deploying the four Cloud Run services (`portfolio-copil
 - Node.js 24+ and `npm` for the Vue 3 SPA.
 - Local utilities: `jq`, `envsubst` (`gettext`), and `python3`.
 - Base agent runtime images published to Artifact Registry in your project from [`srinandan/agent-harness`](https://github.com/srinandan/agent-harness).
-- A passive GEAP ReasoningEngine (`agent-harness-state` or `portfolio-copilot-state`) and Model Armor template (`agent-harness`) provisioned in `${REGION}`.
+- A passive GEAP ReasoningEngine (`agent-harness-state` or `portfolio-copilot-state`) provisioned in `${REGION}` (the self-contained `portfolio-copilot` Model Armor template is provisioned below by `make setup-all` / `scripts/setup_model_armor.sh`).
 
 > **Cloudtop note:** If you run `gcloud` from a Corp Cloudtop with Certificate Based Access (CBA), direct `curl` calls require an ADC token (`gcloud auth application-default print-access-token`). The deploy scripts fall back to ADC automatically. For `gcloud agent-identity auth-providers create`, export `CLOUDSDK_AUTH_ACCESS_TOKEN=$(gcloud auth application-default print-access-token)` if the default credential returns a CBA denial.
 
@@ -170,9 +170,9 @@ On the first 3LO turn, the UI renders an inline authorization card. After you co
 
 > **Trust-boundary note:** The generic Google Chat adapter speaks directly to `portfolio-copilot-agent` for conversational portfolio analysis, drift checks, equity research, and drafted trade proposals. Human-in-the-loop trade approval, independent Reviewer gating, Firestore writes, and optional Alpaca paper execution remain exclusively inside the trusted Go BFF (`portfolio-copilot-frontend`).
 >
-> **3LO OAuth note:** Because the Auth Manager provider's `defaultContinueUri` points to `portfolio-copilot-frontend`'s `/auth/callback` (which validates nonces initiated by the web BFF), complete initial 3LO sign-in once in the web UI before querying MCP-backed tools from Google Chat. Reusing `portfolio-copilot-frontend-sa` lets `portfolio-copilot-gchat` inherit that finalized 3LO grant automatically.
+> **3LO OAuth note:** Because the Auth Manager provider's `defaultContinueUri` points to `portfolio-copilot-frontend`'s `/auth/callback` (which validates nonces initiated by the web BFF), and `portfolio-copilot-gchat` runs under its own dedicated least-privilege service account by default, 3LO grants finalized under `portfolio-copilot-frontend-sa` are not shared with `portfolio-copilot-gchat` unless you override `GCHAT_RUNTIME_SA` or configure separate caller identity forwarding.
 
-1. Deploy `portfolio-copilot-gchat` as a private Cloud Run service (`--no-allow-unauthenticated`). By default, it reuses `portfolio-copilot-frontend-sa@${PROJECT_ID}.iam.gserviceaccount.com` (which already holds IAP access on `portfolio-copilot-agent` and shares the 3LO OAuth session context) and uses `GCHAT_ASYNC_MODE=card_refresh` so it works cleanly across projects with zero Chat REST API credentials:
+1. Deploy `portfolio-copilot-gchat` as a private Cloud Run service (`--no-allow-unauthenticated`). By default, the script creates and uses a dedicated least-privilege `portfolio-copilot-gchat-sa@${PROJECT_ID}.iam.gserviceaccount.com` (overridable via `GCHAT_RUNTIME_SA`), grants it only `roles/iap.httpsResourceAccessor` plus `programmaticClients` access on `portfolio-copilot-agent` (or `roles/run.invoker` when `IAP_ENABLED=false`), and uses `GCHAT_ASYNC_MODE=card_refresh` so it works cleanly across projects with zero Chat REST API credentials:
 
 ```bash
 # Same-project or cross-project (set GCHAT_CHAT_PROJECT_ID to the project hosting the Workspace Add-on)

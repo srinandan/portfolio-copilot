@@ -108,7 +108,7 @@ func CalculateDraftAction(
 		return nil, nil
 	}
 
-	totalValue := portfolioTotalValue(holdings)
+	totalValue, _, _, _ := computeReconciledTotals(holdings)
 	if totalValue <= 0 {
 		return nil, nil
 	}
@@ -257,8 +257,7 @@ func checkDraftConstraints(
 	var currentVal float64
 	for _, p := range holdings.Positions {
 		if strings.EqualFold(p.Ticker, draft.Ticker) {
-			currentVal = p.MarketValueUSD
-			break
+			currentVal += p.MarketValueUSD
 		}
 	}
 

@@ -23,9 +23,36 @@ import (
 
 	documentai "cloud.google.com/go/documentai/apiv1"
 	"cloud.google.com/go/documentai/apiv1/documentaipb"
+	"github.com/google/uuid"
 	"google.golang.org/api/option"
 	"portfolio-copilot/pkg/contracts"
 )
+
+var entityTypeReplacer = strings.NewReplacer("_", "", "-", "", " ", "")
+
+func normalizeEntityType(entityType string) string {
+	return entityTypeReplacer.Replace(strings.ToLower(strings.TrimSpace(entityType)))
+}
+
+func isSensitiveTaxIDEntity(entityType string) bool {
+	lower := strings.ToLower(strings.TrimSpace(entityType))
+	norm := normalizeEntityType(lower)
+	if strings.Contains(norm, "ssn") ||
+		strings.Contains(norm, "socialsecuritynumber") ||
+		strings.Contains(norm, "taxpayerid") ||
+		norm == "tin" || norm == "itin" || norm == "ptin" || norm == "atin" ||
+		strings.HasPrefix(norm, "tin") || strings.HasSuffix(norm, "tin") {
+		return true
+	}
+	for _, tok := range strings.FieldsFunc(lower, func(r rune) bool {
+		return r == '_' || r == '-' || r == ' '
+	}) {
+		if tok == "tin" || tok == "itin" || tok == "ptin" || tok == "atin" {
+			return true
+		}
+	}
+	return false
+}
 
 // GCPW2Parser implements Parser using Google Cloud Document AI API.
 type GCPW2Parser struct {
@@ -100,7 +127,7 @@ func (p *GCPW2Parser) ParseW2(ctx context.Context, fileBytes []byte, mimeType st
 	}
 
 	nowStr := time.Now().UTC().Format(time.RFC3339)
-	docID := fmt.Sprintf("w2-%d", time.Now().UnixNano())
+	docID := "w2-" + uuid.NewString()
 
 	w2 := &contracts.W2Document{
 		ID:          docID,
@@ -131,7 +158,8 @@ func (p *GCPW2Parser) ParseW2(ctx context.Context, fileBytes []byte, mimeType st
 		textVal := strings.TrimSpace(entity.GetMentionText())
 		confidence := float64(entity.GetConfidence())
 
-		if strings.Contains(entityType, "ssn") || strings.Contains(entityType, "social_security_number") {
+		normEntityType := normalizeEntityType(entityType)
+		if isSensitiveTaxIDEntity(entityType) {
 			textVal = MaskSSN(textVal)
 		}
 
@@ -173,7 +201,7 @@ func (p *GCPW2Parser) ParseW2(ctx context.Context, fileBytes []byte, mimeType st
 			w2.Employer.Address = textVal
 		case entityType == "employeename" || entityType == "employee_name" || entityType == "w2_employee_name":
 			w2.Employee.Name = textVal
-		case entityType == "ssn" || strings.Contains(entityType, "social_security_number") || entityType == "w2_employee_ssn":
+		case strings.Contains(normEntityType, "ssn") || strings.Contains(normEntityType, "socialsecuritynumber"):
 			w2.Employee.SSNMasked = textVal
 		case entityType == "employeeaddress" || entityType == "employee_address" || entityType == "w2_employee_address":
 			w2.Employee.Address = textVal
@@ -294,6 +322,10 @@ func (p *GCPW2Parser) ParseW2(ctx context.Context, fileBytes []byte, mimeType st
 		avgConfidence := totalConfidence / float64(entityCount)
 		w2.ConfidenceScore = &avgConfidence
 	}
+
+	// Drop raw OCR entities once structured fields are populated so unnormalized
+	// text from unexpected Document AI entity types is not persisted or returned.
+	w2.RawEntities = nil
 
 	slog.InfoContext(ctx, "W-2 normalization complete",
 		"doc_id", w2.ID,

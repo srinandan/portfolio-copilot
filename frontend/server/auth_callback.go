@@ -31,6 +31,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -40,9 +41,12 @@ import (
 
 const (
 	authCallbackCSRFCookie = "pc_auth_csrf"
+	authCallbackCSRFTTL    = 10 * time.Minute
 	authResumeCookie       = "pc_auth_resume"
 	maxAuthResumeCookieLen = 3500
+	authResumeTTL          = 120 * time.Second
 	pendingConsentTTL      = 15 * time.Minute
+	maxPendingConsents     = 1024
 )
 
 type pendingConsent struct {
@@ -61,6 +65,7 @@ type authResumePayload struct {
 	Prompt      string `json:"prompt"`
 	SessionID   string `json:"session_id,omitempty"`
 	ServerName  string `json:"server_name,omitempty"`
+	ExpiresAt   int64  `json:"exp"`
 }
 
 type authFinalizeRequest struct {
@@ -73,10 +78,19 @@ type authFinalizeRequest struct {
 	ConsentNonce          string `json:"consent_nonce"`
 }
 
+func pendingConsentKey(initiatorUserID, key string) string {
+	return initiatorUserID + "\x00" + key
+}
+
 func (c *A2AClient) recordPendingConsent(p pendingConsent) {
 	if p.ConsentNonce == "" && p.AuthProviderID == "" {
 		return
 	}
+	initiatorUserID := strings.TrimSpace(p.InitiatorUserID)
+	if initiatorUserID == "" {
+		return
+	}
+	p.InitiatorUserID = initiatorUserID
 	now := time.Now().UTC()
 	if p.ExpiresAt.IsZero() {
 		p.ExpiresAt = now.Add(pendingConsentTTL)
@@ -88,6 +102,7 @@ func (c *A2AClient) recordPendingConsent(p pendingConsent) {
 	if key == "" {
 		return
 	}
+	scopedKey := pendingConsentKey(initiatorUserID, key)
 
 	c.consentMu.Lock()
 	defer c.consentMu.Unlock()
@@ -95,7 +110,47 @@ func (c *A2AClient) recordPendingConsent(p pendingConsent) {
 		c.pendingConsents = make(map[string]pendingConsent)
 	}
 	c.pruneExpiredConsentsLocked(now)
-	c.pendingConsents[key] = p
+	if _, exists := c.pendingConsents[scopedKey]; !exists {
+		for len(c.pendingConsents) >= maxPendingConsents {
+			var oldestKey string
+			var oldestExp time.Time
+			first := true
+			for k, v := range c.pendingConsents {
+				if first || v.ExpiresAt.Before(oldestExp) {
+					oldestKey = k
+					oldestExp = v.ExpiresAt
+					first = false
+				}
+			}
+			if first {
+				break
+			}
+			delete(c.pendingConsents, oldestKey)
+		}
+	}
+	c.pendingConsents[scopedKey] = p
+}
+
+func (c *A2AClient) findPendingConsentLocked(initiatorUserID, uid, authProvider string) (string, pendingConsent, bool) {
+	if uid != "" {
+		scoped := pendingConsentKey(initiatorUserID, uid)
+		if p, ok := c.pendingConsents[scoped]; ok && p.InitiatorUserID == initiatorUserID {
+			return scoped, p, true
+		}
+	}
+	if authProvider != "" {
+		scoped := pendingConsentKey(initiatorUserID, authProvider)
+		if p, ok := c.pendingConsents[scoped]; ok && p.InitiatorUserID == initiatorUserID {
+			return scoped, p, true
+		}
+		prefix := initiatorUserID + "\x00"
+		for k, p := range c.pendingConsents {
+			if strings.HasPrefix(k, prefix) && p.InitiatorUserID == initiatorUserID && authProviderMatches(authProvider, p.AuthProviderID) {
+				return k, p, true
+			}
+		}
+	}
+	return "", pendingConsent{}, false
 }
 
 func (c *A2AClient) lookupPendingConsent(initiatorUserID, uid, authProvider string) (string, pendingConsent, bool) {
@@ -110,29 +165,27 @@ func (c *A2AClient) lookupPendingConsent(initiatorUserID, uid, authProvider stri
 	c.consentMu.Lock()
 	defer c.consentMu.Unlock()
 	c.pruneExpiredConsentsLocked(now)
-
-	if uid != "" {
-		if p, ok := c.pendingConsents[uid]; ok && p.InitiatorUserID == initiatorUserID {
-			return uid, p, true
-		}
-	}
-	if authProvider != "" {
-		if p, ok := c.pendingConsents[authProvider]; ok && p.InitiatorUserID == initiatorUserID {
-			return authProvider, p, true
-		}
-		for k, p := range c.pendingConsents {
-			if p.InitiatorUserID == initiatorUserID && authProviderMatches(authProvider, p.AuthProviderID) {
-				return k, p, true
-			}
-		}
-	}
-	return "", pendingConsent{}, false
+	return c.findPendingConsentLocked(initiatorUserID, uid, authProvider)
 }
 
-func (c *A2AClient) deletePendingConsent(key string) {
+func (c *A2AClient) takePendingConsent(initiatorUserID, uid, authProvider string) (pendingConsent, bool) {
+	now := time.Now().UTC()
+	initiatorUserID = strings.TrimSpace(initiatorUserID)
+	uid = strings.TrimSpace(uid)
+	authProvider = strings.TrimSpace(authProvider)
+	if initiatorUserID == "" {
+		return pendingConsent{}, false
+	}
+
 	c.consentMu.Lock()
 	defer c.consentMu.Unlock()
+	c.pruneExpiredConsentsLocked(now)
+	key, p, ok := c.findPendingConsentLocked(initiatorUserID, uid, authProvider)
+	if !ok {
+		return pendingConsent{}, false
+	}
 	delete(c.pendingConsents, key)
+	return p, true
 }
 
 func (c *A2AClient) pruneExpiredConsentsLocked(now time.Time) {
@@ -208,6 +261,59 @@ func generateAuthCSRFToken() (string, error) {
 
 func isHTTPS(r *http.Request) bool {
 	return r.TLS != nil || strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https")
+}
+
+// authCSRFCookieSpec uses the __Host- prefix on HTTPS (requiring Secure=true,
+// Path="/", and no Domain per RFC 6265bis) to prevent sibling-subdomain cookie
+// tossing, while staying usable on plain HTTP localhost in development.
+func authCSRFCookieSpec(r *http.Request) (name, cookiePath string, secure bool) {
+	if isHTTPS(r) {
+		return "__Host-" + authCallbackCSRFCookie, "/", true
+	}
+	return authCallbackCSRFCookie, "/auth/callback", false
+}
+
+func (s *Server) authCSRFSigningKey() []byte {
+	base := getFallbackAuthResumeKey()
+	if s != nil && len(s.ReviewerScopeKey) > 0 {
+		base = s.ReviewerScopeKey
+	}
+	mac := hmac.New(sha256.New, base)
+	mac.Write([]byte("pc_auth_csrf_v1"))
+	return mac.Sum(nil)
+}
+
+func signAuthCSRFToken(key []byte, userID, nonce string, expiresAt time.Time) string {
+	expStr := strconv.FormatInt(expiresAt.UTC().Unix(), 10)
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(userID))
+	mac.Write([]byte{0})
+	mac.Write([]byte(nonce))
+	mac.Write([]byte{0})
+	mac.Write([]byte(expStr))
+	return nonce + "." + expStr + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+func verifyAuthCSRFToken(key []byte, userID, token string, now time.Time) bool {
+	parts := strings.Split(strings.TrimSpace(token), ".")
+	if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
+		return false
+	}
+	expUnix, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil || now.UTC().Unix() > expUnix {
+		return false
+	}
+	gotMAC, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil {
+		return false
+	}
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(userID))
+	mac.Write([]byte{0})
+	mac.Write([]byte(parts[0]))
+	mac.Write([]byte{0})
+	mac.Write([]byte(parts[1]))
+	return hmac.Equal(gotMAC, mac.Sum(nil))
 }
 
 type authCallbackConfirmData struct {
@@ -314,20 +420,22 @@ func (s *Server) HandleAuthCallbackGet(ctx *gin.Context) {
 		return
 	}
 
-	csrfToken, err := generateAuthCSRFToken()
+	csrfNonce, err := generateAuthCSRFToken()
 	if err != nil {
 		renderAuthCallbackError(ctx, http.StatusInternalServerError, "Failed to initialize confirmation token. Please try again.")
 		return
 	}
+	csrfToken := signAuthCSRFToken(s.authCSRFSigningKey(), caller.UserID, csrfNonce, time.Now().UTC().Add(authCallbackCSRFTTL))
+	csrfCookieName, csrfCookiePath, csrfSecure := authCSRFCookieSpec(ctx.Request)
 
 	//nolint:gosec // G124: Secure is derived dynamically via isHTTPS so Cloud Run enforces Secure=true while localhost HTTP dev remains usable.
 	http.SetCookie(ctx.Writer, &http.Cookie{
-		Name:     authCallbackCSRFCookie,
+		Name:     csrfCookieName,
 		Value:    csrfToken,
-		Path:     "/auth/callback",
-		MaxAge:   600,
+		Path:     csrfCookiePath,
+		MaxAge:   int(authCallbackCSRFTTL.Seconds()),
 		HttpOnly: true,
-		Secure:   isHTTPS(ctx.Request),
+		Secure:   csrfSecure,
 		SameSite: http.SameSiteLaxMode,
 	})
 
@@ -336,8 +444,8 @@ func (s *Server) HandleAuthCallbackGet(ctx *gin.Context) {
 	if err := authCallbackConfirmTmpl.Execute(&buf, authCallbackConfirmData{
 		TargetLabel:           targetLabel,
 		CSRFToken:             csrfToken,
-		UUID:                  firstNonEmpty(uid, pending.UID),
-		AuthProviderName:      firstNonEmpty(authProvider, pending.AuthProviderID),
+		UUID:                  pending.UID,
+		AuthProviderName:      pending.AuthProviderID,
 		UserIDValidationState: validationState,
 	}); err != nil {
 		renderAuthCallbackError(ctx, http.StatusInternalServerError, "Failed to render confirmation page.")
@@ -365,21 +473,24 @@ func (s *Server) HandleAuthCallbackPost(ctx *gin.Context) {
 		return
 	}
 
-	csrfCookie, err := ctx.Request.Cookie(authCallbackCSRFCookie)
+	csrfCookieName, csrfCookiePath, csrfSecure := authCSRFCookieSpec(ctx.Request)
+	csrfCookie, err := ctx.Request.Cookie(csrfCookieName)
 	formCSRF := strings.TrimSpace(ctx.Request.PostFormValue("csrf_token"))
-	if err != nil || csrfCookie.Value == "" || formCSRF == "" || subtle.ConstantTimeCompare([]byte(csrfCookie.Value), []byte(formCSRF)) != 1 {
+	if err != nil || csrfCookie.Value == "" || formCSRF == "" ||
+		subtle.ConstantTimeCompare([]byte(csrfCookie.Value), []byte(formCSRF)) != 1 ||
+		!verifyAuthCSRFToken(s.authCSRFSigningKey(), caller.UserID, formCSRF, time.Now().UTC()) {
 		renderAuthCallbackError(ctx, http.StatusForbidden, "Invalid or expired confirmation token. Please return to Portfolio Copilot and start authorization again.")
 		return
 	}
 
 	//nolint:gosec // G124: Secure is derived dynamically via isHTTPS so Cloud Run enforces Secure=true while localhost HTTP dev remains usable.
 	http.SetCookie(ctx.Writer, &http.Cookie{
-		Name:     authCallbackCSRFCookie,
+		Name:     csrfCookieName,
 		Value:    "",
-		Path:     "/auth/callback",
+		Path:     csrfCookiePath,
 		MaxAge:   -1,
 		HttpOnly: true,
-		Secure:   isHTTPS(ctx.Request),
+		Secure:   csrfSecure,
 		SameSite: http.SameSiteLaxMode,
 	})
 
@@ -391,7 +502,7 @@ func (s *Server) HandleAuthCallbackPost(ctx *gin.Context) {
 		return
 	}
 
-	key, pending, ok := s.Agent.lookupPendingConsent(caller.UserID, uid, authProvider)
+	pending, ok := s.Agent.takePendingConsent(caller.UserID, uid, authProvider)
 	if !ok {
 		renderAuthCallbackError(ctx, http.StatusBadRequest, "Pending authorization request was not found or expired. Please return to Portfolio Copilot and ask again.")
 		return
@@ -399,10 +510,10 @@ func (s *Server) HandleAuthCallbackPost(ctx *gin.Context) {
 
 	err = s.Agent.finalizeConsent(ctx.Request.Context(), authFinalizeRequest{
 		SessionID:             pending.SessionID,
-		UID:                   firstNonEmpty(pending.UID, uid),
-		UUID:                  firstNonEmpty(uid, pending.UID),
+		UID:                   pending.UID,
+		UUID:                  pending.UID,
 		AuthProviderID:        pending.AuthProviderID,
-		AuthProviderName:      firstNonEmpty(authProvider, pending.AuthProviderID),
+		AuthProviderName:      pending.AuthProviderID,
 		UserIDValidationState: validationState,
 		ConsentNonce:          pending.ConsentNonce,
 	})
@@ -412,7 +523,6 @@ func (s *Server) HandleAuthCallbackPost(ctx *gin.Context) {
 		return
 	}
 
-	s.Agent.deletePendingConsent(key)
 	s.setAuthResumeCookie(ctx, pending)
 	redirectTarget := "/?auth_finalized=1"
 	if pending.ServerName != "" {
@@ -487,6 +597,7 @@ func (s *Server) setAuthResumeCookie(ctx *gin.Context, pending pendingConsent) {
 		Prompt:      prompt,
 		SessionID:   pending.SessionID,
 		ServerName:  pending.ServerName,
+		ExpiresAt:   time.Now().UTC().Add(authResumeTTL).Unix(),
 	})
 	if err != nil {
 		return
@@ -544,6 +655,10 @@ func (s *Server) HandleAuthResume(ctx *gin.Context) {
 		return
 	}
 	if payload.OwnerUserID == "" || payload.OwnerUserID != caller.UserID {
+		ctx.Status(http.StatusNoContent)
+		return
+	}
+	if payload.ExpiresAt <= 0 || time.Now().UTC().Unix() > payload.ExpiresAt {
 		ctx.Status(http.StatusNoContent)
 		return
 	}
