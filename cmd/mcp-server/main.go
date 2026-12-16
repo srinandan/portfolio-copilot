@@ -53,6 +53,11 @@ func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(logger)
 
+	if err := validateMCPAuthConfig(os.Getenv); err != nil {
+		slog.Error("invalid MCP auth configuration", "error", err)
+		os.Exit(1)
+	}
+
 	// Install W3C trace context propagator so incoming traceparent headers from
 	// agent-harness's loopback MCP proxy propagate into Firestore child spans.
 	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(
@@ -101,15 +106,20 @@ func main() {
 
 	enforceOBO := strings.EqualFold(strings.TrimSpace(os.Getenv("ENFORCE_OBO_AUTH")), "true")
 	allowHeadless := !strings.EqualFold(strings.TrimSpace(os.Getenv("ALLOW_HEADLESS_IAM_CALLERS")), "false")
-	scopeSecret := []byte(strings.TrimSpace(os.Getenv("REVIEWER_SCOPE_HMAC_KEY")))
-	var allowedHeadless []string
-	if rawSubjects := strings.TrimSpace(os.Getenv("ALLOWED_HEADLESS_IAM_SUBJECTS")); rawSubjects != "" {
-		for _, part := range strings.Split(rawSubjects, ",") {
-			if s := strings.TrimSpace(part); s != "" {
-				allowedHeadless = append(allowedHeadless, s)
-			}
-		}
+	allowedClientIDs := parseCSVEnv(os.Getenv("OBO_ALLOWED_CLIENT_IDS"))
+	requiredScopes := parseCSVEnv(os.Getenv("OBO_REQUIRED_SCOPES"))
+	if enforceOBO && len(allowedClientIDs) == 0 && strings.TrimSpace(os.Getenv("K_SERVICE")) != "" {
+		slog.Warn("OBO_ALLOWED_CLIENT_IDS is unset on Cloud Run; aud/azp client pinning is disabled until configured")
 	}
+	var tokenVerifier mcpserver.TokenVerifier
+	if enforceOBO {
+		tokenVerifier = mcpserver.NewGoogleTokenInfoVerifier(mcpserver.TokenInfoVerifierConfig{
+			AllowedClientIDs: allowedClientIDs,
+			RequiredScopes:   requiredScopes,
+		})
+	}
+	scopeSecret := []byte(strings.TrimSpace(os.Getenv("REVIEWER_SCOPE_HMAC_KEY")))
+	allowedHeadless := parseCSVEnv(os.Getenv("ALLOWED_HEADLESS_IAM_SUBJECTS"))
 	var headlessVerifier mcpserver.HeadlessCallerVerifier
 	if len(allowedHeadless) > 0 {
 		headlessVerifier = mcpserver.NewGoogleOIDCVerifier(os.Getenv("MCP_OIDC_AUDIENCE"))
@@ -119,6 +129,7 @@ func main() {
 		"allow_headless_iam_callers", allowHeadless,
 		"reviewer_scope_enforced", len(scopeSecret) > 0,
 		"allowed_headless_subjects_count", len(allowedHeadless),
+		"obo_allowed_client_ids_count", len(allowedClientIDs),
 	)
 
 	srv := mcpserver.New(mcpserver.Dependencies{
@@ -127,6 +138,7 @@ func main() {
 		Quotes:                  quotes,
 		EnforceOBOAuth:          enforceOBO,
 		AllowHeadlessIAMCallers: allowHeadless,
+		TokenVerifier:           tokenVerifier,
 		ReviewerScopeSecret:     scopeSecret,
 		AllowedHeadlessSubjects: allowedHeadless,
 		HeadlessVerifier:        headlessVerifier,
@@ -167,6 +179,27 @@ func main() {
 			os.Exit(1)
 		}
 	}
+}
+
+func validateMCPAuthConfig(getenv func(string) string) error {
+	if strings.TrimSpace(getenv("K_SERVICE")) != "" && !strings.EqualFold(strings.TrimSpace(getenv("ENFORCE_OBO_AUTH")), "true") {
+		return fmt.Errorf("refusing to start on Cloud Run: ENFORCE_OBO_AUTH must be set to true")
+	}
+	return nil
+}
+
+func parseCSVEnv(raw string) []string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	var out []string
+	for _, part := range strings.Split(trimmed, ",") {
+		if s := strings.TrimSpace(part); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 func firstNonEmpty(vals ...string) string {

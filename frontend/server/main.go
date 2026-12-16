@@ -76,6 +76,10 @@ func main() {
 func run() error {
 	InitLogger()
 
+	if err := validateProductionAuthConfig(os.Getenv); err != nil {
+		return err
+	}
+
 	// Initialize OpenTelemetry: installs the W3C propagator (always) and, when a
 	// destination is configured, a TracerProvider backed by the OTLP exporter
 	// (OTEL_EXPORTER_OTLP_ENDPOINT) or the Cloud Trace exporter. replayTP re-emits

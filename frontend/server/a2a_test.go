@@ -422,10 +422,15 @@ func TestHandlePlanA2A_SessionOwnerIsolation(t *testing.T) {
 	}))
 	defer fakeAgent.Close()
 
+	stubTestIAPJWT(t, testIAPAudience, map[string]testIAPUser{
+		"jwt-user-a": {sub: "accounts.google.com:111111111111111111111"},
+		"jwt-user-b": {sub: "accounts.google.com:222222222222222222222"},
+	})
 	srv := &Server{
-		Store:      newMockStore(),
-		RequireIAP: true,
-		Agent:      &A2AClient{baseURL: fakeAgent.URL, authMode: "none", httpClient: fakeAgent.Client()},
+		Store:          newMockStore(),
+		RequireIAP:     true,
+		IAPJWTAudience: testIAPAudience,
+		Agent:          &A2AClient{baseURL: fakeAgent.URL, authMode: "none", httpClient: fakeAgent.Client()},
 	}
 	r := newTestA2ARouter(srv)
 
@@ -433,7 +438,7 @@ func TestHandlePlanA2A_SessionOwnerIsolation(t *testing.T) {
 	wA := httptest.NewRecorder()
 	reqA := httptest.NewRequest(http.MethodPost, "/api/plan", strings.NewReader(`{"message":"Hello"}`))
 	reqA.Header.Set("Content-Type", "application/json")
-	reqA.Header.Set("X-Goog-Authenticated-User-ID", "accounts.google.com:111111111111111111111")
+	reqA.Header.Set("X-Goog-IAP-JWT-Assertion", "jwt-user-a")
 	r.ServeHTTP(wA, reqA)
 	if wA.Code != http.StatusOK {
 		t.Fatalf("User A status = %d, want 200", wA.Code)
@@ -443,7 +448,7 @@ func TestHandlePlanA2A_SessionOwnerIsolation(t *testing.T) {
 	wB := httptest.NewRecorder()
 	reqB := httptest.NewRequest(http.MethodPost, "/api/plan", strings.NewReader(`{"session_id":"sess-owned-by-a","message":"Summarize prior chat"}`))
 	reqB.Header.Set("Content-Type", "application/json")
-	reqB.Header.Set("X-Goog-Authenticated-User-ID", "accounts.google.com:222222222222222222222")
+	reqB.Header.Set("X-Goog-IAP-JWT-Assertion", "jwt-user-b")
 	r.ServeHTTP(wB, reqB)
 	if wB.Code != http.StatusForbidden {
 		t.Fatalf("User B cross-session status = %d, want 403; body=%s", wB.Code, wB.Body.String())
@@ -453,7 +458,7 @@ func TestHandlePlanA2A_SessionOwnerIsolation(t *testing.T) {
 	wBGuess := httptest.NewRecorder()
 	reqBGuess := httptest.NewRequest(http.MethodPost, "/api/plan", strings.NewReader(`{"session_id":"guessed-other-session","message":"Probe"}`))
 	reqBGuess.Header.Set("Content-Type", "application/json")
-	reqBGuess.Header.Set("X-Goog-Authenticated-User-ID", "accounts.google.com:222222222222222222222")
+	reqBGuess.Header.Set("X-Goog-IAP-JWT-Assertion", "jwt-user-b")
 	r.ServeHTTP(wBGuess, reqBGuess)
 	if wBGuess.Code != http.StatusOK {
 		t.Fatalf("User B guessed session status = %d, want 200", wBGuess.Code)

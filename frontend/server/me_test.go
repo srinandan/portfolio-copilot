@@ -15,7 +15,6 @@
 package main
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -25,20 +24,17 @@ import (
 	"portfolio-copilot/pkg/contracts"
 )
 
-func makeTestIAPJWT(t *testing.T, claims map[string]any) string {
-	t.Helper()
-	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"ES256","typ":"JWT"}`))
-	payloadBytes, err := json.Marshal(claims)
-	if err != nil {
-		t.Fatalf("marshal claims: %v", err)
-	}
-	payload := base64.RawURLEncoding.EncodeToString(payloadBytes)
-	sig := base64.RawURLEncoding.EncodeToString([]byte("sig"))
-	return header + "." + payload + "." + sig
-}
-
 func TestHandleGetMe(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	stubTestIAPJWT(t, testIAPAudience, map[string]testIAPUser{
+		"jwt-nandan": {sub: "accounts.google.com:1000000000001", email: "nandan@example.com"},
+		"jwt-jane":   {sub: "accounts.google.com:1000000000002", email: "jane.doe@example.com"},
+		"jwt-jane-e": {email: "jane.doe@example.com"},
+		"jwt-taylor": {email: "taylor@example.com"},
+		"jwt-priya":  {sub: "12345", email: "priya_sharma@example.com"},
+		"jwt-sam":    {email: "sam@example.com"},
+		"jwt-morgan": {email: "morgan@example.com"},
+	})
 
 	tests := []struct {
 		name          string
@@ -55,8 +51,7 @@ func TestHandleGetMe(t *testing.T) {
 		{
 			name: "prefers caller's own profile full_name while surfacing IAP email",
 			headers: map[string]string{
-				"X-Goog-Authenticated-User-ID":    "accounts.google.com:1000000000001",
-				"X-Goog-Authenticated-User-Email": "accounts.google.com:nandan@example.com",
+				"X-Goog-IAP-JWT-Assertion": "jwt-nandan",
 			},
 			store: &mockStore{
 				profiles: map[string]*contracts.UserProfile{
@@ -80,8 +75,7 @@ func TestHandleGetMe(t *testing.T) {
 		{
 			name: "IAP user never inherits demo_user profile and falls back to IAP email",
 			headers: map[string]string{
-				"X-Goog-Authenticated-User-ID":    "accounts.google.com:1000000000002",
-				"X-Goog-Authenticated-User-Email": "accounts.google.com:jane.doe@example.com",
+				"X-Goog-IAP-JWT-Assertion": "jwt-jane",
 			},
 			store: &mockStore{
 				profiles: map[string]*contracts.UserProfile{
@@ -99,7 +93,7 @@ func TestHandleGetMe(t *testing.T) {
 		{
 			name: "falls back to IAP email when profile is missing",
 			headers: map[string]string{
-				"X-Goog-Authenticated-User-Email": "accounts.google.com:jane.doe@example.com",
+				"X-Goog-IAP-JWT-Assertion": "jwt-jane-e",
 			},
 			store:         &mockStore{},
 			wantStatus:    http.StatusOK,
@@ -110,7 +104,7 @@ func TestHandleGetMe(t *testing.T) {
 		{
 			name: "skips placeholder demo_user profile name and falls back to IAP email",
 			headers: map[string]string{
-				"X-Goog-Authenticated-User-Email": "accounts.google.com:taylor@example.com",
+				"X-Goog-IAP-JWT-Assertion": "jwt-taylor",
 			},
 			store: &mockStore{
 				profiles: map[string]*contracts.UserProfile{
@@ -126,9 +120,9 @@ func TestHandleGetMe(t *testing.T) {
 			wantSource:    "iap",
 		},
 		{
-			name: "extracts email from IAP JWT assertion when email header is absent",
+			name: "extracts email from verified IAP JWT assertion when email header is absent",
 			headers: map[string]string{
-				"X-Goog-IAP-JWT-Assertion": makeTestIAPJWT(t, map[string]any{"email": "priya_sharma@example.com", "sub": "12345"}),
+				"X-Goog-IAP-JWT-Assertion": "jwt-priya",
 			},
 			store:         &mockStore{},
 			wantStatus:    http.StatusOK,
@@ -139,7 +133,7 @@ func TestHandleGetMe(t *testing.T) {
 		{
 			name: "falls back gracefully on Firestore read error",
 			headers: map[string]string{
-				"X-Goog-Authenticated-User-Email": "accounts.google.com:sam@example.com",
+				"X-Goog-IAP-JWT-Assertion": "jwt-sam",
 			},
 			store: &mockStore{
 				failAll: true,
@@ -166,9 +160,9 @@ func TestHandleGetMe(t *testing.T) {
 			wantSource:    "default",
 		},
 		{
-			name: "uses IAP identity when Firestore is nil and IAP header is present",
+			name: "uses IAP identity when Firestore is nil and verified IAP JWT is present",
 			headers: map[string]string{
-				"X-Goog-Authenticated-User-Email": "accounts.google.com:morgan@example.com",
+				"X-Goog-IAP-JWT-Assertion": "jwt-morgan",
 			},
 			nilStore:      true,
 			wantStatus:    http.StatusOK,
@@ -186,7 +180,7 @@ func TestHandleGetMe(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			srv := &Server{}
+			srv := &Server{IAPJWTAudience: testIAPAudience}
 			if !tc.nilStore {
 				srv.Store = tc.store
 			}
