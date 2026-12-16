@@ -189,7 +189,7 @@ func NewServer() *Server {
 	}
 	agentClient := NewA2AClientFromEnv()
 	if agentClient != nil {
-		slog.Info("Configured A2A v1.0 agent client", "agent_url", agentClient.baseURL, "auth_mode", agentClient.authMode)
+		slog.Info("Configured A2A v1.0 agent client", "agent_url", agentClient.baseURL, "auth_mode", agentClient.authMode, "forward_user_assertion", agentClient.ForwardUserAssertion)
 	}
 	reviewerClient := NewReviewerClientFromEnv()
 	if reviewerClient != nil {

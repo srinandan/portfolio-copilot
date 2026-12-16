@@ -17,6 +17,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -231,6 +232,107 @@ func TestIAPIdentityMiddlewareAndTenantIsolation(t *testing.T) {
 		}
 		if ms.proposedActions["act-user-a"].Status != contracts.ActionStatusPendingApproval {
 			t.Fatalf("action status mutated by non-owner: %s", ms.proposedActions["act-user-a"].Status)
+		}
+	})
+}
+
+func TestCallerIdentity_IAPAssertionAndContext(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	orig := validateIAPJWT
+	defer func() { validateIAPJWT = orig }()
+	const testAud = "/projects/123456/locations/us-central1/services/portfolio-copilot-frontend"
+	validateIAPJWT = func(_ context.Context, jwtToken, audience string) (*idtoken.Payload, error) {
+		if audience != testAud {
+			return nil, errors.New("unexpected audience")
+		}
+		if jwtToken == "verified.iap.jwt" {
+			return &idtoken.Payload{
+				Issuer:  expectedIAPIssuer,
+				Subject: "accounts.google.com:101010101010101010101",
+				Claims:  map[string]any{"email": "alice@example.com"},
+			}, nil
+		}
+		if jwtToken == "wrong-issuer.iap.jwt" {
+			return &idtoken.Payload{
+				Issuer:  "https://accounts.google.com",
+				Subject: "accounts.google.com:101010101010101010101",
+				Claims:  map[string]any{"email": "alice@example.com"},
+			}, nil
+		}
+		return nil, errors.New("bad signature")
+	}
+
+	t.Run("sets IAPAssertion only on verified JWT and omits it from JSON", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/me", nil)
+		c.Request.Header.Set("X-Goog-IAP-JWT-Assertion", "  verified.iap.jwt  ")
+
+		caller, err := extractCallerFromIAP(c, testAud)
+		if err != nil {
+			t.Fatalf("extractCallerFromIAP error = %v", err)
+		}
+		if !caller.Authenticated || caller.IAPAssertion != "verified.iap.jwt" {
+			t.Fatalf("got caller = %+v, want Authenticated=true and IAPAssertion=verified.iap.jwt", caller)
+		}
+
+		encoded, err := json.Marshal(caller)
+		if err != nil {
+			t.Fatalf("json.Marshal(caller): %v", err)
+		}
+		if strings.Contains(string(encoded), "verified.iap.jwt") || strings.Contains(string(encoded), "IAPAssertion") {
+			t.Fatalf("serialized CallerIdentity leaked IAPAssertion: %s", encoded)
+		}
+	})
+
+	t.Run("leaves IAPAssertion empty on unverified header and JWT path", func(t *testing.T) {
+		payload := base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"accounts.google.com:202020202","email":"bob@example.com"}`))
+		unsignedJWT := "eyJhbGciOiJub25lIn0." + payload + ".sig"
+
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/me", nil)
+		c.Request.Header.Set("X-Goog-Authenticated-User-ID", "accounts.google.com:202020202")
+		c.Request.Header.Set("X-Goog-IAP-JWT-Assertion", unsignedJWT)
+
+		caller, err := extractCallerFromIAP(c, "")
+		if err != nil {
+			t.Fatalf("extractCallerFromIAP error = %v", err)
+		}
+		if !caller.Authenticated || caller.UserID != "202020202" {
+			t.Fatalf("unexpected caller = %+v", caller)
+		}
+		if caller.IAPAssertion != "" {
+			t.Fatalf("expected empty IAPAssertion on unverified path, got %q", caller.IAPAssertion)
+		}
+	})
+
+	t.Run("leaves IAPAssertion empty on verification failure or wrong issuer", func(t *testing.T) {
+		for _, tok := range []string{"invalid.jwt", "wrong-issuer.iap.jwt"} {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodGet, "/api/me", nil)
+			c.Request.Header.Set("X-Goog-IAP-JWT-Assertion", tok)
+
+			caller, err := extractCallerFromIAP(c, testAud)
+			if err == nil {
+				t.Fatalf("token %q: expected error, got nil", tok)
+			}
+			if caller.IAPAssertion != "" || caller.Authenticated {
+				t.Fatalf("token %q: expected zero caller on error, got %+v", tok, caller)
+			}
+		}
+	})
+
+	t.Run("WithUserAssertion round-trips and ignores blank assertions", func(t *testing.T) {
+		base := context.Background()
+		if got := userAssertionFromContext(base); got != "" {
+			t.Fatalf("expected empty assertion from base context, got %q", got)
+		}
+		if WithUserAssertion(base, "   ") != base {
+			t.Fatal("expected blank assertion to return original context unchanged")
+		}
+		ctx := WithUserAssertion(base, "  header.payload.sig  ")
+		if got := userAssertionFromContext(ctx); got != "header.payload.sig" {
+			t.Fatalf("userAssertionFromContext = %q, want header.payload.sig", got)
 		}
 	})
 }

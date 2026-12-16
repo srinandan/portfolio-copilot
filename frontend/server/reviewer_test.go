@@ -40,12 +40,16 @@ func TestNewReviewerClientFromEnv(t *testing.T) {
 	t.Setenv("REVIEWER_IAP_AUDIENCE", "")
 	t.Setenv("REVIEWER_AUTH_MODE", "")
 	t.Setenv("AGENT_AUTH_MODE", "iap")
+	t.Setenv("FORWARD_USER_ASSERTION", "true")
 	got := NewReviewerClientFromEnv()
 	if got == nil {
 		t.Fatal("expected non-nil Reviewer client")
 	}
 	if got.baseURL != "https://reviewer.run.app" || got.iapAudience != "aud-from-agent" || got.authMode != "iap" {
 		t.Errorf("unexpected reviewer client config: %+v", got)
+	}
+	if got.ForwardUserAssertion {
+		t.Error("Reviewer ForwardUserAssertion = true, want false even when FORWARD_USER_ASSERTION=true")
 	}
 }
 
@@ -551,4 +555,41 @@ func TestReviewerVerdict_ValidationAndLastFence(t *testing.T) {
 			t.Fatalf("expected action_id mismatch to fail closed, got %+v", merged)
 		}
 	})
+}
+
+func TestInvokeReviewer_DoesNotForwardUserAssertion(t *testing.T) {
+	var gotHeader string
+	reviewerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHeader = r.Header.Get("X-User-Assertion")
+		w.Header().Set("Content-Type", "text/event-stream")
+		verdictText := "```reviewer_verdict\n" +
+			`{"verdict_id":"v1","action_id":"act_1","overall_pass":true,"rule_results":[{"rule_id":"r1","passed":true}]}` +
+			"\n```"
+		payload, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      "r1",
+			"result": map[string]any{
+				"statusUpdate": map[string]any{
+					"taskId": "task-r1",
+					"status": map[string]any{
+						"state":   "TASK_STATE_COMPLETED",
+						"message": map[string]any{"parts": []map[string]any{{"text": verdictText}}},
+					},
+				},
+			},
+		})
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", payload)
+	}))
+	defer reviewerSrv.Close()
+
+	client := &A2AClient{baseURL: reviewerSrv.URL, authMode: "none", httpClient: reviewerSrv.Client()}
+	ms := newMockStore()
+	seedComplianceStore(ms)
+	ctx := WithUserAssertion(t.Context(), "secret-end-user-jwt")
+	if _, _, err := client.invokeReviewer(ctx, "demo_user", ms.proposedActions["act_1"], ""); err != nil {
+		t.Fatalf("invokeReviewer: %v", err)
+	}
+	if gotHeader != "" {
+		t.Fatalf("Reviewer received X-User-Assertion = %q, want empty", gotHeader)
+	}
 }

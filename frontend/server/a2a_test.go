@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"google.golang.org/api/idtoken"
 	"portfolio-copilot/pkg/contracts"
 )
 
@@ -76,6 +77,7 @@ func TestNewA2AClientFromEnv(t *testing.T) {
 	t.Setenv("AGENT_URL", "https://copilot.run.app/")
 	t.Setenv("AGENT_IAP_AUDIENCE", "12345.apps.googleusercontent.com")
 	t.Setenv("AGENT_AUTH_MODE", "")
+	t.Setenv("FORWARD_USER_ASSERTION", "")
 	got := NewA2AClientFromEnv()
 	if got == nil {
 		t.Fatal("expected non-nil A2AClient")
@@ -86,12 +88,24 @@ func TestNewA2AClientFromEnv(t *testing.T) {
 	if got.authMode != "iap" {
 		t.Errorf("authMode = %q, want iap default", got.authMode)
 	}
+	if got.ForwardUserAssertion {
+		t.Error("ForwardUserAssertion = true, want false by default")
+	}
 	if got.targetAudience() != "12345.apps.googleusercontent.com" {
 		t.Errorf("targetAudience() = %q", got.targetAudience())
 	}
 
+	t.Setenv("FORWARD_USER_ASSERTION", "true")
+	if gotFwd := NewA2AClientFromEnv(); !gotFwd.ForwardUserAssertion {
+		t.Error("ForwardUserAssertion = false, want true when FORWARD_USER_ASSERTION=true")
+	}
+
+	t.Setenv("FORWARD_USER_ASSERTION", "false")
 	t.Setenv("AGENT_IAP_AUDIENCE", "")
 	gotNoIAP := NewA2AClientFromEnv()
+	if gotNoIAP.ForwardUserAssertion {
+		t.Error("ForwardUserAssertion = true, want false when FORWARD_USER_ASSERTION=false")
+	}
 	if gotNoIAP.targetAudience() != "https://copilot.run.app" {
 		t.Errorf("targetAudience() fallback = %q", gotNoIAP.targetAudience())
 	}
@@ -747,4 +761,225 @@ func TestBindSessionOwner_EvictsExpiredAndOldest(t *testing.T) {
 	if got := c.checkSessionOwner("sess-new-2", "u-new"); got != sessionOwnerMatches {
 		t.Fatalf("expected sess-new-2 bound, got %v", got)
 	}
+}
+
+func TestHandlePlanA2A_ForwardsUserAssertionAndScope(t *testing.T) {
+	origValidate := validateIAPJWT
+	defer func() { validateIAPJWT = origValidate }()
+	const testAud = "/projects/123456/locations/us-central1/services/portfolio-copilot-frontend"
+	validateIAPJWT = func(_ context.Context, jwtToken, audience string) (*idtoken.Payload, error) {
+		if audience != testAud || jwtToken != "verified-iap-jwt-user-a" {
+			return nil, errors.New("invalid assertion")
+		}
+		return &idtoken.Payload{
+			Issuer:  expectedIAPIssuer,
+			Subject: "accounts.google.com:111111111111111111111",
+			Claims:  map[string]any{"email": "usera@example.com"},
+		}, nil
+	}
+
+	proposalText := "Rebalance:\n```hitl_proposal\n" +
+		`{"action_id":"act_1","type":"trade","ticker":"BND","side":"buy","quantity":10,"order_type":"market","rationale":"Rebalance","ips_version_referenced":{"ips_id":"ips_demo_001","version":1}}` +
+		"\n```"
+
+	t.Run("forwards verified assertion and web scope to Copilot only, not Reviewer", func(t *testing.T) {
+		var (
+			copilotAssertions []string
+			copilotScope      string
+			reviewerCalled    bool
+			reviewerAssertion string
+			reviewerHasScope  bool
+		)
+		copilotSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			copilotAssertions = append([]string(nil), r.Header.Values("X-User-Assertion")...)
+			var rpc map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&rpc)
+			if params, ok := rpc["params"].(map[string]any); ok {
+				if meta, ok := params["metadata"].(map[string]any); ok {
+					copilotScope, _ = meta["scope"].(string)
+				}
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			payload, _ := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      "1",
+				"result": map[string]any{
+					"statusUpdate": map[string]any{
+						"taskId":    "task-1",
+						"contextId": "sess-1",
+						"status": map[string]any{
+							"state":   "TASK_STATE_COMPLETED",
+							"message": map[string]any{"parts": []map[string]any{{"text": proposalText}}},
+						},
+					},
+				},
+			})
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", payload)
+		}))
+		defer copilotSrv.Close()
+
+		reviewerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			reviewerCalled = true
+			reviewerAssertion = r.Header.Get("X-User-Assertion")
+			var rpc map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&rpc)
+			if params, ok := rpc["params"].(map[string]any); ok {
+				if meta, ok := params["metadata"].(map[string]any); ok {
+					_, reviewerHasScope = meta["scope"]
+				}
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			verdictText := "```reviewer_verdict\n" +
+				`{"verdict_id":"v-1","action_id":"act_1","overall_pass":true,"requires_human_approval":true,"rule_results":[{"rule_id":"r1","passed":true}]}` +
+				"\n```"
+			payload, _ := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      "r1",
+				"result": map[string]any{
+					"statusUpdate": map[string]any{
+						"taskId": "task-r1",
+						"status": map[string]any{
+							"state":   "TASK_STATE_COMPLETED",
+							"message": map[string]any{"parts": []map[string]any{{"text": verdictText}}},
+						},
+					},
+				},
+			})
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", payload)
+		}))
+		defer reviewerSrv.Close()
+
+		ms := newMockStore()
+		seedComplianceStore(ms)
+		ms.ips["111111111111111111111"] = ms.ips["demo_user"]
+		ms.holdings["111111111111111111111"] = ms.holdings["demo_user"]
+
+		srv := &Server{
+			Store:            ms,
+			Quotes:           defaultTestQuotes(),
+			RequireIAP:       true,
+			IAPJWTAudience:   testAud,
+			ReviewerScopeKey: []byte("test-scope-key-0123456789abcdef"),
+			Agent: &A2AClient{
+				baseURL:              copilotSrv.URL,
+				authMode:             "none",
+				ForwardUserAssertion: true,
+				httpClient:           copilotSrv.Client(),
+			},
+			Reviewer: &A2AClient{
+				baseURL:              reviewerSrv.URL,
+				authMode:             "none",
+				ForwardUserAssertion: false,
+				httpClient:           reviewerSrv.Client(),
+			},
+		}
+		gin.SetMode(gin.TestMode)
+		r := gin.New()
+		r.POST("/api/plan", IAPIdentityMiddleware(true, testAud), func(c *gin.Context) {
+			var req PlanRequest
+			if err := c.ShouldBindJSON(&req); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			srv.HandlePlanA2A(c, req)
+		})
+
+		// Client attempts to spoof both user_id and reserved owner: scope.
+		body := `{"user_id":"victim","scope":"owner:victim","message":"Draft rebalance"}`
+		req := httptest.NewRequest(http.MethodPost, "/api/plan", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Goog-IAP-JWT-Assertion", "verified-iap-jwt-user-a")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
+		}
+		if len(copilotAssertions) != 1 || copilotAssertions[0] != "verified-iap-jwt-user-a" {
+			t.Fatalf("Copilot X-User-Assertion = %v, want [verified-iap-jwt-user-a]", copilotAssertions)
+		}
+		if copilotScope != "web:111111111111111111111" {
+			t.Fatalf("Copilot params.metadata.scope = %q, want web:111111111111111111111", copilotScope)
+		}
+		if !reviewerCalled {
+			t.Fatal("expected Reviewer to be called")
+		}
+		if reviewerAssertion != "" {
+			t.Fatalf("Reviewer must not receive X-User-Assertion, got %q", reviewerAssertion)
+		}
+		if reviewerHasScope {
+			t.Fatal("Reviewer must not receive web metadata.scope")
+		}
+	})
+
+	t.Run("omits X-User-Assertion when ForwardUserAssertion is false even with context assertion", func(t *testing.T) {
+		var gotHeader string
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotHeader = r.Header.Get("X-User-Assertion")
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = fmt.Fprint(w, `data: {"jsonrpc":"2.0","id":"1","result":{"statusUpdate":{"taskId":"t1","status":{"state":"TASK_STATE_COMPLETED"}}}}`+"\n\n")
+		}))
+		defer ts.Close()
+
+		ctx := WithUserAssertion(context.Background(), "should-not-be-sent")
+		client := &A2AClient{
+			baseURL:              ts.URL,
+			authMode:             "none",
+			ForwardUserAssertion: false,
+			httpClient:           ts.Client(),
+		}
+		resp, err := client.sendStreamingMessage(ctx, PlanRequest{UserID: "demo_user", Message: "hi"})
+		if err != nil {
+			t.Fatalf("sendStreamingMessage: %v", err)
+		}
+		resp.Body.Close()
+		if gotHeader != "" {
+			t.Fatalf("X-User-Assertion = %q, want empty when ForwardUserAssertion=false", gotHeader)
+		}
+	})
+
+	t.Run("omits X-User-Assertion on unverified IAP path even when ForwardUserAssertion is true", func(t *testing.T) {
+		var gotHeader, gotScope string
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotHeader = r.Header.Get("X-User-Assertion")
+			var rpc map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&rpc)
+			if params, ok := rpc["params"].(map[string]any); ok {
+				if meta, ok := params["metadata"].(map[string]any); ok {
+					gotScope, _ = meta["scope"].(string)
+				}
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = fmt.Fprint(w, `data: {"jsonrpc":"2.0","id":"1","result":{"statusUpdate":{"taskId":"t1","status":{"state":"TASK_STATE_COMPLETED"}}}}`+"\n\n")
+		}))
+		defer ts.Close()
+
+		srv := &Server{
+			Store:      newMockStore(),
+			RequireIAP: true,
+			Agent: &A2AClient{
+				baseURL:              ts.URL,
+				authMode:             "none",
+				ForwardUserAssertion: true,
+				httpClient:           ts.Client(),
+			},
+		}
+		r := newTestA2ARouter(srv)
+		req := httptest.NewRequest(http.MethodPost, "/api/plan", strings.NewReader(`{"message":"hello"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Goog-Authenticated-User-ID", "accounts.google.com:111111111111111111111")
+		req.Header.Set("X-Goog-IAP-JWT-Assertion", "unverified.raw.jwt")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
+		}
+		if gotHeader != "" {
+			t.Fatalf("expected no X-User-Assertion on unverified IAP path, got %q", gotHeader)
+		}
+		if gotScope != "web:111111111111111111111" {
+			t.Fatalf("params.metadata.scope = %q, want web:111111111111111111111", gotScope)
+		}
+	})
 }
