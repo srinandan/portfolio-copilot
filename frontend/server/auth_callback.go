@@ -217,12 +217,8 @@ func (c *A2AClient) finalizeConsent(ctx context.Context, req authFinalizeRequest
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "application/json")
 
-	if c.authMode != "none" && c.tokenFn != nil {
-		tok, err := c.tokenFn(ctx, c.targetAudience())
-		if err != nil {
-			return fmt.Errorf("mint caller token: %w", err)
-		}
-		httpReq.Header.Set("Authorization", "Bearer "+tok)
+	if err := c.applyAuthHeaders(ctx, httpReq); err != nil {
+		return err
 	}
 
 	httpClient := c.httpClient
@@ -455,7 +451,8 @@ func (s *Server) HandleAuthCallbackGet(ctx *gin.Context) {
 }
 
 // HandleAuthCallbackPost completes the 3LO handshake by calling POST /v1/auth/finalize
-// on portfolio-copilot-agent under the BFF's IAP service account identity.
+// on portfolio-copilot-agent under the BFF's IAP service account identity,
+// forwarding the caller's verified IAP assertion when enabled.
 func (s *Server) HandleAuthCallbackPost(ctx *gin.Context) {
 	if s.Agent == nil {
 		renderAuthCallbackError(ctx, http.StatusServiceUnavailable, "Agent backend is not configured.")
@@ -508,7 +505,7 @@ func (s *Server) HandleAuthCallbackPost(ctx *gin.Context) {
 		return
 	}
 
-	err = s.Agent.finalizeConsent(ctx.Request.Context(), authFinalizeRequest{
+	err = s.Agent.finalizeConsent(WithUserAssertion(ctx.Request.Context(), caller.IAPAssertion), authFinalizeRequest{
 		SessionID:             pending.SessionID,
 		UID:                   pending.UID,
 		UUID:                  pending.UID,

@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"google.golang.org/api/idtoken"
 )
 
 func newTestAuthCallbackRouter(srv *Server) *gin.Engine {
@@ -803,4 +804,113 @@ func TestAuthCallback_PendingConsentHardening(t *testing.T) {
 			t.Fatalf("expected one 303 and one 400, got %v", codes)
 		}
 	})
+}
+
+func TestAuthCallbackPost_ForwardsVerifiedIAPAssertion(t *testing.T) {
+	origValidate := validateIAPJWT
+	defer func() { validateIAPJWT = origValidate }()
+	const testAud = "/projects/123456/locations/us-central1/services/portfolio-copilot-frontend"
+	validateIAPJWT = func(_ context.Context, jwtToken, audience string) (*idtoken.Payload, error) {
+		if audience != testAud || jwtToken != "verified-callback-jwt" {
+			return nil, fmt.Errorf("invalid assertion")
+		}
+		return &idtoken.Payload{
+			Issuer:  expectedIAPIssuer,
+			Subject: "accounts.google.com:111111111111111111111",
+			Claims:  map[string]any{"email": "usera@example.com"},
+		}, nil
+	}
+
+	tests := []struct {
+		name          string
+		iapAudience   string
+		forward       bool
+		wantStatus    int
+		wantAssertion string
+	}{
+		{
+			name:          "forwards verified assertion when enabled",
+			iapAudience:   testAud,
+			forward:       true,
+			wantStatus:    http.StatusSeeOther,
+			wantAssertion: "verified-callback-jwt",
+		},
+		{
+			name:          "omits assertion when ForwardUserAssertion is false",
+			iapAudience:   testAud,
+			forward:       false,
+			wantStatus:    http.StatusSeeOther,
+			wantAssertion: "",
+		},
+		{
+			name:        "rejects request when IAP audience is unset",
+			iapAudience: "",
+			forward:     true,
+			wantStatus:  http.StatusUnauthorized,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotAssertions []string
+			mockAgent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v1/auth/finalize" {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				gotAssertions = append([]string(nil), r.Header.Values("X-User-Assertion")...)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"status":"finalized"}`))
+			}))
+			defer mockAgent.Close()
+
+			client := &A2AClient{
+				baseURL:              mockAgent.URL,
+				authMode:             "none",
+				ForwardUserAssertion: tc.forward,
+				httpClient:           mockAgent.Client(),
+			}
+			client.recordPendingConsent(pendingConsent{
+				InitiatorUserID: "111111111111111111111",
+				SessionID:       "sess-1",
+				UID:             "uid-1",
+				AuthProviderID:  "projects/demo/locations/us-central1/authProviders/prov-1",
+				ConsentNonce:    "nonce-1",
+			})
+			srv := &Server{
+				Store:          newMockStore(),
+				Agent:          client,
+				RequireIAP:     true,
+				IAPJWTAudience: tc.iapAudience,
+			}
+			gin.SetMode(gin.TestMode)
+			r := gin.New()
+			r.POST("/auth/callback", IAPIdentityMiddleware(true, tc.iapAudience), srv.HandleAuthCallbackPost)
+
+			csrfToken := signAuthCSRFToken(srv.authCSRFSigningKey(), "111111111111111111111", "nonce-1", time.Now().UTC().Add(time.Minute))
+			form := url.Values{
+				"csrf_token":               {csrfToken},
+				"uuid":                     {"uid-1"},
+				"user_id_validation_state": {"state-1"},
+			}
+			req := httptest.NewRequest(http.MethodPost, "/auth/callback", strings.NewReader(form.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("X-Goog-IAP-JWT-Assertion", "verified-callback-jwt")
+			req.Header.Set("X-Goog-Authenticated-User-ID", "accounts.google.com:111111111111111111111")
+			req.AddCookie(&http.Cookie{Name: authCallbackCSRFCookie, Value: csrfToken})
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+
+			if w.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d; body=%s", w.Code, tc.wantStatus, w.Body.String())
+			}
+			if tc.wantAssertion == "" {
+				if len(gotAssertions) != 0 {
+					t.Fatalf("X-User-Assertion = %v, want absent", gotAssertions)
+				}
+			} else if len(gotAssertions) != 1 || gotAssertions[0] != tc.wantAssertion {
+				t.Fatalf("X-User-Assertion = %v, want [%s]", gotAssertions, tc.wantAssertion)
+			}
+		})
+	}
 }

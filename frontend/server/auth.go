@@ -32,11 +32,35 @@ const (
 
 // CallerIdentity holds the authoritative tenant identity resolved for a request.
 // When Authenticated is true (derived from Cloud Run IAP), UserID is immutable
-// and client-supplied user_id parameters are ignored.
+// and client-supplied user_id parameters are ignored. IAPAssertion is populated
+// only after cryptographic verification against a non-empty IAP_JWT_AUDIENCE
+// and must never be logged or serialized.
 type CallerIdentity struct {
 	UserID        string
 	Email         string
 	Authenticated bool
+	IAPAssertion  string `json:"-"`
+}
+
+type userAssertionContextKey struct{}
+
+// WithUserAssertion returns a derived context carrying a verified end-user IAP
+// JWT assertion for outbound forwarding to trusted backend agents. When
+// assertion is blank, ctx is returned unchanged.
+func WithUserAssertion(ctx context.Context, assertion string) context.Context {
+	trimmed := strings.TrimSpace(assertion)
+	if trimmed == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, userAssertionContextKey{}, trimmed)
+}
+
+func userAssertionFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	val, _ := ctx.Value(userAssertionContextKey{}).(string)
+	return strings.TrimSpace(val)
 }
 
 // IAPIdentityMiddleware extracts (and optionally cryptographically verifies)
@@ -135,6 +159,7 @@ func extractCallerFromIAP(c *gin.Context, jwtAudience string) (CallerIdentity, e
 			UserID:        userID,
 			Email:         jwtEmail,
 			Authenticated: true,
+			IAPAssertion:  jwtAssertion,
 		}, nil
 	}
 

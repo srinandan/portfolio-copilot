@@ -55,6 +55,9 @@ type PlanRequest struct {
 	// DisplayName is populated server-side from UserProfile / IAP identity so
 	// the agent addresses the user naturally without echoing internal user_id.
 	DisplayName string `json:"-"`
+	// Scope is populated server-side (e.g. "web:<userID>") for per-user A2A
+	// session and memory scoping; it is never accepted from client JSON.
+	Scope string `json:"-"`
 }
 
 func logAndWriteSSEError(ctx *gin.Context, msg string, kv ...any) {
@@ -98,6 +101,7 @@ func validateConsentURL(raw string) (string, bool) {
 const (
 	sessionOwnerTTL        = 2 * time.Hour
 	maxTrackedSessionCount = 2000
+	userAssertionHeader    = "X-User-Assertion"
 )
 
 type sessionOwnerEntry struct {
@@ -115,15 +119,16 @@ const (
 
 // A2AClient calls an unmodified agent-harness Cloud Run service over A2A v1.0 JSON-RPC streaming.
 type A2AClient struct {
-	baseURL         string
-	iapAudience     string
-	authMode        string // "iap", "iam", or "none" (dev/test)
-	httpClient      *http.Client
-	tokenFn         func(ctx context.Context, audience string) (string, error)
-	consentMu       sync.Mutex
-	pendingConsents map[string]pendingConsent
-	sessionMu       sync.Mutex
-	sessionOwners   map[string]sessionOwnerEntry
+	baseURL              string
+	iapAudience          string
+	authMode             string // "iap", "iam", or "none" (dev/test)
+	ForwardUserAssertion bool
+	httpClient           *http.Client
+	tokenFn              func(ctx context.Context, audience string) (string, error)
+	consentMu            sync.Mutex
+	pendingConsents      map[string]pendingConsent
+	sessionMu            sync.Mutex
+	sessionOwners        map[string]sessionOwnerEntry
 }
 
 func (c *A2AClient) bindSessionOwner(sessionID, userID string) {
@@ -211,11 +216,12 @@ func NewA2AClientFromEnv() *A2AClient {
 		authMode = "iap"
 	}
 	return &A2AClient{
-		baseURL:     agentURL,
-		iapAudience: strings.TrimSpace(os.Getenv("AGENT_IAP_AUDIENCE")),
-		authMode:    authMode,
-		httpClient:  &http.Client{Transport: otelhttp.NewTransport(http.DefaultTransport)},
-		tokenFn:     defaultIDToken,
+		baseURL:              agentURL,
+		iapAudience:          strings.TrimSpace(os.Getenv("AGENT_IAP_AUDIENCE")),
+		authMode:             authMode,
+		ForwardUserAssertion: strings.EqualFold(strings.TrimSpace(os.Getenv("FORWARD_USER_ASSERTION")), "true"),
+		httpClient:           &http.Client{Transport: otelhttp.NewTransport(http.DefaultTransport)},
+		tokenFn:              defaultIDToken,
 	}
 }
 
@@ -328,6 +334,33 @@ func (c *A2AClient) targetAudience() string {
 	return c.baseURL
 }
 
+func (c *A2AClient) applyAuthHeaders(ctx context.Context, httpReq *http.Request) error {
+	if c.authMode != "none" && c.tokenFn != nil {
+		tok, err := c.tokenFn(ctx, c.targetAudience())
+		if err != nil {
+			return fmt.Errorf("mint caller token: %w", err)
+		}
+		httpReq.Header.Set("Authorization", "Bearer "+tok)
+	}
+	if c.ForwardUserAssertion {
+		if assertion := userAssertionFromContext(ctx); assertion != "" {
+			httpReq.Header.Set(userAssertionHeader, assertion)
+		}
+	}
+	return nil
+}
+
+// webScopeForUser returns the per-user A2A metadata.scope ("web:<userID>"),
+// matching agent-harness's gchat convention (<= 128 bytes, no control chars,
+// never prefixed with "owner:"). Returns empty when userID is invalid.
+func webScopeForUser(userID string) string {
+	valid, err := validateUserID(userID)
+	if err != nil {
+		return ""
+	}
+	return "web:" + valid
+}
+
 func (c *A2AClient) sendStreamingMessage(ctx context.Context, req PlanRequest) (*http.Response, error) {
 	promptText := req.Message
 	if req.UserID != "" && !strings.Contains(promptText, req.UserID) {
@@ -353,15 +386,20 @@ func (c *A2AClient) sendStreamingMessage(ctx context.Context, req PlanRequest) (
 		msg["contextId"] = req.SessionID
 	}
 
+	paramsMeta := map[string]any{
+		"user_id": req.UserID,
+	}
+	if scope := strings.TrimSpace(req.Scope); scope != "" {
+		paramsMeta["scope"] = scope
+	}
+
 	rpcBody := map[string]any{
 		"jsonrpc": "2.0",
 		"id":      uuid.NewString(),
 		"method":  "SendStreamingMessage",
 		"params": map[string]any{
-			"message": msg,
-			"metadata": map[string]any{
-				"user_id": req.UserID,
-			},
+			"message":  msg,
+			"metadata": paramsMeta,
 		},
 	}
 	buf, err := json.Marshal(rpcBody)
@@ -377,12 +415,8 @@ func (c *A2AClient) sendStreamingMessage(ctx context.Context, req PlanRequest) (
 	httpReq.Header.Set("Accept", "text/event-stream")
 	httpReq.Header.Set("A2A-Version", "1.0")
 
-	if c.authMode != "none" && c.tokenFn != nil {
-		tok, err := c.tokenFn(ctx, c.targetAudience())
-		if err != nil {
-			return nil, fmt.Errorf("mint A2A caller token: %w", err)
-		}
-		httpReq.Header.Set("Authorization", "Bearer "+tok)
+	if err := c.applyAuthHeaders(ctx, httpReq); err != nil {
+		return nil, err
 	}
 	return c.httpClient.Do(httpReq)
 }
@@ -414,6 +448,7 @@ func (s *Server) HandlePlanA2A(ctx *gin.Context, req PlanRequest) {
 	}
 	req.UserID = caller.UserID
 	req.DisplayName = s.resolveUserIdentity(ctx, caller).FirstName
+	req.Scope = webScopeForUser(req.UserID)
 
 	if strings.TrimSpace(req.SessionID) != "" {
 		switch s.Agent.checkSessionOwner(req.SessionID, req.UserID) {
@@ -438,7 +473,7 @@ func (s *Server) HandlePlanA2A(ctx *gin.Context, req PlanRequest) {
 	ctx.Writer.Flush()
 
 	reqCtx := ctx.Request.Context()
-	resp, err := s.Agent.sendStreamingMessage(reqCtx, req)
+	resp, err := s.Agent.sendStreamingMessage(WithUserAssertion(reqCtx, caller.IAPAssertion), req)
 	if err != nil {
 		slog.ErrorContext(reqCtx, "agent A2A call failed", "user_id", req.UserID, "error", err)
 		writeSSEError(ctx, "agent service is unavailable")
