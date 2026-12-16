@@ -290,7 +290,7 @@ func TestCallerIdentity_IAPAssertionAndContext(t *testing.T) {
 		}
 	})
 
-	t.Run("leaves IAPAssertion empty on unverified header and JWT path", func(t *testing.T) {
+	t.Run("ignores raw headers and unsigned JWT when audience is unset", func(t *testing.T) {
 		payload := base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"accounts.google.com:202020202","email":"bob@example.com"}`))
 		unsignedJWT := "eyJhbGciOiJub25lIn0." + payload + ".sig"
 
@@ -303,11 +303,8 @@ func TestCallerIdentity_IAPAssertionAndContext(t *testing.T) {
 		if err != nil {
 			t.Fatalf("extractCallerFromIAP error = %v", err)
 		}
-		if !caller.Authenticated || caller.UserID != "202020202" {
-			t.Fatalf("unexpected caller = %+v", caller)
-		}
-		if caller.IAPAssertion != "" {
-			t.Fatalf("expected empty IAPAssertion on unverified path, got %q", caller.IAPAssertion)
+		if caller.Authenticated || caller.UserID != "" || caller.IAPAssertion != "" {
+			t.Fatalf("expected unauthenticated empty caller when audience is unset, got %+v", caller)
 		}
 	})
 

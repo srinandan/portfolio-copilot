@@ -1031,19 +1031,11 @@ func TestHandlePlanA2A_ForwardsUserAssertionAndScope(t *testing.T) {
 		}
 	})
 
-	t.Run("omits X-User-Assertion on unverified IAP path even when ForwardUserAssertion is true", func(t *testing.T) {
-		var gotHeader, gotScope string
-		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			gotHeader = r.Header.Get("X-User-Assertion")
-			var rpc map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&rpc)
-			if params, ok := rpc["params"].(map[string]any); ok {
-				if meta, ok := params["metadata"].(map[string]any); ok {
-					gotScope, _ = meta["scope"].(string)
-				}
-			}
-			w.Header().Set("Content-Type", "text/event-stream")
-			_, _ = fmt.Fprint(w, `data: {"jsonrpc":"2.0","id":"1","result":{"statusUpdate":{"taskId":"t1","status":{"state":"TASK_STATE_COMPLETED"}}}}`+"\n\n")
+	t.Run("rejects unverified IAP headers when IAPJWTAudience is unset even with ForwardUserAssertion", func(t *testing.T) {
+		called := false
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			called = true
+			w.WriteHeader(http.StatusOK)
 		}))
 		defer ts.Close()
 
@@ -1065,14 +1057,11 @@ func TestHandlePlanA2A_ForwardsUserAssertionAndScope(t *testing.T) {
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
 
-		if w.Code != http.StatusOK {
-			t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
+		if w.Code != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want 401; body=%s", w.Code, w.Body.String())
 		}
-		if gotHeader != "" {
-			t.Fatalf("expected no X-User-Assertion on unverified IAP path, got %q", gotHeader)
-		}
-		if gotScope != "web:111111111111111111111" {
-			t.Fatalf("params.metadata.scope = %q, want web:111111111111111111111", gotScope)
+		if called {
+			t.Fatal("upstream agent must not be called when IAP audience is unset")
 		}
 	})
 }

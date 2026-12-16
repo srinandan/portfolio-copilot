@@ -825,25 +825,28 @@ func TestAuthCallbackPost_ForwardsVerifiedIAPAssertion(t *testing.T) {
 		name          string
 		iapAudience   string
 		forward       bool
+		wantStatus    int
 		wantAssertion string
 	}{
 		{
 			name:          "forwards verified assertion when enabled",
 			iapAudience:   testAud,
 			forward:       true,
+			wantStatus:    http.StatusSeeOther,
 			wantAssertion: "verified-callback-jwt",
 		},
 		{
 			name:          "omits assertion when ForwardUserAssertion is false",
 			iapAudience:   testAud,
 			forward:       false,
+			wantStatus:    http.StatusSeeOther,
 			wantAssertion: "",
 		},
 		{
-			name:          "omits assertion on unverified IAP path",
-			iapAudience:   "",
-			forward:       true,
-			wantAssertion: "",
+			name:        "rejects request when IAP audience is unset",
+			iapAudience: "",
+			forward:     true,
+			wantStatus:  http.StatusUnauthorized,
 		},
 	}
 
@@ -884,8 +887,9 @@ func TestAuthCallbackPost_ForwardsVerifiedIAPAssertion(t *testing.T) {
 			r := gin.New()
 			r.POST("/auth/callback", IAPIdentityMiddleware(true, tc.iapAudience), srv.HandleAuthCallbackPost)
 
+			csrfToken := signAuthCSRFToken(srv.authCSRFSigningKey(), "111111111111111111111", "nonce-1", time.Now().UTC().Add(time.Minute))
 			form := url.Values{
-				"csrf_token":               {"tok"},
+				"csrf_token":               {csrfToken},
 				"uuid":                     {"uid-1"},
 				"user_id_validation_state": {"state-1"},
 			}
@@ -893,12 +897,12 @@ func TestAuthCallbackPost_ForwardsVerifiedIAPAssertion(t *testing.T) {
 			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 			req.Header.Set("X-Goog-IAP-JWT-Assertion", "verified-callback-jwt")
 			req.Header.Set("X-Goog-Authenticated-User-ID", "accounts.google.com:111111111111111111111")
-			req.AddCookie(&http.Cookie{Name: authCallbackCSRFCookie, Value: "tok"})
+			req.AddCookie(&http.Cookie{Name: authCallbackCSRFCookie, Value: csrfToken})
 			w := httptest.NewRecorder()
 			r.ServeHTTP(w, req)
 
-			if w.Code != http.StatusSeeOther {
-				t.Fatalf("status = %d, want 303; body=%s", w.Code, w.Body.String())
+			if w.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d; body=%s", w.Code, tc.wantStatus, w.Body.String())
 			}
 			if tc.wantAssertion == "" {
 				if len(gotAssertions) != 0 {
