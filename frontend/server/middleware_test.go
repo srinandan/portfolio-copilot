@@ -31,6 +31,8 @@ import (
 func TestStructuredLogMiddleware_ExtractsTraceID(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
+	prev := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(prev) })
 	InitLogger()
 
 	r := gin.New()

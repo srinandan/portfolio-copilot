@@ -256,16 +256,20 @@ func TestPaperExecutor_VerifyCredentials(t *testing.T) {
 	})
 
 	t.Run("401/403 returns clear paper-key guidance", func(t *testing.T) {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(http.StatusUnauthorized)
-			_, _ = w.Write([]byte(`{"message":"forbidden"}`))
-		}))
-		defer srv.Close()
+		for _, code := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+			t.Run(http.StatusText(code), func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(code)
+					_, _ = w.Write([]byte(`{"message":"forbidden"}`))
+				}))
+				defer srv.Close()
 
-		exec, _ := NewPaperExecutor(Config{BaseURL: srv.URL, HTTPClient: srv.Client()})
-		_, err := exec.VerifyCredentials(context.Background(), Credentials{APIKeyID: "AKLIVE1234", APISecret: "sec"})
-		if err == nil || !strings.Contains(err.Error(), "Paper Trading key") {
-			t.Fatalf("expected paper key guidance error, got %v", err)
+				exec, _ := NewPaperExecutor(Config{BaseURL: srv.URL, HTTPClient: srv.Client()})
+				_, err := exec.VerifyCredentials(context.Background(), Credentials{APIKeyID: "AKLIVE1234", APISecret: "sec"})
+				if err == nil || !strings.Contains(err.Error(), "Paper Trading key") {
+					t.Fatalf("status %d: expected paper key guidance error, got %v", code, err)
+				}
+			})
 		}
 	})
 

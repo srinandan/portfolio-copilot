@@ -12,19 +12,21 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package contracts
+package contracts_test
 
 import (
 	"testing"
+
+	"portfolio-copilot/pkg/contracts"
 )
 
 func TestFundamentalsSnapshot_LatestAnnual(t *testing.T) {
-	s := FundamentalsSnapshot{
+	s := contracts.FundamentalsSnapshot{
 		Ticker: "AAPL",
-		Periods: []FinancialPeriod{
-			{FiscalYear: 2025, PeriodType: FiscalPeriodQuarterly},
-			{FiscalYear: 2024, PeriodType: FiscalPeriodAnnual},
-			{FiscalYear: 2023, PeriodType: FiscalPeriodAnnual},
+		Periods: []contracts.FinancialPeriod{
+			{FiscalYear: 2025, PeriodType: contracts.FiscalPeriodQuarterly},
+			{FiscalYear: 2024, PeriodType: contracts.FiscalPeriodAnnual},
+			{FiscalYear: 2023, PeriodType: contracts.FiscalPeriodAnnual},
 		},
 	}
 	latest := s.LatestAnnual()
@@ -32,14 +34,14 @@ func TestFundamentalsSnapshot_LatestAnnual(t *testing.T) {
 		t.Fatalf("expected 2024 annual period, got %+v", latest)
 	}
 
-	empty := FundamentalsSnapshot{Ticker: "AAPL"}
+	empty := contracts.FundamentalsSnapshot{Ticker: "AAPL"}
 	if empty.LatestAnnual() != nil {
 		t.Fatal("expected nil for empty periods")
 	}
 }
 
 func TestGoalsOnboardingResult_Validate(t *testing.T) {
-	validBands := []AllocationBand{
+	validBands := []contracts.AllocationBand{
 		{AssetClass: "equity", TargetPercent: 60, MinPercent: 50, MaxPercent: 70},
 		{AssetClass: "bonds", TargetPercent: 30, MinPercent: 20, MaxPercent: 40},
 		{AssetClass: "cash", TargetPercent: 10, MinPercent: 5, MaxPercent: 15},
@@ -47,14 +49,14 @@ func TestGoalsOnboardingResult_Validate(t *testing.T) {
 
 	tests := []struct {
 		name    string
-		res     GoalsOnboardingResult
+		res     contracts.GoalsOnboardingResult
 		wantErr bool
 	}{
 		{
 			name: "valid moderate onboarding",
-			res: GoalsOnboardingResult{
+			res: contracts.GoalsOnboardingResult{
 				UserID:           "demo_user",
-				RiskTolerance:    RiskToleranceModerate,
+				RiskTolerance:    contracts.RiskToleranceModerate,
 				TimeHorizonYears: 10,
 				TargetAllocation: validBands,
 			},
@@ -62,9 +64,9 @@ func TestGoalsOnboardingResult_Validate(t *testing.T) {
 		},
 		{
 			name: "invalid user_id",
-			res: GoalsOnboardingResult{
+			res: contracts.GoalsOnboardingResult{
 				UserID:           "bad/user",
-				RiskTolerance:    RiskToleranceModerate,
+				RiskTolerance:    contracts.RiskToleranceModerate,
 				TimeHorizonYears: 10,
 				TargetAllocation: validBands,
 			},
@@ -72,9 +74,9 @@ func TestGoalsOnboardingResult_Validate(t *testing.T) {
 		},
 		{
 			name: "invalid risk_tolerance",
-			res: GoalsOnboardingResult{
+			res: contracts.GoalsOnboardingResult{
 				UserID:           "demo_user",
-				RiskTolerance:    RiskTolerance("yolo"),
+				RiskTolerance:    contracts.RiskTolerance("yolo"),
 				TimeHorizonYears: 10,
 				TargetAllocation: validBands,
 			},
@@ -82,9 +84,9 @@ func TestGoalsOnboardingResult_Validate(t *testing.T) {
 		},
 		{
 			name: "time horizon out of range",
-			res: GoalsOnboardingResult{
+			res: contracts.GoalsOnboardingResult{
 				UserID:           "demo_user",
-				RiskTolerance:    RiskToleranceModerate,
+				RiskTolerance:    contracts.RiskToleranceModerate,
 				TimeHorizonYears: 150,
 				TargetAllocation: validBands,
 			},
@@ -92,20 +94,20 @@ func TestGoalsOnboardingResult_Validate(t *testing.T) {
 		},
 		{
 			name: "empty target allocation",
-			res: GoalsOnboardingResult{
+			res: contracts.GoalsOnboardingResult{
 				UserID:           "demo_user",
-				RiskTolerance:    RiskToleranceModerate,
+				RiskTolerance:    contracts.RiskToleranceModerate,
 				TimeHorizonYears: 10,
 			},
 			wantErr: true,
 		},
 		{
-			name: "wide allocation band violates SEC-04",
-			res: GoalsOnboardingResult{
+			name: "allocation band exceeds maximum integrity width",
+			res: contracts.GoalsOnboardingResult{
 				UserID:           "demo_user",
-				RiskTolerance:    RiskToleranceModerate,
+				RiskTolerance:    contracts.RiskToleranceModerate,
 				TimeHorizonYears: 10,
-				TargetAllocation: []AllocationBand{
+				TargetAllocation: []contracts.AllocationBand{
 					{AssetClass: "equity", TargetPercent: 60, MinPercent: 10, MaxPercent: 90},
 					{AssetClass: "bonds", TargetPercent: 40, MinPercent: 20, MaxPercent: 60},
 				},
@@ -114,11 +116,11 @@ func TestGoalsOnboardingResult_Validate(t *testing.T) {
 		},
 		{
 			name: "allocation targets do not sum to 100",
-			res: GoalsOnboardingResult{
+			res: contracts.GoalsOnboardingResult{
 				UserID:           "demo_user",
-				RiskTolerance:    RiskToleranceModerate,
+				RiskTolerance:    contracts.RiskToleranceModerate,
 				TimeHorizonYears: 10,
-				TargetAllocation: []AllocationBand{
+				TargetAllocation: []contracts.AllocationBand{
 					{AssetClass: "equity", TargetPercent: 60, MinPercent: 50, MaxPercent: 70},
 				},
 			},

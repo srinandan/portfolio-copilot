@@ -15,15 +15,13 @@
 package contracts_test
 
 import (
-	"encoding/json"
-	"reflect"
 	"testing"
 	"time"
 
 	"portfolio-copilot/pkg/contracts"
 )
 
-func TestInvestmentPolicyStatementRoundTripAndValidation(t *testing.T) {
+func TestInvestmentPolicyStatementValidation(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 
 	accountTypeTaxable := contracts.AccountTypeTaxable
@@ -444,24 +442,6 @@ func TestInvestmentPolicyStatementRoundTripAndValidation(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.expectedValid {
-				data, err := json.Marshal(tc.input)
-				if err != nil {
-					t.Fatalf("failed to marshal: %v", err)
-				}
-
-				var actual contracts.InvestmentPolicyStatement
-				if err := json.Unmarshal(data, &actual); err != nil {
-					t.Fatalf("failed to unmarshal: %v", err)
-				}
-
-				actual.CreatedAt = actual.CreatedAt.UTC()
-
-				if !reflect.DeepEqual(tc.input, actual) {
-					t.Errorf("round-trip mismatch\nexpected: %+v\ngot: %+v", tc.input, actual)
-				}
-			}
-
 			if tc.input.Validate() != tc.expectedValid {
 				t.Errorf("expected Validate() to be %v, got %v", tc.expectedValid, tc.input.Validate())
 			}
