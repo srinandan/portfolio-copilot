@@ -7,6 +7,17 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-16
+
+### Changed
+- **Agent Harness `v0.9.7`:** Bumped `HARNESS_TAG` / `_HARNESS_TAG` from `v0.9.6` to `v0.9.7` across `deploy/cloudbuild.{copilot,reviewer}.yaml`, `deploy/Dockerfile.copilot`, and `scripts/deploy_{copilot_agent,reviewer_agent,gchat}.sh`.
+- **Agent Card version:** Updated `agents/copilot-agent-card.json` and `agents/reviewer-agent-card.json` `version` fields to `0.10.1`.
+
+### Fixed
+- **Alpine BusyBox `tr` validation in agent Dockerfiles:** Replaced `LC_ALL=C tr -d '[:graph:]'` with `LC_ALL=C tr -d '!-~'` in `deploy/Dockerfile.reviewer` and `deploy/Dockerfile.copilot` so clean non-empty `MCP_URL` values build on `alpine:3.21` while still rejecting whitespace, control characters, and non-ASCII bytes. Added an `Agent Docker mcp-config` CI job in `.github/workflows/ci.yml` that builds `--target mcp-config` with a valid URL and verifies whitespace rejection.
+- **Model Armor setup script and quota-project header:** Added `--with requests` to the `uv run` invocations in `scripts/setup_model_armor.sh`, and sent `X-Goog-User-Project` from `get_auth_headers(project_id)` in `scripts/model_armor_floor_settings.py` (with unit tests in `scripts/test_model_armor_floor_settings.py`).
+- **MCP deploy client-ID forwarding:** Forwarded optional `OBO_ALLOWED_CLIENT_IDS` as `_OBO_ALLOWED_CLIENT_IDS` in `scripts/deploy_mcp.sh` using the `^|^` `gcloud --substitutions` delimiter so comma-separated client ID lists stay intact, and rejected `|` in substitution values.
+
 ## [0.10.0] - 2026-12-16
 
 ### Added

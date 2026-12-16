@@ -51,6 +51,7 @@ jobs:
       store: ${{ steps.filter.outputs.store }}
       frontend: ${{ steps.filter.outputs.frontend }}
       docker: ${{ steps.filter.outputs.docker }}
+      agent_docker: ${{ steps.filter.outputs.agent_docker }}
       scripts: ${{ steps.filter.outputs.scripts }}
     steps:
       - uses: actions/checkout@v4
@@ -70,6 +71,7 @@ jobs:
               echo "store=true"
               echo "frontend=true"
               echo "docker=true"
+              echo "agent_docker=true"
               echo "scripts=true"
             } >> "${GITHUB_OUTPUT}"
             exit 0
@@ -80,6 +82,7 @@ jobs:
           store=false
           frontend=false
           docker=false
+          agent_docker=false
           scripts=false
 
           while IFS= read -r f; do
@@ -120,6 +123,9 @@ jobs:
                 frontend=true
                 docker=true
                 ;;
+              deploy/Dockerfile.copilot|deploy/Dockerfile.reviewer)
+                agent_docker=true
+                ;;
               scripts/*.py)
                 scripts=true
                 ;;
@@ -135,6 +141,7 @@ jobs:
                 store=true
                 frontend=true
                 docker=true
+                agent_docker=true
                 scripts=true
                 ;;
             esac
@@ -145,6 +152,7 @@ jobs:
             echo "store=${store}"
             echo "frontend=${frontend}"
             echo "docker=${docker}"
+            echo "agent_docker=${agent_docker}"
             echo "scripts=${scripts}"
           } >> "${GITHUB_OUTPUT}"
 
@@ -247,3 +255,21 @@ jobs:
 
       - name: Run script unit tests
         run: python3 -m unittest discover -s scripts -p 'test_*.py' -v
+
+  agent-docker:
+    name: Agent Docker mcp-config
+    needs: changes
+    if: needs.changes.outputs.agent_docker == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify mcp-config stage accepts valid MCP_URL and rejects whitespace
+        run: |
+          set -euo pipefail
+          docker build --target mcp-config --build-arg BRAIN_BASE_IMAGE=scratch --build-arg MCP_URL=https://example.invalid -f deploy/Dockerfile.copilot .
+          docker build --target mcp-config --build-arg BRAIN_BASE_IMAGE=scratch --build-arg MCP_URL=https://example.invalid -f deploy/Dockerfile.reviewer .
+          if docker build --target mcp-config --build-arg BRAIN_BASE_IMAGE=scratch --build-arg "MCP_URL=https://example.invalid/ bad" -f deploy/Dockerfile.reviewer . >/dev/null 2>&1; then
+            echo "ERROR: Dockerfile.reviewer accepted MCP_URL containing whitespace" >&2
+            exit 1
+          fi

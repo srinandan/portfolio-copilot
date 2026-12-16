@@ -14,7 +14,7 @@
 
 # Thin domain image layered on unmodified agent-harness-brain-base (zero Go code forked).
 # See srinandan/agent-harness#105 (v0.8.1), #110 (v0.8.2), #113 (v0.8.3), #118/#119 (v0.8.4), #121-#123 (v0.9.0), #127-#136 (v0.9.1), #141/#144/#145/#158/#162 (v0.9.3–v0.9.5, ADR-0021/0022/0025/0026), #166 (v0.9.6, ADR-0027), and agent-harness/docs/forking.md Option A.
-# Pass BRAIN_BASE_IMAGE via --build-arg (e.g. us-central1-docker.pkg.dev/$PROJECT_ID/agent-harness/agent-harness-brain-base:v0.9.6).
+# Pass BRAIN_BASE_IMAGE via --build-arg (e.g. us-central1-docker.pkg.dev/$PROJECT_ID/agent-harness/agent-harness-brain-base:v0.9.7).
 ARG BRAIN_BASE_IMAGE
 
 FROM alpine:3.21 AS mcp-config
@@ -28,7 +28,7 @@ RUN mkdir -p /out && \
       case "${MCP_URL}" in \
         *\"*|*\\*) echo "ERROR: MCP_URL contains invalid characters" >&2; exit 1 ;; \
       esac; \
-      if [ "$(printf '%s' "${MCP_URL}" | LC_ALL=C tr -d '[:graph:]' | wc -c)" -ne 0 ]; then \
+      if [ "$(printf '%s' "${MCP_URL}" | LC_ALL=C tr -d '!-~' | wc -c)" -ne 0 ]; then \
         echo "ERROR: MCP_URL contains whitespace or control characters" >&2; exit 1; \
       fi; \
       printf '[{"name":"portfolio_copilot_mcp","url":"%s/mcp","cloud_run_iam":true}]\n' "${MCP_URL%/}" > /out/mcp.json; \
