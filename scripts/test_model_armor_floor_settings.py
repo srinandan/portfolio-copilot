@@ -57,11 +57,11 @@ class BuildFloorSettingPayloadTest(unittest.TestCase):
     def setUpClass(cls):
         cls.mod = _load_module()
 
-    def test_default_is_inspect_only(self):
+    def test_default_is_inspect_and_block(self):
         payload = self.mod.build_floor_setting_payload()
         for key in ("aiPlatformFloorSetting", "googleMcpServerFloorSetting"):
-            self.assertEqual(payload[key].get("inspectOnly"), True)
-            self.assertNotIn("inspectAndBlock", payload[key])
+            self.assertEqual(payload[key].get("inspectAndBlock"), True)
+            self.assertNotIn("inspectOnly", payload[key])
 
     def test_inspect_only_case_insensitive(self):
         payload = self.mod.build_floor_setting_payload(enforcement_mode="inspect_only")
@@ -80,6 +80,18 @@ class BuildFloorSettingPayloadTest(unittest.TestCase):
             with self.subTest(bad_mode=bad_mode):
                 with self.assertRaises(ValueError):
                     self.mod.build_floor_setting_payload(enforcement_mode=bad_mode)
+
+    def test_cli_defaults_to_inspect_and_block(self):
+        with mock.patch.object(self.mod, "update_floor_setting", return_value={}) as update_mock:
+            rc = self.mod.main(["--project=example-project"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(update_mock.call_args.kwargs["enforcement_mode"], "INSPECT_AND_BLOCK")
+
+    def test_cli_accepts_inspect_only_override(self):
+        with mock.patch.object(self.mod, "update_floor_setting", return_value={}) as update_mock:
+            rc = self.mod.main(["--project=example-project", "--mode=INSPECT_ONLY"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(update_mock.call_args.kwargs["enforcement_mode"], "INSPECT_ONLY")
 
 
 if __name__ == "__main__":

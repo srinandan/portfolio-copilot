@@ -75,7 +75,7 @@ def get_floor_setting(project_id: str, timeout: float = 30.0) -> Dict[str, Any]:
 
 def build_floor_setting_payload(
     enable_enforcement: bool = True,
-    enforcement_mode: str = "INSPECT_ONLY",
+    enforcement_mode: str = "INSPECT_AND_BLOCK",
     enable_cloud_logging: bool = True,
     multi_language: bool = True,
     rai_confidence: str = "HIGH",
@@ -138,7 +138,7 @@ def build_floor_setting_payload(
 def update_floor_setting(
     project_id: str,
     enable_enforcement: bool = True,
-    enforcement_mode: str = "INSPECT_ONLY",
+    enforcement_mode: str = "INSPECT_AND_BLOCK",
     enable_cloud_logging: bool = True,
     multi_language: bool = True,
     rai_confidence: str = "HIGH",
@@ -201,8 +201,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument(
         "--mode",
         choices=["INSPECT_ONLY", "INSPECT_AND_BLOCK"],
-        default="INSPECT_ONLY",
-        help="Enforcement mode for integrated services (default: INSPECT_ONLY).",
+        default="INSPECT_AND_BLOCK",
+        help="Enforcement mode for integrated services (default: INSPECT_AND_BLOCK).",
     )
     parser.add_argument(
         "--no-cloud-logging",

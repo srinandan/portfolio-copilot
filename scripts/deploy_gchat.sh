@@ -15,7 +15,8 @@
 
 # Deploys the unmodified agent-harness Google Chat companion adapter (v0.9.1+)
 # as a private Cloud Run service speaking A2A v1.0 to portfolio-copilot-agent.
-# Reuses portfolio-copilot-frontend-sa by default so IAP and 3LO sessions align.
+# Uses a dedicated least-privilege portfolio-copilot-gchat-sa by default
+# (overridable via GCHAT_RUNTIME_SA), created idempotently when absent.
 #
 # Usage: ./scripts/deploy_gchat.sh [PROJECT_ID] [REGION]
 set -euo pipefail
@@ -39,7 +40,7 @@ GCHAT_SERVICE_NAME="${GCHAT_SERVICE_NAME:-portfolio-copilot-gchat}"
 GCHAT_CHAT_PROJECT_ID="${GCHAT_CHAT_PROJECT_ID:-${PROJECT_ID}}"
 HARNESS_AR_REPO="${HARNESS_AR_REPO:-agent-harness}"
 HARNESS_TAG="${HARNESS_TAG:-v0.9.5}"
-GCHAT_RUNTIME_SA="${GCHAT_RUNTIME_SA:-portfolio-copilot-frontend-sa@${PROJECT_ID}.iam.gserviceaccount.com}"
+GCHAT_RUNTIME_SA="${GCHAT_RUNTIME_SA:-portfolio-copilot-gchat-sa@${PROJECT_ID}.iam.gserviceaccount.com}"
 
 A2A_TARGET_URL="${A2A_TARGET_URL:-}"
 A2A_IAP_AUDIENCE="${A2A_IAP_AUDIENCE:-}"
@@ -62,10 +63,29 @@ fi
 
 GCHAT_IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/${HARNESS_AR_REPO}/agent-harness-gchat:${HARNESS_TAG}"
 
-echo "==> [1/5] Verifying runtime service account ${GCHAT_RUNTIME_SA}"
+echo "==> [1/5] Ensuring dedicated least-privilege runtime SA ${GCHAT_RUNTIME_SA}"
 if ! gcloud iam service-accounts describe "${GCHAT_RUNTIME_SA}" --project="${PROJECT_ID}" >/dev/null 2>&1; then
-  echo "ERROR: Runtime service account ${GCHAT_RUNTIME_SA} does not exist in ${PROJECT_ID}." >&2
-  exit 1
+  if [[ "${GCHAT_RUNTIME_SA}" != *"@${PROJECT_ID}.iam.gserviceaccount.com" ]]; then
+    echo "ERROR: Runtime service account ${GCHAT_RUNTIME_SA} does not exist in ${PROJECT_ID} and is outside ${PROJECT_ID}.iam.gserviceaccount.com. Create it first." >&2
+    exit 1
+  fi
+  GCHAT_SA_NAME="${GCHAT_RUNTIME_SA%@*}"
+  if [[ -z "${GCHAT_SA_NAME}" || "${GCHAT_SA_NAME}" == *@* ]]; then
+    echo "ERROR: Invalid runtime service account email: ${GCHAT_RUNTIME_SA}" >&2
+    exit 1
+  fi
+  gcloud iam service-accounts create "${GCHAT_SA_NAME}" \
+    --project="${PROJECT_ID}" \
+    --display-name="Portfolio Copilot Google Chat Adapter" \
+    --description="Least-privilege runtime identity for the optional Google Chat companion adapter"
+  echo "    Waiting briefly for IAM propagation (re-run if a subsequent IAM binding hits eventual consistency)..."
+  for _ in 1 2 3 4 5 6; do
+    if [[ -n "$(gcloud iam service-accounts describe "${GCHAT_RUNTIME_SA}" --project="${PROJECT_ID}" --format='value(oauth2ClientId)' 2>/dev/null || true)" ]]; then
+      break
+    fi
+    sleep 2
+  done
+  sleep 5
 fi
 
 if [[ -z "${A2A_TARGET_URL}" ]]; then
@@ -89,6 +109,10 @@ if [[ "${IAP_ENABLED}" == "true" || "${BRAIN_IAP}" == "true" ]]; then
   ADAPTER_CLIENT_ID="$(gcloud iam service-accounts describe "${GCHAT_RUNTIME_SA}" \
     --project="${PROJECT_ID}" \
     --format='value(oauth2ClientId)')"
+  if [[ -z "${ADAPTER_CLIENT_ID}" ]]; then
+    echo "ERROR: Could not resolve oauth2ClientId for ${GCHAT_RUNTIME_SA}." >&2
+    exit 1
+  fi
   if [[ -z "${A2A_IAP_AUDIENCE}" ]]; then
     A2A_IAP_AUDIENCE="${ADAPTER_CLIENT_ID}"
   fi
@@ -127,7 +151,7 @@ PY
     --service="${COPILOT_SERVICE_NAME}" >/dev/null
   rm -f "${IAP_TMP}"
   IAP_TMP=""
-  echo "    Verified IAP access for ${GCHAT_RUNTIME_SA} (clientId=${ADAPTER_CLIENT_ID})"
+  echo "    Configured IAP access for ${GCHAT_RUNTIME_SA} (clientId=${ADAPTER_CLIENT_ID})"
 else
   A2A_USE_CLOUD_RUN_IAM="true"
   gcloud run services add-iam-policy-binding "${COPILOT_SERVICE_NAME}" \
