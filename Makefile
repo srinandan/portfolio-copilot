@@ -10,7 +10,7 @@ _COMMIT_SHA ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo local)
 
 export GOOGLE_CLOUD_PROJECT GOOGLE_CLOUD_LOCATION AGENT_REGISTRY_LOCATION DOCUMENT_AI_LOCATION DOCUMENT_AI_PROCESSOR_ID _COMMIT_SHA
 
-.PHONY: help install deploy deploy-frontend deploy-mcp deploy-copilot-agent bind-copilot-agent deploy-reviewer-agent bind-reviewer-agent deploy-gchat configure-gchat register-skills register-mcp setup-mcp-sa setup-kms setup-documentai setup-model-armor setup-all load-testdata local-frontend local-server local-ui local-mcp test test-go test-frontend lint license-check license-fix check
+.PHONY: help install deploy deploy-frontend deploy-mcp deploy-copilot-agent bind-copilot-agent deploy-reviewer-agent bind-reviewer-agent deploy-gchat configure-gchat register-skills register-mcp setup-mcp-sa setup-kms setup-documentai setup-model-armor setup-all load-testdata local-frontend local-server local-ui local-mcp test test-go test-frontend test-scripts lint license-check license-fix check
 
 help:
 	@echo "Portfolio Copilot Makefile"
@@ -22,7 +22,7 @@ help:
 	@echo "  make local-mcp                - Run read-only Go MCP server locally on :8081"
 	@echo ""
 	@echo "Testing & Linting:"
-	@echo "  make test                     - Run test suites across Go (cmd, pkg, frontend/server) and Vue"
+	@echo "  make test                     - Run test suites across Go (cmd, pkg, frontend/server), Vue, and Python scripts"
 	@echo "  make lint                     - Run schema-sync, gofmt check, go vet, and golangci-lint (if installed)"
 	@echo "  make license-check            - Check Apache 2.0 license headers via addlicense"
 	@echo "  make license-fix              - Add missing Apache 2.0 license headers via addlicense"
@@ -113,15 +113,16 @@ setup-all:
 load-testdata:
 	./scripts/load_test_data.sh "$(GOOGLE_CLOUD_PROJECT)" "$(GOOGLE_CLOUD_LOCATION)"
 
-# frontend/server's Go tests run under `test-frontend`; scope this to shared Go
-# libraries and binaries so `make test` doesn't run frontend/server twice.
 test-go:
-	go test ./pkg/... ./cmd/... -cover
+	go test -race -cover ./pkg/... ./cmd/... ./frontend/server/...
 
 test-frontend:
-	$(MAKE) -C frontend test
+	$(MAKE) -C frontend test-ui
 
-test: test-go test-frontend
+test-scripts:
+	python3 -m unittest discover -s scripts -p 'test_*.py' -v
+
+test: test-go test-frontend test-scripts
 
 lint:
 	./scripts/sync-schemas.sh --check

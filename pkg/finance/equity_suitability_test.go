@@ -61,14 +61,14 @@ func mockFundamentals(price float64) *contracts.FundamentalsSnapshot {
 func TestAssessEquity(t *testing.T) {
 	t.Run("overvalued mock snapshot at 225", func(t *testing.T) {
 		a := AssessEquity(mockFundamentals(225.0), DefaultAssumptions())
+		if a.DCF == nil || a.Quality == nil || a.Multiples == nil {
+			t.Fatalf("expected DCF, Quality, and Multiples populated (verdict=%s)", a.ValuationVerdict)
+		}
 		if a.ValuationVerdict != contracts.ValuationVerdictOvervalued {
 			t.Fatalf("expected overvalued at $225, got %s (upside=%v)", a.ValuationVerdict, a.DCF.UpsidePct)
 		}
 		if a.Confidence != contracts.ConfidenceHigh {
 			t.Errorf("expected high confidence for 3 periods, got %s", a.Confidence)
-		}
-		if a.DCF == nil || a.Quality == nil || a.Multiples == nil {
-			t.Fatal("expected DCF, Quality, and Multiples populated")
 		}
 		// FCF declined from 2022 to 2024 => CAGR clamped to 0.0 floor.
 		if a.DCF.FCFGrowthRate != 0.0 {
@@ -212,5 +212,28 @@ func TestRecommend(t *testing.T) {
 				t.Errorf("Conviction=%s, want %s", rec.Conviction, tc.wantConviction)
 			}
 		})
+	}
+}
+
+func TestRecommend_IgnoresInflatedTotal(t *testing.T) {
+	now := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+	ips := sampleIPS()
+	ips.Constraints.ConcentrationLimitPercent = 25
+	holdings := &contracts.HoldingsSnapshot{
+		UserID: "demo_user",
+		AsOf:   now,
+		Positions: []contracts.Position{
+			{Ticker: "AAPL", Quantity: 300, AssetClass: "US Equity", MarketValueUSD: 30000},
+			{Ticker: "BND", Quantity: 700, AssetClass: "Fixed Income", MarketValueUSD: 70000},
+		},
+		TotalValueUSD: fptr(10000000), // inflated 100x; actual sum is 100k
+	}
+	rec := Recommend(&contracts.EquityAssessment{
+		Ticker:           "AAPL",
+		ValuationVerdict: contracts.ValuationVerdictUndervalued,
+	}, ips, holdings, nil)
+	// Current weight should be ~30% (reconciled), not ~0.3% (inflated).
+	if rec.CurrentWeightPct < 29.9 || rec.CurrentWeightPct > 30.1 {
+		t.Fatalf("CurrentWeightPct = %.2f, want ~30.0 (reconciled total)", rec.CurrentWeightPct)
 	}
 }

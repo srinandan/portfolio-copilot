@@ -468,3 +468,58 @@ func TestRuleConcentrationLimit_ReconciledTotalAndDuplicateTickers(t *testing.T)
 		}
 	})
 }
+
+func TestRuleAllocationBandDirection_UnclassifiedAssetClass(t *testing.T) {
+	now := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+	ips := sampleIPS()
+	holdings := &contracts.HoldingsSnapshot{
+		UserID: "demo_user",
+		AsOf:   now,
+		Positions: []contracts.Position{
+			{Ticker: "IBIT", Quantity: 100, AssetClass: "Crypto", MarketValueUSD: 5000},
+			{Ticker: "VTI", Quantity: 500, AssetClass: "US Equity", MarketValueUSD: 60000},
+			{Ticker: "BND", Quantity: 350, AssetClass: "Fixed Income", MarketValueUSD: 35000},
+		},
+		TotalValueUSD: fptr(100000),
+	}
+	buyRes := RuleAllocationBandDirection(ReviewInput{
+		Action:   sampleAction("IBIT", contracts.ActionSideBuy, 1000),
+		IPS:      ips,
+		Holdings: holdings,
+	})
+	if buyRes.Passed {
+		t.Fatal("expected BUY of asset class outside IPS bands to fail closed")
+	}
+	sellRes := RuleAllocationBandDirection(ReviewInput{
+		Action:   sampleAction("IBIT", contracts.ActionSideSell, 1000),
+		IPS:      ips,
+		Holdings: holdings,
+	})
+	if !sellRes.Passed {
+		t.Fatalf("expected SELL of asset class outside IPS bands to pass, detail=%v", sellRes.Detail)
+	}
+}
+
+func TestComputeRequiresHumanApproval_IgnoresInflatedTotal(t *testing.T) {
+	now := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+	ips := sampleIPS()
+	ips.ApprovalRequiredAboveUSD = nil
+	ips.ApprovalRequiredAbovePercent = fptr(5.0)
+	holdings := &contracts.HoldingsSnapshot{
+		UserID: "demo_user",
+		AsOf:   now,
+		Positions: []contracts.Position{
+			{Ticker: "VTI", Quantity: 600, AssetClass: "US Equity", MarketValueUSD: 60000},
+			{Ticker: "BND", Quantity: 400, AssetClass: "Fixed Income", MarketValueUSD: 40000},
+		},
+		TotalValueUSD: fptr(10000000), // inflated 100x; actual sum is 100k
+	}
+	// $10k trade is 10% of reconciled $100k (> 5%), even though 0.1% of inflated $10M.
+	if !ComputeRequiresHumanApproval(ReviewInput{
+		Action:   sampleAction("BND", contracts.ActionSideBuy, 10000),
+		IPS:      ips,
+		Holdings: holdings,
+	}, true) {
+		t.Fatal("expected ComputeRequiresHumanApproval to use reconciled total and require approval")
+	}
+}

@@ -55,6 +55,10 @@ const (
 	ActionStatusFailed          ActionStatus = "failed"
 )
 
+// DefaultPendingActionTTL bounds how long a pending_approval ProposedAction
+// remains eligible for human approval or edit before requiring a fresh draft.
+const DefaultPendingActionTTL = 15 * time.Minute
+
 // IPSVersionRef refers to a specific version of an InvestmentPolicyStatement.
 type IPSVersionRef struct {
 	IPSID   string `json:"ips_id" firestore:"ips_id"`

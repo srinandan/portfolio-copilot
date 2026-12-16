@@ -147,8 +147,8 @@ func TestSECEdgarClient(t *testing.T) {
 	if _, _, err := client.ResolveCIK(context.Background(), "AAPL"); err != nil {
 		t.Fatalf("second ResolveCIK failed: %v", err)
 	}
-	if atomic.LoadInt32(&tickerHits) != 1 {
-		t.Errorf("expected ticker map cached after 1 fetch, got %d", tickerHits)
+	if hits := atomic.LoadInt32(&tickerHits); hits != 1 {
+		t.Errorf("expected ticker map cached after 1 fetch, got %d", hits)
 	}
 
 	if _, err := prov.GetFundamentals(context.Background(), "UNKNOWN"); err == nil {

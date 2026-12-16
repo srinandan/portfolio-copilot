@@ -101,7 +101,7 @@ func (s *Server) HandleApplyOnboarding(ctx *gin.Context) {
 
 	if err := s.Store.UpdateIPS(reqCtx, artifacts.IPS); err != nil {
 		slog.ErrorContext(reqCtx, "failed to persist IPS", "user_id", validUID, "error", err)
-		ctx.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("apply_failed: %v", err)})
+		ctx.JSON(http.StatusInternalServerError, gin.H{"error": "apply_failed: failed to persist IPS"})
 		return
 	}
 	if artifacts.AuditEntry != nil && artifacts.AuditEntry.RelatedIPSVersion != nil {
@@ -109,12 +109,12 @@ func (s *Server) HandleApplyOnboarding(ctx *gin.Context) {
 	}
 	if err := s.Store.SetLiabilities(reqCtx, validUID, artifacts.Liabilities); err != nil {
 		slog.ErrorContext(reqCtx, "failed to persist liabilities", "user_id", validUID, "error", err)
-		ctx.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("apply_failed: %v", err)})
+		ctx.JSON(http.StatusInternalServerError, gin.H{"error": "apply_failed: failed to persist liabilities"})
 		return
 	}
 	if err := s.Store.AppendAuditLog(reqCtx, artifacts.AuditEntry); err != nil {
 		slog.ErrorContext(reqCtx, "failed to append onboarding audit log", "user_id", validUID, "error", err)
-		ctx.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("apply_failed: %v", err)})
+		ctx.JSON(http.StatusInternalServerError, gin.H{"error": "apply_failed: failed to record audit log"})
 		return
 	}
 

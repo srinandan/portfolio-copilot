@@ -31,6 +31,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -40,6 +41,7 @@ import (
 
 const (
 	authCallbackCSRFCookie = "pc_auth_csrf"
+	authCallbackCSRFTTL    = 10 * time.Minute
 	authResumeCookie       = "pc_auth_resume"
 	maxAuthResumeCookieLen = 3500
 	authResumeTTL          = 120 * time.Second
@@ -257,6 +259,59 @@ func isHTTPS(r *http.Request) bool {
 	return r.TLS != nil || strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https")
 }
 
+// authCSRFCookieSpec uses the __Host- prefix on HTTPS (requiring Secure=true,
+// Path="/", and no Domain per RFC 6265bis) to prevent sibling-subdomain cookie
+// tossing, while staying usable on plain HTTP localhost in development.
+func authCSRFCookieSpec(r *http.Request) (name, cookiePath string, secure bool) {
+	if isHTTPS(r) {
+		return "__Host-" + authCallbackCSRFCookie, "/", true
+	}
+	return authCallbackCSRFCookie, "/auth/callback", false
+}
+
+func (s *Server) authCSRFSigningKey() []byte {
+	base := getFallbackAuthResumeKey()
+	if s != nil && len(s.ReviewerScopeKey) > 0 {
+		base = s.ReviewerScopeKey
+	}
+	mac := hmac.New(sha256.New, base)
+	mac.Write([]byte("pc_auth_csrf_v1"))
+	return mac.Sum(nil)
+}
+
+func signAuthCSRFToken(key []byte, userID, nonce string, expiresAt time.Time) string {
+	expStr := strconv.FormatInt(expiresAt.UTC().Unix(), 10)
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(userID))
+	mac.Write([]byte{0})
+	mac.Write([]byte(nonce))
+	mac.Write([]byte{0})
+	mac.Write([]byte(expStr))
+	return nonce + "." + expStr + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+func verifyAuthCSRFToken(key []byte, userID, token string, now time.Time) bool {
+	parts := strings.Split(strings.TrimSpace(token), ".")
+	if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
+		return false
+	}
+	expUnix, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil || now.UTC().Unix() > expUnix {
+		return false
+	}
+	gotMAC, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil {
+		return false
+	}
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(userID))
+	mac.Write([]byte{0})
+	mac.Write([]byte(parts[0]))
+	mac.Write([]byte{0})
+	mac.Write([]byte(parts[1]))
+	return hmac.Equal(gotMAC, mac.Sum(nil))
+}
+
 type authCallbackConfirmData struct {
 	TargetLabel           string
 	CSRFToken             string
@@ -361,20 +416,22 @@ func (s *Server) HandleAuthCallbackGet(ctx *gin.Context) {
 		return
 	}
 
-	csrfToken, err := generateAuthCSRFToken()
+	csrfNonce, err := generateAuthCSRFToken()
 	if err != nil {
 		renderAuthCallbackError(ctx, http.StatusInternalServerError, "Failed to initialize confirmation token. Please try again.")
 		return
 	}
+	csrfToken := signAuthCSRFToken(s.authCSRFSigningKey(), caller.UserID, csrfNonce, time.Now().UTC().Add(authCallbackCSRFTTL))
+	csrfCookieName, csrfCookiePath, csrfSecure := authCSRFCookieSpec(ctx.Request)
 
 	//nolint:gosec // G124: Secure is derived dynamically via isHTTPS so Cloud Run enforces Secure=true while localhost HTTP dev remains usable.
 	http.SetCookie(ctx.Writer, &http.Cookie{
-		Name:     authCallbackCSRFCookie,
+		Name:     csrfCookieName,
 		Value:    csrfToken,
-		Path:     "/auth/callback",
-		MaxAge:   600,
+		Path:     csrfCookiePath,
+		MaxAge:   int(authCallbackCSRFTTL.Seconds()),
 		HttpOnly: true,
-		Secure:   isHTTPS(ctx.Request),
+		Secure:   csrfSecure,
 		SameSite: http.SameSiteLaxMode,
 	})
 
@@ -413,21 +470,24 @@ func (s *Server) HandleAuthCallbackPost(ctx *gin.Context) {
 		return
 	}
 
-	csrfCookie, err := ctx.Request.Cookie(authCallbackCSRFCookie)
+	csrfCookieName, csrfCookiePath, csrfSecure := authCSRFCookieSpec(ctx.Request)
+	csrfCookie, err := ctx.Request.Cookie(csrfCookieName)
 	formCSRF := strings.TrimSpace(ctx.Request.PostFormValue("csrf_token"))
-	if err != nil || csrfCookie.Value == "" || formCSRF == "" || subtle.ConstantTimeCompare([]byte(csrfCookie.Value), []byte(formCSRF)) != 1 {
+	if err != nil || csrfCookie.Value == "" || formCSRF == "" ||
+		subtle.ConstantTimeCompare([]byte(csrfCookie.Value), []byte(formCSRF)) != 1 ||
+		!verifyAuthCSRFToken(s.authCSRFSigningKey(), caller.UserID, formCSRF, time.Now().UTC()) {
 		renderAuthCallbackError(ctx, http.StatusForbidden, "Invalid or expired confirmation token. Please return to Portfolio Copilot and start authorization again.")
 		return
 	}
 
 	//nolint:gosec // G124: Secure is derived dynamically via isHTTPS so Cloud Run enforces Secure=true while localhost HTTP dev remains usable.
 	http.SetCookie(ctx.Writer, &http.Cookie{
-		Name:     authCallbackCSRFCookie,
+		Name:     csrfCookieName,
 		Value:    "",
-		Path:     "/auth/callback",
+		Path:     csrfCookiePath,
 		MaxAge:   -1,
 		HttpOnly: true,
-		Secure:   isHTTPS(ctx.Request),
+		Secure:   csrfSecure,
 		SameSite: http.SameSiteLaxMode,
 	})
 

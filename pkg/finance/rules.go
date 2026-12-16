@@ -161,6 +161,14 @@ func RuleAllocationBandDirection(inp ReviewInput) contracts.RuleResult {
 	drift := CalculateDrift(inp.Holdings, inp.IPS)
 	band := findDriftBand(&drift, assetClass)
 	if band == nil {
+		if len(inp.IPS.TargetAllocation) > 0 && inp.Action.Side == contracts.ActionSideBuy {
+			return contracts.RuleResult{
+				RuleID:      id,
+				Description: desc,
+				Passed:      false,
+				Detail:      strPtr(fmt.Sprintf("Asset class %s is not in IPS target allocation bands; allocation band direction fails closed for unclassified buys.", assetClass)),
+			}
+		}
 		return contracts.RuleResult{
 			RuleID:      id,
 			Description: desc,
@@ -318,7 +326,7 @@ func ComputeRequiresHumanApproval(inp ReviewInput, overallPass bool) bool {
 		return true
 	}
 	if inp.IPS.ApprovalRequiredAbovePercent != nil {
-		total := portfolioTotalValue(inp.Holdings)
+		total, _, _, _ := computeReconciledTotals(inp.Holdings)
 		if total > 0 && (tradeVal/total*100.0) > *inp.IPS.ApprovalRequiredAbovePercent {
 			return true
 		}

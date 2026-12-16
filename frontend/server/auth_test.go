@@ -63,15 +63,19 @@ func TestIAPIdentityMiddlewareAndTenantIsolation(t *testing.T) {
 			Positions:     []contracts.Position{{Ticker: "VTI", Quantity: 100}},
 		}
 
-		srv := &Server{Store: ms, RequireIAP: true}
+		stubTestIAPJWT(t, testIAPAudience, map[string]testIAPUser{
+			"jwt-user-a": {sub: "accounts.google.com:107691503500061507151", email: "user-a@example.com"},
+			"jwt-user-b": {sub: "accounts.google.com:200000000000000000002", email: "user-b@example.com"},
+		})
+
+		srv := &Server{Store: ms, RequireIAP: true, IAPJWTAudience: testIAPAudience}
 		r := gin.New()
-		api := r.Group("/api", IAPIdentityMiddleware(true, ""))
+		api := r.Group("/api", IAPIdentityMiddleware(true, testIAPAudience))
 		api.GET("/holdings", srv.HandleGetHoldings)
 
 		// Even when caller explicitly asks for ?user_id=seed_sa_001, IAP sub takes precedence.
 		req := httptest.NewRequest(http.MethodGet, "/api/holdings?user_id=seed_sa_001", nil)
-		req.Header.Set("X-Goog-Authenticated-User-ID", "accounts.google.com:107691503500061507151")
-		req.Header.Set("X-Goog-Authenticated-User-Email", "accounts.google.com:user-a@example.com")
+		req.Header.Set("X-Goog-IAP-JWT-Assertion", "jwt-user-a")
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
 
@@ -88,8 +92,7 @@ func TestIAPIdentityMiddlewareAndTenantIsolation(t *testing.T) {
 
 		// A second IAP user with no stored data receives an honest empty state (zero leakage).
 		req2 := httptest.NewRequest(http.MethodGet, "/api/holdings?user_id=107691503500061507151", nil)
-		req2.Header.Set("X-Goog-Authenticated-User-ID", "accounts.google.com:200000000000000000002")
-		req2.Header.Set("X-Goog-Authenticated-User-Email", "accounts.google.com:user-b@example.com")
+		req2.Header.Set("X-Goog-IAP-JWT-Assertion", "jwt-user-b")
 		w2 := httptest.NewRecorder()
 		r.ServeHTTP(w2, req2)
 
@@ -207,9 +210,12 @@ func TestIAPIdentityMiddlewareAndTenantIsolation(t *testing.T) {
 			OrderType: contracts.OrderTypeMarket,
 			Status:    contracts.ActionStatusPendingApproval,
 		}
-		srv := &Server{Store: ms, RequireIAP: true}
+		stubTestIAPJWT(t, testIAPAudience, map[string]testIAPUser{
+			"jwt-attacker": {sub: "accounts.google.com:2222222222", email: "attacker@example.com"},
+		})
+		srv := &Server{Store: ms, RequireIAP: true, IAPJWTAudience: testIAPAudience}
 		r := gin.New()
-		api := r.Group("/api", IAPIdentityMiddleware(true, ""))
+		api := r.Group("/api", IAPIdentityMiddleware(true, testIAPAudience))
 		api.POST("/plan/resume", func(c *gin.Context) {
 			var req PlanRequest
 			if err := c.ShouldBindJSON(&req); err != nil {
@@ -222,13 +228,12 @@ func TestIAPIdentityMiddlewareAndTenantIsolation(t *testing.T) {
 		body := `{"user_id":"1111111111","interrupt_id":"act-user-a","payload":{"decision":"approve"}}`
 		req := httptest.NewRequest(http.MethodPost, "/api/plan/resume", bytes.NewBufferString(body))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-Goog-Authenticated-User-ID", "accounts.google.com:2222222222")
-		req.Header.Set("X-Goog-Authenticated-User-Email", "accounts.google.com:attacker@example.com")
+		req.Header.Set("X-Goog-IAP-JWT-Assertion", "jwt-attacker")
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
 
-		if !strings.Contains(w.Body.String(), "does not belong to the authenticated user") {
-			t.Fatalf("expected ownership rejection SSE error, got: %s", w.Body.String())
+		if !strings.Contains(w.Body.String(), errProposedActionNotFound) || strings.Contains(w.Body.String(), "does not belong") {
+			t.Fatalf("expected uniform not-found SSE error, got: %s", w.Body.String())
 		}
 		if ms.proposedActions["act-user-a"].Status != contracts.ActionStatusPendingApproval {
 			t.Fatalf("action status mutated by non-owner: %s", ms.proposedActions["act-user-a"].Status)

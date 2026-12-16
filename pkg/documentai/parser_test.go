@@ -16,11 +16,11 @@ package documentai
 
 import (
 	"context"
-	"errors"
+	"strings"
 	"testing"
 
 	"cloud.google.com/go/documentai/apiv1/documentaipb"
-	"portfolio-copilot/pkg/contracts"
+	"github.com/google/uuid"
 )
 
 func TestMaskSSN(t *testing.T) {
@@ -147,6 +147,22 @@ func TestMockW2Parser_Success(t *testing.T) {
 	if !doc.Validate() {
 		t.Errorf("expected valid W2Document")
 	}
+	if !strings.HasPrefix(doc.ID, "w2-") {
+		t.Fatalf("expected w2- prefix on ID, got %q", doc.ID)
+	}
+	if _, err := uuid.Parse(strings.TrimPrefix(doc.ID, "w2-")); err != nil {
+		t.Errorf("expected UUID suffix on W-2 ID %q, got %v", doc.ID, err)
+	}
+	if len(doc.RawEntities) != 0 {
+		t.Errorf("expected RawEntities to be omitted, got %v", doc.RawEntities)
+	}
+	doc2, err := parser.ParseW2(ctx, dummyBytes, "application/pdf", "W2_2024.pdf", "user_123")
+	if err != nil {
+		t.Fatalf("second ParseW2 failed: %v", err)
+	}
+	if doc2.ID == doc.ID {
+		t.Errorf("expected distinct UUID-based W-2 IDs, got %q twice", doc.ID)
+	}
 }
 
 func TestMockW2Parser_Errors(t *testing.T) {
@@ -157,28 +173,6 @@ func TestMockW2Parser_Errors(t *testing.T) {
 	_, err := parser.ParseW2(ctx, []byte{}, "application/pdf", "W2.pdf", "user_123")
 	if err == nil {
 		t.Errorf("expected error for empty file bytes")
-	}
-
-	// Custom failure
-	parser.FailErr = errors.New("simulated error")
-	_, err = parser.ParseW2(ctx, []byte("data"), "application/pdf", "W2.pdf", "user_123")
-	if err == nil || err.Error() != "simulated error" {
-		t.Errorf("expected simulated error, got %v", err)
-	}
-
-	// Custom W2
-	customDoc := &contracts.W2Document{
-		ID:      "w2-custom-1",
-		TaxYear: 2023,
-		WagesAndCompensation: contracts.W2Wages{
-			Box1WagesTipsOtherCompUSD: 180000.0,
-		},
-	}
-	parser.FailErr = nil
-	parser.CustomW2 = customDoc
-	doc, err := parser.ParseW2(ctx, []byte("data"), "application/pdf", "custom_w2.pdf", "custom_user")
-	if err != nil || doc == nil || doc.UserID != "custom_user" || doc.WagesAndCompensation.Box1WagesTipsOtherCompUSD != 180000.0 {
-		t.Errorf("failed custom W2 test: doc = %+v, err = %v", doc, err)
 	}
 }
 

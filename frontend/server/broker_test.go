@@ -24,7 +24,6 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
-	"portfolio-copilot/pkg/alpaca"
 	"portfolio-copilot/pkg/contracts"
 )
 
@@ -138,6 +137,9 @@ func TestAlpacaBrokerEndpoints_ErrorPaths(t *testing.T) {
 		if w.Code != http.StatusBadRequest {
 			t.Fatalf("status = %d, want 400; body=%s", w.Code, w.Body.String())
 		}
+		if strings.Contains(w.Body.String(), "status 401") {
+			t.Fatalf("expected sanitized broker verification error, got %s", w.Body.String())
+		}
 		if len(ms.brokerCreds) != 0 {
 			t.Fatal("invalid credentials must not be persisted")
 		}
@@ -191,6 +193,4 @@ func TestAlpacaBrokerEndpoints_ErrorPaths(t *testing.T) {
 			t.Fatal("expected cross-user ciphertext replay to fail AAD check")
 		}
 	})
-
-	_ = alpaca.Credentials{}
 }

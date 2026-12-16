@@ -41,7 +41,7 @@ Do **not** copy or fork `agent-harness` Go code into this repository. Follow the
 ## Build and Test
 
 ```bash
-# Full verification (schema sync, go vet, all Go tests, all Vue tests)
+# Full verification (schema sync, go vet, all Go, Vue, and Python script tests)
 DOCUMENT_AI_PROCESSOR_ID=none make check
 
 # Linting only (schema sync and go vet) - must pass before pushing
@@ -49,10 +49,13 @@ DOCUMENT_AI_PROCESSOR_ID=none make lint
 
 # Go packages and binaries
 go build ./...
-go test ./pkg/... ./cmd/... ./frontend/server/... -cover
+go test -race ./pkg/... ./cmd/... ./frontend/server/... -cover
 
 # Frontend UI (Vue and TypeScript)
 cd frontend && npm run build && npm run test -- --coverage
+
+# Python helper scripts (stdlib unittest)
+python3 -m unittest discover -s scripts -p 'test_*.py' -v
 ```
 
 ## Branching and PR Workflow
@@ -67,6 +70,7 @@ Run local verification before pushing a branch or opening a PR:
 
 ```bash
 DOCUMENT_AI_PROCESSOR_ID=none make check
+go build ./...
 cd frontend && npm run build
 ```
 
