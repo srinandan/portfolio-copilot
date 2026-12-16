@@ -332,10 +332,11 @@ func TestHandlePlanA2A_ExtractsAndStagesHITLProposal(t *testing.T) {
 
 func TestHandlePlanA2A_AuthRequiredAndErrors(t *testing.T) {
 	tests := []struct {
-		name        string
-		handler     http.HandlerFunc
-		tokenErr    error
-		wantContain string
+		name           string
+		handler        http.HandlerFunc
+		tokenErr       error
+		wantContain    string
+		wantNotContain string
 	}{
 		{
 			name: "auth required consent URL",
@@ -357,22 +358,25 @@ func TestHandlePlanA2A_AuthRequiredAndErrors(t *testing.T) {
 			name: "jsonrpc error frame",
 			handler: func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "text/event-stream")
-				_, _ = fmt.Fprint(w, `data: {"jsonrpc":"2.0","id":"1","error":{"code":-32000,"message":"internal error"}}`+"\n\n")
+				_, _ = fmt.Fprint(w, `data: {"jsonrpc":"2.0","id":"1","error":{"code":-32000,"message":"secret stack trace"}}`+"\n\n")
 			},
-			wantContain: "internal error",
+			wantContain:    "agent returned an error",
+			wantNotContain: "secret stack trace",
 		},
 		{
 			name: "HTTP 502 from agent",
 			handler: func(w http.ResponseWriter, r *http.Request) {
-				http.Error(w, "upstream unavailable", http.StatusBadGateway)
+				http.Error(w, "upstream unavailable secret body", http.StatusBadGateway)
 			},
-			wantContain: "agent returned 502",
+			wantContain:    "agent returned 502",
+			wantNotContain: "secret body",
 		},
 		{
-			name:        "token mint failure",
-			handler:     func(w http.ResponseWriter, r *http.Request) {},
-			tokenErr:    errors.New("metadata server unreachable"),
-			wantContain: "metadata server unreachable",
+			name:           "token mint failure",
+			handler:        func(w http.ResponseWriter, r *http.Request) {},
+			tokenErr:       errors.New("metadata server unreachable"),
+			wantContain:    "agent service is unavailable",
+			wantNotContain: "metadata server unreachable",
 		},
 	}
 
@@ -403,7 +407,91 @@ func TestHandlePlanA2A_AuthRequiredAndErrors(t *testing.T) {
 			if !strings.Contains(w.Body.String(), tc.wantContain) {
 				t.Fatalf("response %q did not contain %q", w.Body.String(), tc.wantContain)
 			}
+			if tc.wantNotContain != "" && strings.Contains(w.Body.String(), tc.wantNotContain) {
+				t.Fatalf("response %q unexpectedly leaked %q", w.Body.String(), tc.wantNotContain)
+			}
 		})
+	}
+}
+
+func TestValidateConsentURL(t *testing.T) {
+	valid := []string{
+		"https://accounts.google.com/o/oauth2/v2/auth?state=abc",
+		"HTTPS://accounts.google.com:443/o/oauth2/consent",
+		"  https://idp.example.com:8443/authorize  ",
+		"https://[2001:4860:4860::8888]/auth",
+	}
+	for _, raw := range valid {
+		got, ok := validateConsentURL(raw)
+		if !ok || got != strings.TrimSpace(raw) {
+			t.Errorf("validateConsentURL(%q) = (%q, %v), want valid", raw, got, ok)
+		}
+	}
+
+	invalid := []string{
+		"",
+		"   ",
+		"http://accounts.google.com/o/oauth2/auth",
+		"javascript:alert(1)",
+		"data:text/html,<script>alert(1)</script>",
+		"//accounts.google.com/auth",
+		"https://",
+		"https:///path",
+		"https://:443/path",
+		"https:opaque",
+		"https://user:pass@accounts.google.com/auth",
+		"https://user@accounts.google.com/auth",
+		"https://localhost/auth",
+		"https://sub.localhost/auth",
+		"https://127.0.0.1/auth",
+		"https://127.0.0.2:8443/auth",
+		"https://[::1]/auth",
+		"https://[::ffff:127.0.0.1]/auth",
+		"https://10.0.0.1/auth",
+		"https://172.16.0.1/auth",
+		"https://192.168.1.1/auth",
+		"https://169.254.169.254/latest/meta-data/",
+		"https://[::ffff:169.254.169.254]/auth",
+		"https://[fe80::1]/auth",
+		"https://[fe80::1%25eth0]/auth",
+		"https://[fc00::1]/auth",
+		"https://[fd12:3456::1]/auth",
+		"https://0.0.0.0/auth",
+		"https://[::]/auth",
+		"https://224.0.0.1/auth",
+		"https://[ff02::1]/auth",
+	}
+	for _, raw := range invalid {
+		if got, ok := validateConsentURL(raw); ok {
+			t.Errorf("validateConsentURL(%q) = (%q, true), want rejected", raw, got)
+		}
+	}
+}
+
+func TestHandlePlanA2A_RejectsInvalidConsentURL(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, `data: {"jsonrpc":"2.0","id":"1","result":{"statusUpdate":{"taskId":"t1","contextId":"s1","status":{"state":"TASK_STATE_AUTH_REQUIRED"},"metadata":{"auth_required":{"server_name":"mcp","uid":"uid-bad","consent_nonce":"n-bad","consent_url":"javascript:alert(1)"}}}}}`+"\n\n")
+	}))
+	defer ts.Close()
+
+	agentClient := &A2AClient{baseURL: ts.URL, authMode: "none", httpClient: ts.Client()}
+	srv := &Server{Store: newMockStore(), Agent: agentClient}
+	r := newTestA2ARouter(srv)
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/plan", bytes.NewBufferString(`{"user_id":"demo_user","message":"hello"}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+
+	body := w.Body.String()
+	if !strings.Contains(body, "invalid consent URL") {
+		t.Fatalf("expected invalid consent URL SSE error, got %q", body)
+	}
+	if strings.Contains(body, `"kind":"auth_required"`) || strings.Contains(body, "javascript:alert") {
+		t.Fatalf("unexpected auth_required or raw consent URL in SSE output: %q", body)
+	}
+	if _, _, ok := agentClient.lookupPendingConsent("demo_user", "uid-bad", ""); ok {
+		t.Fatal("pending consent must not be recorded when consent_url is invalid")
 	}
 }
 
@@ -422,10 +510,15 @@ func TestHandlePlanA2A_SessionOwnerIsolation(t *testing.T) {
 	}))
 	defer fakeAgent.Close()
 
+	stubTestIAPJWT(t, testIAPAudience, map[string]testIAPUser{
+		"jwt-user-a": {sub: "accounts.google.com:111111111111111111111"},
+		"jwt-user-b": {sub: "accounts.google.com:222222222222222222222"},
+	})
 	srv := &Server{
-		Store:      newMockStore(),
-		RequireIAP: true,
-		Agent:      &A2AClient{baseURL: fakeAgent.URL, authMode: "none", httpClient: fakeAgent.Client()},
+		Store:          newMockStore(),
+		RequireIAP:     true,
+		IAPJWTAudience: testIAPAudience,
+		Agent:          &A2AClient{baseURL: fakeAgent.URL, authMode: "none", httpClient: fakeAgent.Client()},
 	}
 	r := newTestA2ARouter(srv)
 
@@ -433,7 +526,7 @@ func TestHandlePlanA2A_SessionOwnerIsolation(t *testing.T) {
 	wA := httptest.NewRecorder()
 	reqA := httptest.NewRequest(http.MethodPost, "/api/plan", strings.NewReader(`{"message":"Hello"}`))
 	reqA.Header.Set("Content-Type", "application/json")
-	reqA.Header.Set("X-Goog-Authenticated-User-ID", "accounts.google.com:111111111111111111111")
+	reqA.Header.Set("X-Goog-IAP-JWT-Assertion", "jwt-user-a")
 	r.ServeHTTP(wA, reqA)
 	if wA.Code != http.StatusOK {
 		t.Fatalf("User A status = %d, want 200", wA.Code)
@@ -443,7 +536,7 @@ func TestHandlePlanA2A_SessionOwnerIsolation(t *testing.T) {
 	wB := httptest.NewRecorder()
 	reqB := httptest.NewRequest(http.MethodPost, "/api/plan", strings.NewReader(`{"session_id":"sess-owned-by-a","message":"Summarize prior chat"}`))
 	reqB.Header.Set("Content-Type", "application/json")
-	reqB.Header.Set("X-Goog-Authenticated-User-ID", "accounts.google.com:222222222222222222222")
+	reqB.Header.Set("X-Goog-IAP-JWT-Assertion", "jwt-user-b")
 	r.ServeHTTP(wB, reqB)
 	if wB.Code != http.StatusForbidden {
 		t.Fatalf("User B cross-session status = %d, want 403; body=%s", wB.Code, wB.Body.String())
@@ -453,7 +546,7 @@ func TestHandlePlanA2A_SessionOwnerIsolation(t *testing.T) {
 	wBGuess := httptest.NewRecorder()
 	reqBGuess := httptest.NewRequest(http.MethodPost, "/api/plan", strings.NewReader(`{"session_id":"guessed-other-session","message":"Probe"}`))
 	reqBGuess.Header.Set("Content-Type", "application/json")
-	reqBGuess.Header.Set("X-Goog-Authenticated-User-ID", "accounts.google.com:222222222222222222222")
+	reqBGuess.Header.Set("X-Goog-IAP-JWT-Assertion", "jwt-user-b")
 	r.ServeHTTP(wBGuess, reqBGuess)
 	if wBGuess.Code != http.StatusOK {
 		t.Fatalf("User B guessed session status = %d, want 200", wBGuess.Code)

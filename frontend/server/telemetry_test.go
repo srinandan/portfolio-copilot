@@ -37,6 +37,8 @@ import (
 )
 
 func TestInitTracing_DisabledIsNoopButPropagates(t *testing.T) {
+	prevProp := otel.GetTextMapPropagator()
+	t.Cleanup(func() { otel.SetTextMapPropagator(prevProp) })
 	t.Setenv("OTEL_TRACES_ENABLED", "false")
 	shutdown, replayTP, err := InitTracing(context.Background())
 	if err != nil {

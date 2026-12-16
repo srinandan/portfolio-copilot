@@ -256,7 +256,9 @@ func (c *A2AClient) invokeReviewer(ctx context.Context, userID string, action *c
 
 	if resp.StatusCode >= 400 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, "", fmt.Errorf("reviewer returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		slog.ErrorContext(ctx, "reviewer returned error status",
+			"status", resp.StatusCode, "body", strings.TrimSpace(string(body)))
+		return nil, "", fmt.Errorf("reviewer returned HTTP %d", resp.StatusCode)
 	}
 
 	var (
@@ -356,6 +358,12 @@ func (c *A2AClient) invokeReviewer(ctx context.Context, userID string, action *c
 func (s *Server) reviewProposedAction(ctx context.Context, ginCtx *gin.Context, userID string, action *contracts.ProposedAction) *contracts.ReviewerVerdict {
 	det := s.buildDeterministicVerdict(ctx, userID, action)
 	if s.Reviewer == nil {
+		if s.RequireIAP {
+			slog.ErrorContext(ctx, "independent reviewer URL is not configured in IAP mode; failing closed", "action_id", action.ActionID)
+			merged := mergeReviewerVerdicts(action, det, nil, fmt.Errorf("independent reviewer service is not configured"))
+			s.appendReviewAudit(ctx, userID, action, merged, "")
+			return merged
+		}
 		if det == nil {
 			detail := "Active IPS or holdings unavailable for deterministic compliance verification"
 			det = &contracts.ReviewerVerdict{

@@ -9,7 +9,7 @@ This guide walks through deploying the four Cloud Run services (`portfolio-copil
 - Node.js 24+ and `npm` for the Vue 3 SPA.
 - Local utilities: `jq`, `envsubst` (`gettext`), and `python3`.
 - Base agent runtime images published to Artifact Registry in your project from [`srinandan/agent-harness`](https://github.com/srinandan/agent-harness).
-- A passive GEAP ReasoningEngine (`agent-harness-state` or `portfolio-copilot-state`) and Model Armor template (`agent-harness`) provisioned in `${REGION}`.
+- A passive GEAP ReasoningEngine (`agent-harness-state` or `portfolio-copilot-state`) provisioned in `${REGION}` (the self-contained `portfolio-copilot` Model Armor template is provisioned below by `make setup-all` / `scripts/setup_model_armor.sh`).
 
 > **Cloudtop note:** If you run `gcloud` from a Corp Cloudtop with Certificate Based Access (CBA), direct `curl` calls require an ADC token (`gcloud auth application-default print-access-token`). The deploy scripts fall back to ADC automatically. For `gcloud agent-identity auth-providers create`, export `CLOUDSDK_AUTH_ACCESS_TOKEN=$(gcloud auth application-default print-access-token)` if the default credential returns a CBA denial.
 

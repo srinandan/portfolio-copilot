@@ -169,20 +169,6 @@ func formatAsOf(t time.Time) string {
 	return t.Format(time.RFC3339)
 }
 
-func portfolioTotalValue(holdings *contracts.HoldingsSnapshot) float64 {
-	if holdings.TotalValueUSD != nil {
-		return *holdings.TotalValueUSD
-	}
-	var sum float64
-	for _, p := range holdings.Positions {
-		sum += p.MarketValueUSD
-	}
-	if holdings.CashUSD != nil {
-		sum += *holdings.CashUSD
-	}
-	return sum
-}
-
 func computeReconciledTotals(holdings *contracts.HoldingsSnapshot) (totalValue, netCash, computedTotal float64, mismatched bool) {
 	var cashAmount float64
 	if holdings.CashUSD != nil {
