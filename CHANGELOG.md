@@ -7,6 +7,30 @@ project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-16
+
+### Added
+- **Agent Harness `v0.9.6` & custom A2A v1.0 Agent Card templates (#448, #449):**
+  - Added endpoint-agnostic public and extended Agent Card templates under `agents/{copilot,reviewer}{,-extended}-agent-card.json`, wired `HARNESS_AGENT_CARD_FILE` and `HARNESS_EXTENDED_AGENT_CARD_FILE` in `deploy/Dockerfile.{copilot,reviewer}`, `deploy/service-{copilot,reviewer}.yaml.tmpl`, and `scripts/deploy_{copilot,reviewer}_agent.sh`, and documented them in `AGENTS.md`.
+  - Bumped `HARNESS_TAG` / `_HARNESS_TAG` from `v0.9.5` to `v0.9.6` across `deploy/cloudbuild.{copilot,reviewer}.yaml`, `deploy/Dockerfile.copilot`, and `scripts/deploy_{copilot_agent,reviewer_agent,gchat}.sh`.
+- **IAP `X-User-Assertion` forwarding and per-user agent scope (#452):**
+  - Added `FORWARD_USER_ASSERTION` and `WithUserAssertion` in the Go BFF (`frontend/server/`) to forward verified ES256 IAP assertions to `portfolio-copilot-agent` (never to `portfolio-reviewer-agent`) and partition Copilot sessions with `web:<userID>` scopes (paired with `agent-harness` `v0.9.6`).
+- **Out-of-band reviewer scope tokens (#455):**
+  - Moved the reviewer scope token from JSON-RPC tool arguments into the `X-Reviewer-Scope-Token` HTTP header (forwarded via `agent-harness` `v0.9.6` `forward_headers`), tightened claims (`aud`, `typ`, `action_id`, 3-tool allowlist, 2-minute TTL), and enforced a 32-byte minimum `ReviewerScopeKey` (`pkg/mcpserver/scope_token.go`, `frontend/server/reviewer.go`).
+
+### Changed
+- **Test suite reorganization and CI alignment (#459, #460, #461, #462):**
+  - Updated `.agent/skills/unit-testing/SKILL.md` (v0.3.0) and `code-coverage/SKILL.md`, aligned `Makefile`, `frontend/Makefile`, and `AGENTS.md` (`-race -cover`, `./frontend/server/...` in `test-go`, conditional `npm ci` in `test-ui`, and `test-scripts`), added the `Python scripts` CI job, tightened `ci.yml` path filters (`pkg/contracts/*` triggers Firestore emulator, `testdata/*` triggers Go, non-test `frontend/*` triggers Docker build), and enforced a full-tree test-filename check (0 legacy sidecar files remaining).
+  - Split `frontend/server/{handlers,hitl}_test.go` and `frontend/src/tests/{Onboarding,Views}.test.ts` into domain-aligned suites, dissolved `security_test.go`, `auth_failclosed_test.go`, `m23_m25_security_test.go`, and `pkg/finance/m24_rules_test.go`, removed stdlib JSON round-trip boilerplate in `pkg/contracts` (plus deleted `profile_test.go`, `App.test.ts`, and `StatusPill.test.ts`), added shared `frontend/src/tests/setup.ts`, and fixed masked/weak assertions, `time.Sleep`, and global state leaks.
+- **Dev dependency bump (#456):** Bumped `semver` from `7.8.5` to `7.8.6` in `frontend/package-lock.json`.
+
+### Fixed
+- **Dedicated Google Chat SA and Model Armor defaults (#451, #453):** Added a dedicated `portfolio-copilot-gchat-sa`, defaulted Model Armor floor settings to `INSPECT_AND_BLOCK`, switched `scripts/deploy_gchat.sh` to declarative `roles/run.invoker` IAM, and consolidated Layer 2 Model Armor provisioning into a single self-contained `portfolio-copilot` template (with `scripts/test_model_armor_*.py` unit tests).
+- **MCP `tokeninfo` verification and fail-closed Cloud Run auth (#454):** Switched MCP OBO token verification to `POST https://oauth2.googleapis.com/tokeninfo` with optional `_OBO_ALLOWED_CLIENT_IDS` audience pinning, enforced fail-closed auth startup when `K_SERVICE != ""`, and removed `decodeUnverifiedIAPJWT`.
+- **Auth callback CSRF, reconciled finance totals, and reviewer/HITL guards (#457):** Mounted `SameOriginMiddleware()` on `/auth`, switched HTTPS CSRF cookies to `__Host-pc_auth_csrf` (`Path: "/"`), bound CSRF tokens with HMAC-SHA256 to `caller.UserID` + 10-minute expiry, failed closed on `BUY` orders for unclassified asset classes, used `computeReconciledTotals` in `ComputeRequiresHumanApproval` and `Recommend`, failed closed when `RequireIAP && Reviewer == nil`, and added a 15-minute `DefaultPendingActionTTL`.
+- **Mock fallbacks, upload bounds, error sanitization, and `consent_url` validation (#458):** Disabled silent mock fallbacks in production/IAP/OBO modes, switched uploaded document IDs to UUIDs, added `maxLength`/`maxItems` to `user-profile.schema.json`, stripped `RawEntities`, truncated Alpaca errors to 1,024 UTF-8 bytes, sanitized upstream client errors and unified missing/wrong-owner action errors to `proposed action not found`, and validated `consent_url` (HTTPS only, no userinfo, no localhost or private/reserved IPs).
+- **Security audit bug-fix batch (#450) & Firestore TTL check (#447):** Remediated audit bugs across BFF, finance, store, and scripts (#450), and switched the Firestore TTL check to `gcloud firestore indexes fields describe` (#447).
+
 ## [0.9] - 2026-12-15
 
 ### Added
