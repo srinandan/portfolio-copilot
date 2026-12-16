@@ -42,7 +42,7 @@ func writeMockReviewerVerdictSSE(w http.ResponseWriter, actionID string) {
 	)
 	payload, _ := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
-		"id":      "r-h11",
+		"id":      "r-scope",
 		"result": map[string]any{
 			"statusUpdate": map[string]any{
 				"taskId": "task-rev-" + actionID,
