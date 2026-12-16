@@ -18,7 +18,7 @@ Read [`docs/spec/00-overview.md`](docs/spec/00-overview.md) and [ADR-0034](docs/
 ## Repository Map
 
 ```text
-agents/            Declarative Markdown profiles (copilot.md, reviewer.md) for unmodified agent-harness
+agents/            Declarative Markdown profiles and A2A v1.0 Agent Card templates for unmodified agent-harness
 cmd/mcp-server/    Read-only Go Cloud Run MCP server binary (portfolio-copilot-mcp)
 deploy/            Thin Dockerfiles, Cloud Build configs, and Cloud Run Knative service templates
 docs/{spec,adr}/   Spec-driven design and ADRs (read 0034-0036 for current architecture)

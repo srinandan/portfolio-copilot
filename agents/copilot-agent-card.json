@@ -1,0 +1,90 @@
+{
+  "name": "Portfolio Copilot",
+  "description": "Read-only personal finance and portfolio governance assistant for analyzing drift, reviewing spending, researching equities, assessing IPS suitability, and drafting compliant rebalancing proposals for human approval.",
+  "version": "0.9.0",
+  "provider": {
+    "organization": "Portfolio Copilot",
+    "url": "https://github.com/srinandan/portfolio-copilot"
+  },
+  "documentationUrl": "https://github.com/srinandan/portfolio-copilot#readme",
+  "capabilities": {
+    "streaming": true,
+    "pushNotifications": false,
+    "extendedAgentCard": true
+  },
+  "defaultInputModes": [
+    "text/plain",
+    "application/octet-stream"
+  ],
+  "defaultOutputModes": [
+    "text/plain",
+    "application/json",
+    "application/octet-stream"
+  ],
+  "skills": [
+    {
+      "id": "portfolio-analysis",
+      "name": "Portfolio Analysis",
+      "description": "Measures current holdings against the active Investment Policy Statement target allocation and reports drift.",
+      "tags": ["finance", "portfolio", "drift", "allocation"],
+      "examples": [
+        "How does my current portfolio compare to my target allocation?",
+        "Show my portfolio drift and any concentration breaches."
+      ]
+    },
+    {
+      "id": "spending-analysis",
+      "name": "Spending Analysis",
+      "description": "Synthesizes spending patterns, savings rate, and cash reserve estimates from account transaction history.",
+      "tags": ["finance", "spending", "budget", "cash-flow"],
+      "examples": [
+        "Summarize my spending categories and savings rate for the last quarter."
+      ]
+    },
+    {
+      "id": "equity-research",
+      "name": "Equity Research",
+      "description": "Evaluates a single equity on its own merits using intrinsic value estimates, quality ratios, and trading multiples from public data.",
+      "tags": ["finance", "equity", "valuation", "fundamentals"],
+      "examples": [
+        "Analyze AAPL valuation and quality ratios from public filings."
+      ]
+    },
+    {
+      "id": "suitability",
+      "name": "IPS Suitability",
+      "description": "Combines a standalone equity assessment with your IPS, holdings, and drift for an advisory buy, add, hold, trim, or avoid view.",
+      "tags": ["finance", "suitability", "ips", "advisory"],
+      "examples": [
+        "Does adding MSFT fit my Investment Policy Statement and current allocation?"
+      ]
+    },
+    {
+      "id": "research",
+      "name": "Market Research",
+      "description": "Gathers external market and news context to inform questions about holdings or candidate actions without reading private financial data.",
+      "tags": ["finance", "market", "news", "research"],
+      "examples": [
+        "What recent market news affects semiconductor ETFs?"
+      ]
+    },
+    {
+      "id": "goals-onboarding",
+      "name": "Goals and Onboarding",
+      "description": "Captures financial goals, risk tolerance, time horizon, and constraints to establish or update an Investment Policy Statement.",
+      "tags": ["finance", "onboarding", "goals", "ips"],
+      "examples": [
+        "Help me set up my Investment Policy Statement for a 15-year horizon."
+      ]
+    },
+    {
+      "id": "action-drafting",
+      "name": "Rebalance Action Drafting",
+      "description": "Drafts a single compliant rebalancing trade proposal for independent review and human approval. Never executes trades.",
+      "tags": ["finance", "rebalance", "hitl", "proposal"],
+      "examples": [
+        "Draft a rebalancing trade to bring my equity allocation back inside its target band."
+      ]
+    }
+  ]
+}
