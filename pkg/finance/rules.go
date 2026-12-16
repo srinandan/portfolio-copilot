@@ -83,7 +83,7 @@ func RuleExcludedSector(inp ReviewInput) contracts.RuleResult {
 func RuleConcentrationLimit(inp ReviewInput) contracts.RuleResult {
 	const id = "concentration_limit"
 	const desc = "Resulting position must be at/below concentration_limit_percent"
-	total := portfolioTotalValue(inp.Holdings)
+	total, _, _, _ := computeReconciledTotals(inp.Holdings)
 	if total <= 0 {
 		return contracts.RuleResult{
 			RuleID:      id,
@@ -104,8 +104,7 @@ func RuleConcentrationLimit(inp ReviewInput) contracts.RuleResult {
 	var currentVal float64
 	for _, p := range inp.Holdings.Positions {
 		if strings.EqualFold(p.Ticker, inp.Action.Ticker) {
-			currentVal = p.MarketValueUSD
-			break
+			currentVal += p.MarketValueUSD
 		}
 	}
 	if inp.Action.EstimatedValueUSD == nil || *inp.Action.EstimatedValueUSD <= 0 {

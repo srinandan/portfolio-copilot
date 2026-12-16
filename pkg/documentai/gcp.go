@@ -27,6 +27,32 @@ import (
 	"portfolio-copilot/pkg/contracts"
 )
 
+var entityTypeReplacer = strings.NewReplacer("_", "", "-", "", " ", "")
+
+func normalizeEntityType(entityType string) string {
+	return entityTypeReplacer.Replace(strings.ToLower(strings.TrimSpace(entityType)))
+}
+
+func isSensitiveTaxIDEntity(entityType string) bool {
+	lower := strings.ToLower(strings.TrimSpace(entityType))
+	norm := normalizeEntityType(lower)
+	if strings.Contains(norm, "ssn") ||
+		strings.Contains(norm, "socialsecuritynumber") ||
+		strings.Contains(norm, "taxpayerid") ||
+		norm == "tin" || norm == "itin" || norm == "ptin" || norm == "atin" ||
+		strings.HasPrefix(norm, "tin") || strings.HasSuffix(norm, "tin") {
+		return true
+	}
+	for _, tok := range strings.FieldsFunc(lower, func(r rune) bool {
+		return r == '_' || r == '-' || r == ' '
+	}) {
+		if tok == "tin" || tok == "itin" || tok == "ptin" || tok == "atin" {
+			return true
+		}
+	}
+	return false
+}
+
 // GCPW2Parser implements Parser using Google Cloud Document AI API.
 type GCPW2Parser struct {
 	client      *documentai.DocumentProcessorClient
@@ -131,7 +157,8 @@ func (p *GCPW2Parser) ParseW2(ctx context.Context, fileBytes []byte, mimeType st
 		textVal := strings.TrimSpace(entity.GetMentionText())
 		confidence := float64(entity.GetConfidence())
 
-		if strings.Contains(entityType, "ssn") || strings.Contains(entityType, "social_security_number") {
+		normEntityType := normalizeEntityType(entityType)
+		if isSensitiveTaxIDEntity(entityType) {
 			textVal = MaskSSN(textVal)
 		}
 
@@ -173,7 +200,7 @@ func (p *GCPW2Parser) ParseW2(ctx context.Context, fileBytes []byte, mimeType st
 			w2.Employer.Address = textVal
 		case entityType == "employeename" || entityType == "employee_name" || entityType == "w2_employee_name":
 			w2.Employee.Name = textVal
-		case entityType == "ssn" || strings.Contains(entityType, "social_security_number") || entityType == "w2_employee_ssn":
+		case strings.Contains(normEntityType, "ssn") || strings.Contains(normEntityType, "socialsecuritynumber"):
 			w2.Employee.SSNMasked = textVal
 		case entityType == "employeeaddress" || entityType == "employee_address" || entityType == "w2_employee_address":
 			w2.Employee.Address = textVal

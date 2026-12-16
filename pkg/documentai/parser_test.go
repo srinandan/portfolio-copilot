@@ -42,6 +42,46 @@ func TestMaskSSN(t *testing.T) {
 	}
 }
 
+func TestIsSensitiveTaxIDEntity(t *testing.T) {
+	sensitive := []string{
+		"ssn",
+		"w2_employee_ssn",
+		"social_security_number",
+		"SocialSecurityNumber",
+		"social-security-number",
+		"social security number",
+		"TIN",
+		"employee_tin",
+		"employee-tin-number",
+		"w2_tin",
+		"itin",
+		"taxpayer_id",
+		"taxpayer-id",
+		"TaxpayerIdentificationNumber",
+	}
+	for _, et := range sensitive {
+		if !isSensitiveTaxIDEntity(et) {
+			t.Errorf("expected %q to be treated as sensitive tax ID", et)
+		}
+	}
+
+	nonSensitive := []string{
+		"employer_name",
+		"ein",
+		"w2_employer_ein",
+		"socialsecuritywages",
+		"socialsecuritytaxwithheld",
+		"routing_number",
+		"accounting_period",
+		"reporting_year",
+	}
+	for _, et := range nonSensitive {
+		if isSensitiveTaxIDEntity(et) {
+			t.Errorf("expected %q NOT to be treated as sensitive tax ID", et)
+		}
+	}
+}
+
 func TestParseCurrency(t *testing.T) {
 	tests := []struct {
 		input string

@@ -331,7 +331,7 @@ function isSafeConsentUrl(raw: string): boolean {
     if (parsed.protocol === 'https:') {
       return ALLOWED_CONSENT_HOSTS.has(parsed.hostname.toLowerCase());
     }
-    return parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
+    return import.meta.env.DEV && parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
   } catch {
     return false;
   }

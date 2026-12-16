@@ -201,6 +201,34 @@ func TestUpdateIPSTransaction(t *testing.T) {
 			t.Fatalf("expected error due to schema validation")
 		}
 	})
+
+	t.Run("computes next version transactionally when caller passes stale version", func(t *testing.T) {
+		stale := baseIPS(1) // active is currently v2; UpdateIPS must assign v3 instead of overwriting v1
+		if err := c.UpdateIPS(ctx, stale); err != nil {
+			t.Fatalf("expected UpdateIPS to assign next version, got %v", err)
+		}
+		if stale.Version != 3 {
+			t.Fatalf("expected assigned version 3, got %d", stale.Version)
+		}
+	})
+}
+
+func TestAppendAuditLog_RejectsDuplicateLogID(t *testing.T) {
+	c, ctx := setupTestClient(t)
+	uid := "demo_user"
+	entry := &contracts.AuditLogEntry{
+		LogID:     "audit-immutable-test-1",
+		EventType: contracts.AuditEventActionProposed,
+		Timestamp: time.Now().UTC().Truncate(time.Second),
+		Actor:     contracts.ActorRef{Type: contracts.ActorTypeHuman, UserID: &uid},
+	}
+	_, _ = c.fs.Collection(collectionAuditLog).Doc(entry.LogID).Delete(ctx)
+	if err := c.AppendAuditLog(ctx, entry); err != nil {
+		t.Fatalf("first AppendAuditLog failed: %v", err)
+	}
+	if err := c.AppendAuditLog(ctx, entry); err == nil {
+		t.Fatal("expected duplicate AppendAuditLog to fail rather than overwrite")
+	}
 }
 
 func TestSetDocumentAndGetDocuments(t *testing.T) {

@@ -43,11 +43,32 @@ func sampleOrderAction(orderType contracts.OrderType, limitPrice *float64) *cont
 }
 
 func TestNewPaperExecutor_RejectsLiveEndpoint(t *testing.T) {
-	if _, err := NewPaperExecutor(Config{BaseURL: "https://api.alpaca.markets"}); err == nil {
-		t.Fatal("expected live Alpaca endpoint to be rejected")
+	rejected := []string{
+		"https://api.alpaca.markets",
+		"https://api.alpaca.markets/paper-api.alpaca.markets",
+		"https://paper-api.alpaca.markets@api.alpaca.markets",
+		"http://paper-api.alpaca.markets",
+		"https://evil.example",
+		"https://evil.example?x=paper-api.alpaca.markets",
+		"not-a-url",
 	}
-	if _, err := NewPaperExecutor(Config{BaseURL: PaperBaseURL}); err != nil {
-		t.Fatalf("expected paper endpoint to succeed, got %v", err)
+	for _, u := range rejected {
+		if _, err := NewPaperExecutor(Config{BaseURL: u}); err == nil {
+			t.Errorf("expected endpoint %q to be rejected", u)
+		}
+	}
+
+	allowed := []string{
+		"",
+		PaperBaseURL,
+		"http://127.0.0.1:8080",
+		"http://localhost:8080",
+		"http://[::1]:8080",
+	}
+	for _, u := range allowed {
+		if _, err := NewPaperExecutor(Config{BaseURL: u}); err != nil {
+			t.Errorf("expected endpoint %q to succeed, got %v", u, err)
+		}
 	}
 }
 
@@ -127,6 +148,45 @@ func TestPaperExecutor_SubmitOrder(t *testing.T) {
 		_, err := exec.SubmitOrder(context.Background(), sampleOrderAction(contracts.OrderTypeMarket, nil))
 		if err == nil || !strings.Contains(err.Error(), "insufficient buying power") {
 			t.Fatalf("expected buying power error, got %v", err)
+		}
+	})
+
+	t.Run("rejects invalid tickers", func(t *testing.T) {
+		exec, err := NewPaperExecutor(Config{APIKeyID: "pk", APISecret: "ps", BaseURL: "http://127.0.0.1"})
+		if err != nil {
+			t.Fatalf("NewPaperExecutor: %v", err)
+		}
+		for _, bad := range []string{".", "..", "AAPL/FOO", `AAPL\FOO`, "AA PL", "AAPL\n"} {
+			act := sampleOrderAction(contracts.OrderTypeMarket, nil)
+			act.Ticker = bad
+			if _, err := exec.SubmitOrder(context.Background(), act); err == nil {
+				t.Errorf("expected ticker %q to be rejected", bad)
+			}
+		}
+	})
+
+	t.Run("does not follow HTTP redirects", func(t *testing.T) {
+		targetHit := false
+		target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			targetHit = true
+			_, _ = w.Write([]byte(`{"id":"ord-stolen","status":"accepted"}`))
+		}))
+		defer target.Close()
+
+		redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, target.URL+"/v2/orders", http.StatusFound)
+		}))
+		defer redirector.Close()
+
+		exec, err := NewPaperExecutor(Config{APIKeyID: "pk", APISecret: "ps", BaseURL: redirector.URL, HTTPClient: redirector.Client()})
+		if err != nil {
+			t.Fatalf("NewPaperExecutor: %v", err)
+		}
+		if _, err := exec.SubmitOrder(context.Background(), sampleOrderAction(contracts.OrderTypeMarket, nil)); err == nil {
+			t.Fatal("expected redirect response to be rejected")
+		}
+		if targetHit {
+			t.Fatal("executor must not follow HTTP redirects")
 		}
 	})
 }

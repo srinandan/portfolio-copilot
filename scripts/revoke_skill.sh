@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-set -e
+set -euo pipefail
 
 # Usage: ./revoke_skill.sh [SKILL_NAME] [PROJECT_ID] [REGION]
 #
@@ -27,7 +27,7 @@ set -e
 # See docs/demos/live-revocation.md for the end-to-end demo.
 
 SKILL_NAME=${1:?"Usage: revoke_skill.sh SKILL_NAME [PROJECT_ID] [REGION]"}
-PROJECT_ID=${2:-$PROJECT_ID}
+PROJECT_ID=${2:-${PROJECT_ID:-}}
 REGION=${3:-${REGION:-global}}
 
 if [ -z "$PROJECT_ID" ]; then
@@ -55,8 +55,9 @@ if gcloud alpha agent-registry skills update --help >/dev/null 2>&1; then
     --quiet
 else
   TOKEN=$(gcloud auth print-access-token)
-  curl -s -X PATCH \
+  curl -fsS -X PATCH \
     -H "Authorization: Bearer $TOKEN" \
+    -H "x-goog-user-project: ${PROJECT_ID}" \
     -H "Content-Type: application/json" \
     "https://agentregistry.googleapis.com/v1/${FULL_PATH}?updateMask=targetState" \
     -d '{"targetState": "TARGET_STATE_DISABLED"}' >/dev/null

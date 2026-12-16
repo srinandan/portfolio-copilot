@@ -74,24 +74,37 @@ func (c *Client) SetLiabilities(ctx context.Context, userID string, snapshot *co
 	return nil
 }
 
-// AppendAuditLog adds a new audit log entry.
+// AppendAuditLog adds a new immutable audit log entry.
 func (c *Client) AppendAuditLog(ctx context.Context, entry *contracts.AuditLogEntry) error {
 	if entry == nil {
 		return fmt.Errorf("entry is nil")
+	}
+	if err := ValidateDocID(entry.LogID); err != nil {
+		return fmt.Errorf("invalid log_id: %w", err)
 	}
 
 	if err := validate(c.auditLogSchema, entry); err != nil {
 		return fmt.Errorf("invalid audit log entry: %w", err)
 	}
 
-	// We use the LogID as the document ID for idempotency and easier lookup
+	// Use LogID as the document ID with Create so existing audit entries cannot be overwritten.
 	docRef := c.fs.Collection(collectionAuditLog).Doc(entry.LogID)
-	_, err := docRef.Set(ctx, entry)
+	_, err := docRef.Create(ctx, entry)
 	if err != nil {
 		return fmt.Errorf("failed to append audit log in firestore: %w", err)
 	}
 
 	return nil
+}
+
+func nextIPSVersion(activeVersions []int) int {
+	maxVersion := 0
+	for _, v := range activeVersions {
+		if v > maxVersion {
+			maxVersion = v
+		}
+	}
+	return maxVersion + 1
 }
 
 // UpdateIPS implements the IPS versioning invariant.
@@ -108,18 +121,22 @@ func (c *Client) UpdateIPS(ctx context.Context, newIPS *contracts.InvestmentPoli
 		return fmt.Errorf("invalid ips_id: %w", err)
 	}
 
-	// Always validate the incoming write first
-	if err := validate(c.ipsSchema, newIPS); err != nil {
-		return fmt.Errorf("invalid IPS document: %w", err)
-	}
-
 	if newIPS.Status != contracts.IPSStatusActive {
 		return fmt.Errorf("new IPS must have status 'active'")
 	}
 
-	newDocID := fmt.Sprintf("%s_v%d", newIPS.IPSID, newIPS.Version)
-	newDocRef := c.fs.Collection(collectionIPS).Doc(newDocID)
+	// Validate the incoming write before opening a transaction. Because Version is
+	// assigned authoritatively inside the transaction, validate a copy with a
+	// placeholder version >= 1 when the caller omits it.
+	candidate := *newIPS
+	if candidate.Version < 1 {
+		candidate.Version = 1
+	}
+	if err := validate(c.ipsSchema, &candidate); err != nil {
+		return fmt.Errorf("invalid IPS document: %w", err)
+	}
 
+	var assignedVersion int
 	err := c.fs.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
 		// 1. Find any currently active IPS for this user so a user can never
 		// accumulate multiple active IPS documents across onboarding and uploads.
@@ -132,45 +149,58 @@ func (c *Client) UpdateIPS(ctx context.Context, newIPS *contracts.InvestmentPoli
 			return fmt.Errorf("failed to query active IPS: %w", err)
 		}
 
-		if len(docs) > 0 {
-			for _, oldDoc := range docs {
-				if oldDoc.Ref.ID == newDocID {
-					continue
-				}
-				var oldIPS contracts.InvestmentPolicyStatement
-				if err := oldDoc.DataTo(&oldIPS); err != nil {
-					return fmt.Errorf("failed to parse existing IPS: %w", err)
-				}
-
-				oldIPS.Status = contracts.IPSStatusSuperseded
-				oldIPS.SupersededBy = &newDocID
-
-				if err := validate(c.ipsSchema, &oldIPS); err != nil {
-					return fmt.Errorf("modified old IPS fails validation: %w", err)
-				}
-
-				if err := tx.Set(oldDoc.Ref, oldIPS); err != nil {
-					return fmt.Errorf("failed to supersede old IPS: %w", err)
-				}
+		type existingActiveIPS struct {
+			ref *firestore.DocumentRef
+			ips contracts.InvestmentPolicyStatement
+		}
+		existing := make([]existingActiveIPS, 0, len(docs))
+		versions := make([]int, 0, len(docs))
+		for _, oldDoc := range docs {
+			var oldIPS contracts.InvestmentPolicyStatement
+			if err := oldDoc.DataTo(&oldIPS); err != nil {
+				return fmt.Errorf("failed to parse existing IPS: %w", err)
 			}
-		} else {
-			// Initial case: no active IPS exists.
-			if newIPS.Version != 1 {
-				return fmt.Errorf("no active IPS found, but new version is not 1 (got %d)", newIPS.Version)
+			existing = append(existing, existingActiveIPS{ref: oldDoc.Ref, ips: oldIPS})
+			versions = append(versions, oldIPS.Version)
+		}
+
+		nextVersion := nextIPSVersion(versions)
+		newDocID := fmt.Sprintf("%s_v%d", newIPS.IPSID, nextVersion)
+		newDocRef := c.fs.Collection(collectionIPS).Doc(newDocID)
+
+		for _, item := range existing {
+			oldIPS := item.ips
+			oldIPS.Status = contracts.IPSStatusSuperseded
+			oldIPS.SupersededBy = &newDocID
+
+			if err := validate(c.ipsSchema, &oldIPS); err != nil {
+				return fmt.Errorf("modified old IPS fails validation: %w", err)
+			}
+
+			if err := tx.Set(item.ref, oldIPS); err != nil {
+				return fmt.Errorf("failed to supersede old IPS: %w", err)
 			}
 		}
 
-		// 2. Write the new active document
-		if err := tx.Set(newDocRef, newIPS); err != nil {
-			return fmt.Errorf("failed to write new IPS: %w", err)
+		toWrite := *newIPS
+		toWrite.Version = nextVersion
+		if err := validate(c.ipsSchema, &toWrite); err != nil {
+			return fmt.Errorf("invalid IPS document: %w", err)
 		}
 
+		// 2. Create the new active document so concurrent or replayed versions cannot overwrite history.
+		if err := tx.Create(newDocRef, &toWrite); err != nil {
+			return fmt.Errorf("failed to create new IPS: %w", err)
+		}
+
+		assignedVersion = nextVersion
 		return nil
 	})
 
 	if err != nil {
 		return fmt.Errorf("failed to update IPS transactionally: %w", err)
 	}
+	newIPS.Version = assignedVersion
 
 	return nil
 }
@@ -208,8 +238,8 @@ func (c *Client) SetDocument(ctx context.Context, item *contracts.DocumentItem) 
 	if item == nil {
 		return fmt.Errorf("document item is nil")
 	}
-	if item.ID == "" {
-		return fmt.Errorf("document item ID is empty")
+	if err := ValidateDocID(item.ID); err != nil {
+		return fmt.Errorf("invalid document id: %w", err)
 	}
 	if item.UserID != "" {
 		if err := ValidateUserID(item.UserID); err != nil {
@@ -230,8 +260,8 @@ func (c *Client) SetW2Document(ctx context.Context, doc *contracts.W2Document) e
 	if doc == nil {
 		return fmt.Errorf("w2 document is nil")
 	}
-	if doc.ID == "" {
-		return fmt.Errorf("w2 document ID is empty")
+	if err := ValidateDocID(doc.ID); err != nil {
+		return fmt.Errorf("invalid w2 document id: %w", err)
 	}
 	if err := ValidateUserID(doc.UserID); err != nil {
 		return err
@@ -257,8 +287,8 @@ func (c *Client) DeleteW2Document(ctx context.Context, userID string, docID stri
 	if err := ValidateUserID(userID); err != nil {
 		return err
 	}
-	if docID == "" {
-		return fmt.Errorf("docID must not be empty")
+	if err := ValidateDocID(docID); err != nil {
+		return fmt.Errorf("invalid doc_id: %w", err)
 	}
 
 	w2Ref := c.fs.Collection(collectionW2Documents).Doc(docID)
@@ -309,6 +339,9 @@ func (c *Client) CreateProposedAction(ctx context.Context, action *contracts.Pro
 	if action == nil {
 		return fmt.Errorf("proposed action is nil")
 	}
+	if err := ValidateDocID(action.ActionID); err != nil {
+		return fmt.Errorf("invalid action_id: %w", err)
+	}
 	if !action.Validate() {
 		return fmt.Errorf("invalid proposed action %q", action.ActionID)
 	}
@@ -323,6 +356,9 @@ func (c *Client) CreateProposedAction(ctx context.Context, action *contracts.Pro
 func (c *Client) SetProposedAction(ctx context.Context, action *contracts.ProposedAction) error {
 	if action == nil {
 		return fmt.Errorf("proposed action is nil")
+	}
+	if err := ValidateDocID(action.ActionID); err != nil {
+		return fmt.Errorf("invalid action_id: %w", err)
 	}
 	if !action.Validate() {
 		return fmt.Errorf("invalid proposed action %q", action.ActionID)
@@ -341,8 +377,11 @@ func (c *Client) ClaimProposedActionForExecution(ctx context.Context, actionID, 
 	if err := ValidateUserID(userID); err != nil {
 		return err
 	}
-	if actionID == "" || updated == nil {
-		return fmt.Errorf("action_id and updated action are required")
+	if err := ValidateDocID(actionID); err != nil {
+		return fmt.Errorf("invalid action_id: %w", err)
+	}
+	if updated == nil {
+		return fmt.Errorf("updated action is required")
 	}
 	docRef := c.fs.Collection(collectionProposedActions).Doc(actionID)
 	return c.fs.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {

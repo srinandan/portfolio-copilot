@@ -109,18 +109,38 @@ func (c *A2AClient) bindSessionOwner(sessionID, userID string) {
 	if c.sessionOwners == nil {
 		c.sessionOwners = make(map[string]sessionOwnerEntry)
 	}
+	if existing, ok := c.sessionOwners[sid]; ok {
+		if now.Before(existing.expiresAt) && existing.userID != uid {
+			return
+		}
+		c.sessionOwners[sid] = sessionOwnerEntry{
+			userID:    uid,
+			expiresAt: now.Add(sessionOwnerTTL),
+		}
+		return
+	}
 	if len(c.sessionOwners) >= maxTrackedSessionCount {
 		for k, entry := range c.sessionOwners {
 			if now.After(entry.expiresAt) {
 				delete(c.sessionOwners, k)
 			}
 		}
-		if len(c.sessionOwners) >= maxTrackedSessionCount {
-			c.sessionOwners = make(map[string]sessionOwnerEntry)
+		for len(c.sessionOwners) >= maxTrackedSessionCount {
+			var oldestKey string
+			var oldestExp time.Time
+			first := true
+			for k, entry := range c.sessionOwners {
+				if first || entry.expiresAt.Before(oldestExp) {
+					oldestKey = k
+					oldestExp = entry.expiresAt
+					first = false
+				}
+			}
+			if first {
+				break
+			}
+			delete(c.sessionOwners, oldestKey)
 		}
-	}
-	if existing, ok := c.sessionOwners[sid]; ok && now.Before(existing.expiresAt) && existing.userID != uid {
-		return
 	}
 	c.sessionOwners[sid] = sessionOwnerEntry{
 		userID:    uid,
@@ -666,6 +686,26 @@ func (s *Server) recomputeActionValuation(ctx context.Context, action *contracts
 			return fmt.Errorf("limit order requires positive limit_price_usd")
 		}
 		unitPrice = *action.LimitPriceUSD
+		if action.Side == contracts.ActionSideSell {
+			if s.Quotes == nil {
+				if s.RequireIAP {
+					return fmt.Errorf("quote provider is not configured; cannot verify limit sell order notional value")
+				}
+			} else {
+				price, err := s.fetchAuthoritativeQuote(ctx, action.UserID, action.Ticker)
+				if err != nil || price <= 0 {
+					if s.RequireIAP {
+						if err != nil {
+							return fmt.Errorf("failed to fetch authoritative quote for %s: %w", action.Ticker, err)
+						}
+						return fmt.Errorf("failed to fetch authoritative quote for %s: non-positive price %g", action.Ticker, price)
+					}
+					slog.WarnContext(ctx, "live quote unavailable for limit sell; falling back to limit_price_usd", "ticker", action.Ticker, "error", err)
+				} else if price > unitPrice {
+					unitPrice = price
+				}
+			}
+		}
 	case contracts.OrderTypeMarket:
 		if s.Quotes == nil {
 			return fmt.Errorf("quote provider is not configured; cannot verify market order notional value")
@@ -693,18 +733,16 @@ func (s *Server) stagePendingProposal(ctx context.Context, userID, sessionID, ta
 	action.UserID = userID
 	action.ReviewOverallPass = nil
 	action.ReviewerVerdictID = nil
-	if action.SessionID == "" {
-		action.SessionID = sessionID
-		if action.SessionID == "" {
-			action.SessionID = "a2a-session"
-		}
+	action.BrokerOrderID = nil
+	if trimmedSession := strings.TrimSpace(sessionID); trimmedSession != "" {
+		action.SessionID = trimmedSession
+	} else {
+		action.SessionID = "a2a-session"
 	}
 	if action.Type == "" {
 		action.Type = contracts.ActionTypeTrade
 	}
-	if action.CreatedAt.IsZero() {
-		action.CreatedAt = time.Now().UTC()
-	}
+	action.CreatedAt = time.Now().UTC()
 	if action.ProposedBySkillVersion.SkillName == "" {
 		action.ProposedBySkillVersion = contracts.SkillVersionRef{SkillName: "action-drafting", SkillVersion: "0.1.0"}
 	}
@@ -769,11 +807,12 @@ func (s *Server) buildDeterministicVerdict(ctx context.Context, userID string, a
 		}
 	}
 	return &contracts.ReviewerVerdict{
-		VerdictID:             uuid.NewString(),
-		ActionID:              action.ActionID,
-		OverallPass:           overallPass,
-		RuleResults:           results,
-		RequiresHumanApproval: finance.ComputeRequiresHumanApproval(inp, overallPass),
-		ReviewedAt:            time.Now().UTC(),
+		VerdictID:                uuid.NewString(),
+		ActionID:                 action.ActionID,
+		IPSVersionCheckedAgainst: contracts.IPSVersionRef{IPSID: ips.IPSID, Version: ips.Version},
+		OverallPass:              overallPass,
+		RuleResults:              results,
+		RequiresHumanApproval:    finance.ComputeRequiresHumanApproval(inp, overallPass),
+		ReviewedAt:               time.Now().UTC(),
 	}
 }

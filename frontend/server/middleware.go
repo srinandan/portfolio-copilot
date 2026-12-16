@@ -91,7 +91,7 @@ func StructuredLogMiddleware() gin.HandlerFunc {
 
 		path := c.Request.URL.Path
 		raw := c.Request.URL.RawQuery
-		if raw != "" && path != "/auth/callback" {
+		if raw != "" && !strings.HasPrefix(path, "/auth/callback") {
 			path = path + "?" + raw
 		}
 
@@ -145,6 +145,16 @@ func SecurityHeadersMiddleware() gin.HandlerFunc {
 			c.Header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 		}
 
+		c.Next()
+	}
+}
+
+// NoStoreCacheMiddleware sets Cache-Control: no-store on API responses so sensitive
+// financial and identity payloads are not stored by browsers or shared caches.
+// Streaming SSE handlers that run after this middleware may override it to no-cache.
+func NoStoreCacheMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
 		c.Next()
 	}
 }

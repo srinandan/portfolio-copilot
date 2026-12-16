@@ -24,6 +24,8 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -474,21 +476,36 @@ func TestHandleAuthResume_CookieSignatureAndOwnerValidation(t *testing.T) {
 		RequireIAP: true,
 	}
 
+	futureExp := time.Now().UTC().Add(time.Minute).Unix()
 	validPayload := mustMarshal(authResumePayload{
 		OwnerUserID: "111111111111111111111",
 		Prompt:      "Analyze my portfolio drift",
 		SessionID:   "sess-signed-1",
 		ServerName:  "portfolio-copilot-mcp",
+		ExpiresAt:   futureExp,
 	})
 	emptyOwnerPayload := mustMarshal(authResumePayload{
 		OwnerUserID: "",
 		Prompt:      "Forged empty owner prompt",
 		SessionID:   "sess-empty-owner",
+		ExpiresAt:   futureExp,
 	})
 	otherOwnerPayload := mustMarshal(authResumePayload{
 		OwnerUserID: "222222222222222222222",
 		Prompt:      "Other user prompt",
 		SessionID:   "sess-other",
+		ExpiresAt:   futureExp,
+	})
+	expiredPayload := mustMarshal(authResumePayload{
+		OwnerUserID: "111111111111111111111",
+		Prompt:      "Expired prompt",
+		SessionID:   "sess-expired",
+		ExpiresAt:   time.Now().UTC().Add(-10 * time.Second).Unix(),
+	})
+	missingExpPayload := mustMarshal(authResumePayload{
+		OwnerUserID: "111111111111111111111",
+		Prompt:      "Missing exp prompt",
+		SessionID:   "sess-no-exp",
 	})
 
 	signedWithKey := signAuthResumeValue(srvWithKey.authResumeSigningKey(), validPayload)
@@ -566,6 +583,18 @@ func TestHandleAuthResume_CookieSignatureAndOwnerValidation(t *testing.T) {
 			cookieVal:  signAuthResumeValue(srvWithKey.authResumeSigningKey(), otherOwnerPayload),
 			wantStatus: http.StatusNoContent,
 		},
+		{
+			name:       "expired signed cookie rejected",
+			srv:        srvWithKey,
+			cookieVal:  signAuthResumeValue(srvWithKey.authResumeSigningKey(), expiredPayload),
+			wantStatus: http.StatusNoContent,
+		},
+		{
+			name:       "signed cookie missing exp rejected",
+			srv:        srvWithKey,
+			cookieVal:  signAuthResumeValue(srvWithKey.authResumeSigningKey(), missingExpPayload),
+			wantStatus: http.StatusNoContent,
+		},
 	}
 
 	for _, tc := range tests {
@@ -594,4 +623,165 @@ func TestHandleAuthResume_CookieSignatureAndOwnerValidation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAuthCallback_PendingConsentHardening(t *testing.T) {
+	t.Run("forwards stored pending UID and AuthProviderID instead of client-supplied form values", func(t *testing.T) {
+		var gotReq authFinalizeRequest
+		mockAgent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewDecoder(r.Body).Decode(&gotReq)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"finalized"}`))
+		}))
+		defer mockAgent.Close()
+
+		const storedProvider = "projects/p/locations/us-central1/authProviders/prov-real"
+		client := &A2AClient{baseURL: mockAgent.URL, authMode: "none", httpClient: mockAgent.Client()}
+		client.recordPendingConsent(pendingConsent{
+			InitiatorUserID: "demo_user",
+			SessionID:       "sess-1",
+			UID:             "", // empty UID; matched via authProvider
+			AuthProviderID:  storedProvider,
+			ConsentNonce:    "nonce-1",
+		})
+
+		srv := &Server{Store: newMockStore(), Agent: client}
+		r := newTestAuthCallbackRouter(srv)
+
+		form := url.Values{
+			"csrf_token":               {"tok"},
+			"uuid":                     {"attacker-supplied-uid"},
+			"auth_provider_name":       {"prov-real"},
+			"user_id_validation_state": {"state-1"},
+		}
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/auth/callback", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.AddCookie(&http.Cookie{Name: authCallbackCSRFCookie, Value: "tok"})
+		r.ServeHTTP(w, req)
+
+		if w.Code != http.StatusSeeOther {
+			t.Fatalf("status = %d, want 303; body=%s", w.Code, w.Body.String())
+		}
+		if gotReq.UID != "" || gotReq.UUID != "" {
+			t.Errorf("expected empty stored UID/UUID, got %q/%q", gotReq.UID, gotReq.UUID)
+		}
+		if gotReq.AuthProviderID != storedProvider || gotReq.AuthProviderName != storedProvider {
+			t.Errorf("expected stored provider %q, got id=%q name=%q", storedProvider, gotReq.AuthProviderID, gotReq.AuthProviderName)
+		}
+	})
+
+	t.Run("scoped map keys prevent cross-user overwrite when UID is empty", func(t *testing.T) {
+		client := &A2AClient{}
+		const provider = "projects/p/locations/us-central1/authProviders/shared-prov"
+		client.recordPendingConsent(pendingConsent{
+			InitiatorUserID: "user-a",
+			AuthProviderID:  provider,
+			ConsentNonce:    "nonce-a",
+		})
+		client.recordPendingConsent(pendingConsent{
+			InitiatorUserID: "user-b",
+			AuthProviderID:  provider,
+			ConsentNonce:    "nonce-b",
+		})
+
+		_, pA, okA := client.lookupPendingConsent("user-a", "", provider)
+		_, pB, okB := client.lookupPendingConsent("user-b", "", provider)
+		if !okA || pA.ConsentNonce != "nonce-a" {
+			t.Fatalf("user-a entry lost or overwritten: ok=%v entry=%+v", okA, pA)
+		}
+		if !okB || pB.ConsentNonce != "nonce-b" {
+			t.Fatalf("user-b entry missing: ok=%v entry=%+v", okB, pB)
+		}
+	})
+
+	t.Run("caps pendingConsents at maxPendingConsents by evicting expired then oldest", func(t *testing.T) {
+		client := &A2AClient{}
+		base := time.Now().UTC().Add(time.Minute)
+		for i := 0; i < maxPendingConsents; i++ {
+			client.recordPendingConsent(pendingConsent{
+				InitiatorUserID: "user-cap",
+				UID:             fmt.Sprintf("uid-%04d", i),
+				ConsentNonce:    fmt.Sprintf("nonce-%04d", i),
+				ExpiresAt:       base.Add(time.Duration(i) * time.Second),
+			})
+		}
+		client.recordPendingConsent(pendingConsent{
+			InitiatorUserID: "user-cap",
+			UID:             "uid-newest",
+			ConsentNonce:    "nonce-newest",
+			ExpiresAt:       base.Add(2 * time.Hour),
+		})
+		if len(client.pendingConsents) != maxPendingConsents {
+			t.Fatalf("len(pendingConsents) = %d, want %d", len(client.pendingConsents), maxPendingConsents)
+		}
+		if _, _, ok := client.lookupPendingConsent("user-cap", "uid-0000", ""); ok {
+			t.Fatal("expected oldest entry uid-0000 to be evicted")
+		}
+		if _, _, ok := client.lookupPendingConsent("user-cap", "uid-0001", ""); !ok {
+			t.Fatal("expected uid-0001 to remain")
+		}
+		if _, _, ok := client.lookupPendingConsent("user-cap", "uid-newest", ""); !ok {
+			t.Fatal("expected uid-newest to remain")
+		}
+	})
+
+	t.Run("concurrent POST /auth/callback consumes pending consent once", func(t *testing.T) {
+		var finalizeCalls atomic.Int32
+		gate := make(chan struct{})
+		mockAgent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			finalizeCalls.Add(1)
+			<-gate
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"finalized"}`))
+		}))
+		defer mockAgent.Close()
+
+		client := &A2AClient{baseURL: mockAgent.URL, authMode: "none", httpClient: mockAgent.Client()}
+		client.recordPendingConsent(pendingConsent{
+			InitiatorUserID: "demo_user",
+			SessionID:       "sess-race",
+			UID:             "uid-race",
+			AuthProviderID:  "projects/p/locations/us-central1/authProviders/prov",
+			ConsentNonce:    "nonce-race",
+		})
+		srv := &Server{Store: newMockStore(), Agent: client}
+		r := newTestAuthCallbackRouter(srv)
+
+		var (
+			wg        sync.WaitGroup
+			startGate = make(chan struct{})
+			codes     [2]int
+		)
+		for i := 0; i < 2; i++ {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				<-startGate
+				form := url.Values{
+					"csrf_token":               {"tok"},
+					"uuid":                     {"uid-race"},
+					"user_id_validation_state": {"state-race"},
+				}
+				w := httptest.NewRecorder()
+				req := httptest.NewRequest(http.MethodPost, "/auth/callback", strings.NewReader(form.Encode()))
+				req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				req.AddCookie(&http.Cookie{Name: authCallbackCSRFCookie, Value: "tok"})
+				r.ServeHTTP(w, req)
+				codes[idx] = w.Code
+			}(i)
+		}
+		close(startGate)
+		time.Sleep(30 * time.Millisecond)
+		close(gate)
+		wg.Wait()
+
+		if finalizeCalls.Load() != 1 {
+			t.Fatalf("finalizeCalls = %d, want 1", finalizeCalls.Load())
+		}
+		if !((codes[0] == http.StatusSeeOther && codes[1] == http.StatusBadRequest) ||
+			(codes[1] == http.StatusSeeOther && codes[0] == http.StatusBadRequest)) {
+			t.Fatalf("expected one 303 and one 400, got %v", codes)
+		}
+	})
 }
