@@ -61,6 +61,22 @@ class BuildFloorSettingPayloadTest(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(update_mock.call_args.kwargs["enforcement_mode"], "INSPECT_ONLY")
 
+    def test_get_auth_headers_sets_user_project_when_provided(self):
+        fake_creds = mock.Mock(valid=True, token="tok-123")
+        with mock.patch.object(self.mod.google.auth, "default", return_value=(fake_creds, None), create=True):
+            headers = self.mod.get_auth_headers("example-project")
+        self.assertEqual(headers["Authorization"], "Bearer tok-123")
+        self.assertEqual(headers["X-Goog-User-Project"], "example-project")
+
+    def test_get_auth_headers_omits_user_project_when_unset(self):
+        fake_creds = mock.Mock(valid=True, token="tok-123")
+        with (
+            mock.patch.object(self.mod.google.auth, "default", return_value=(fake_creds, None), create=True),
+            mock.patch.dict("os.environ", {}, clear=True),
+        ):
+            headers = self.mod.get_auth_headers()
+        self.assertNotIn("X-Goog-User-Project", headers)
+
 
 if __name__ == "__main__":
     unittest.main()

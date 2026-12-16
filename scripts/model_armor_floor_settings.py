@@ -35,16 +35,20 @@ from google.auth.transport.requests import Request
 MODEL_ARMOR_BASE_URL = "https://modelarmor.googleapis.com/v1"
 
 
-def get_auth_headers() -> Dict[str, str]:
+def get_auth_headers(project_id: Optional[str] = None) -> Dict[str, str]:
     """Generates bearer authorization headers from Application Default Credentials."""
     creds, _ = google.auth.default(scopes=["https://www.googleapis.com/auth/cloud-platform"])
     if not creds.valid:
         creds.refresh(Request())
-    return {
+    headers = {
         "Authorization": f"Bearer {creds.token}",
         "Content-Type": "application/json",
         "Accept": "application/json",
     }
+    proj = project_id or get_default_project()
+    if proj:
+        headers["X-Goog-User-Project"] = proj
+    return headers
 
 
 def get_default_project() -> str:
@@ -64,7 +68,7 @@ def get_default_project() -> str:
 def get_floor_setting(project_id: str, timeout: float = 30.0) -> Dict[str, Any]:
     """Fetches the active Model Armor floor setting for a given project."""
     url = f"{MODEL_ARMOR_BASE_URL}/projects/{project_id}/locations/global/floorSetting"
-    headers = get_auth_headers()
+    headers = get_auth_headers(project_id)
     with httpx.Client(timeout=timeout) as client:
         resp = client.get(url, headers=headers)
         if resp.status_code == 404:
@@ -147,7 +151,7 @@ def update_floor_setting(
 ) -> Dict[str, Any]:
     """Updates the Model Armor floor setting for a given project."""
     url = f"{MODEL_ARMOR_BASE_URL}/projects/{project_id}/locations/global/floorSetting"
-    headers = get_auth_headers()
+    headers = get_auth_headers(project_id)
     payload = build_floor_setting_payload(
         enable_enforcement=enable_enforcement,
         enforcement_mode=enforcement_mode,
