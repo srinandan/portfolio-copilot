@@ -105,7 +105,7 @@ func TestHandleApplyOnboarding(t *testing.T) {
 		}
 	})
 
-	t.Run("invalid SEC-04 concentration limit returns 422", func(t *testing.T) {
+	t.Run("concentration limit above integrity ceiling returns 422", func(t *testing.T) {
 		r := onboardingRouter(&Server{Store: newMockStore()})
 		bad := strings.Replace(validOnboardingPayload, `"concentration_limit_percent": 20`, `"concentration_limit_percent": 95`, 1)
 		req := httptest.NewRequest(http.MethodPost, "/api/onboarding", strings.NewReader(bad))

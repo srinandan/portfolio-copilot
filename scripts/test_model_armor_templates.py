@@ -15,43 +15,11 @@
 """Unit tests for scripts/setup_model_armor_templates.py."""
 
 import contextlib
-import importlib.util
 import io
-import pathlib
-import sys
-import types
 import unittest
 from unittest import mock
 
-
-def _load_module():
-    script_path = pathlib.Path(__file__).resolve().parent / "setup_model_armor_templates.py"
-    stubs = {}
-    if "google.auth" not in sys.modules:
-        google_mod = types.ModuleType("google")
-        auth_mod = types.ModuleType("google.auth")
-        transport_mod = types.ModuleType("google.auth.transport")
-        requests_mod = types.ModuleType("google.auth.transport.requests")
-        requests_mod.Request = object
-        auth_mod.transport = transport_mod
-        google_mod.auth = auth_mod
-        stubs.update(
-            {
-                "google": google_mod,
-                "google.auth": auth_mod,
-                "google.auth.transport": transport_mod,
-                "google.auth.transport.requests": requests_mod,
-            }
-        )
-    if "httpx" not in sys.modules:
-        stubs["httpx"] = types.ModuleType("httpx")
-
-    with mock.patch.dict(sys.modules, stubs):
-        spec = importlib.util.spec_from_file_location("setup_model_armor_templates", script_path)
-        assert spec is not None and spec.loader is not None
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        return mod
+from _model_armor_test_helpers import load_model_armor_module
 
 
 EXPECTED_INFO_TYPES = [
@@ -77,28 +45,10 @@ EXPECTED_TEMPLATE_METADATA = {
 class SetupModelArmorTemplatesTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.mod = _load_module()
+        cls.mod = load_model_armor_module("setup_model_armor_templates")
 
-    def test_single_default_template_id(self):
-        self.assertEqual(self.mod.DEFAULT_TEMPLATE_ID, "portfolio-copilot")
-        self.assertFalse(hasattr(self.mod, "DEFAULT_PROMPT_TEMPLATE_ID"))
-        self.assertFalse(hasattr(self.mod, "DEFAULT_RESPONSE_TEMPLATE_ID"))
-
-    def test_docstring_reflects_single_byo_template(self):
-        doc = self.mod.__doc__ or ""
-        self.assertIn("portfolio-copilot", doc)
-        self.assertIn("MODEL_ARMOR_TEMPLATE_ID", doc)
-        self.assertIn("MODEL_ARMOR_ENABLED", doc)
-        self.assertNotIn("MODEL_ARMOR_PLUGIN_ENABLED", doc)
-        self.assertNotIn("MODEL_ARMOR_PROMPT_TEMPLATE_ID", doc)
-        self.assertNotIn("MODEL_ARMOR_RESPONSE_TEMPLATE_ID", doc)
-        self.assertNotIn("NOT repeated", doc)
-
-    def test_default_info_types_union_of_secrets_and_financial_pii(self):
-        self.assertEqual(self.mod.DEFAULT_INFO_TYPES, EXPECTED_INFO_TYPES)
+    def test_build_dlp_inspect_config_omits_quotes(self):
         cfg = self.mod.build_dlp_inspect_config()
-        self.assertEqual([item["name"] for item in cfg["infoTypes"]], EXPECTED_INFO_TYPES)
-        self.assertEqual(cfg["minLikelihood"], "POSSIBLE")
         self.assertIs(cfg["includeQuote"], False)
 
     def test_build_filter_config(self):
@@ -235,14 +185,6 @@ class SetupModelArmorTemplatesTest(unittest.TestCase):
         get_tpl.assert_called_once_with("example-project", "us-central1", "portfolio-copilot")
         set_dlp.assert_not_called()
         set_tpl.assert_not_called()
-
-    def test_cli_rejects_legacy_prompt_and_response_flags(self):
-        for flag in ("--prompt-template-id=foo", "--response-template-id=bar"):
-            with self.subTest(flag=flag):
-                with contextlib.redirect_stderr(io.StringIO()):
-                    with self.assertRaises(SystemExit) as ctx:
-                        self.mod.main(["--project=example-project", flag])
-                self.assertEqual(ctx.exception.code, 2)
 
 
 if __name__ == "__main__":

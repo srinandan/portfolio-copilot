@@ -32,7 +32,7 @@ func setupTestClient(t *testing.T) (*Client, context.Context) {
 	}
 
 	// Override PROJECT_ID for the emulator client
-	os.Setenv("PROJECT_ID", "demo-test-project")
+	t.Setenv("PROJECT_ID", "demo-test-project")
 
 	ctx := context.Background()
 	c, err := NewClient(ctx)
@@ -62,10 +62,10 @@ func TestUpdateIPSTransaction(t *testing.T) {
 		time.Sleep(500 * time.Millisecond)
 	}
 
-	baseIPS := func(version int) *contracts.InvestmentPolicyStatement {
+	baseIPS := func(userID string, version int) *contracts.InvestmentPolicyStatement {
 		return &contracts.InvestmentPolicyStatement{
-			IPSID:            "userA_ips",
-			UserID:           "userA",
+			IPSID:            userID + "_ips",
+			UserID:           userID,
 			Version:          version,
 			Status:           contracts.IPSStatusActive,
 			EffectiveDate:    time.Now().Format("2006-01-02"),
@@ -84,14 +84,14 @@ func TestUpdateIPSTransaction(t *testing.T) {
 	}
 
 	t.Run("initial creation", func(t *testing.T) {
-		ips := baseIPS(1)
+		ips := baseIPS("user_ips_init", 1)
 		err := c.UpdateIPS(ctx, ips)
 		if err != nil {
 			t.Fatalf("expected no error, got: %v", err)
 		}
 
 		// Verify exactly one active document
-		docs, err := c.fs.Collection(collectionIPS).Where("ips_id", "==", "userA_ips").Where("status", "==", contracts.IPSStatusActive).Documents(ctx).GetAll()
+		docs, err := c.fs.Collection(collectionIPS).Where("ips_id", "==", "user_ips_init_ips").Where("status", "==", contracts.IPSStatusActive).Documents(ctx).GetAll()
 		if err != nil {
 			t.Fatalf("query failed: %v", err)
 		}
@@ -101,8 +101,11 @@ func TestUpdateIPSTransaction(t *testing.T) {
 	})
 
 	t.Run("persisted field names match schema (raw document check)", func(t *testing.T) {
+		if err := c.UpdateIPS(ctx, baseIPS("user_ips_fields", 1)); err != nil {
+			t.Fatalf("seed UpdateIPS failed: %v", err)
+		}
 		docs, err := c.fs.Collection(collectionIPS).
-			Where("ips_id", "==", "userA_ips").
+			Where("ips_id", "==", "user_ips_fields_ips").
 			Where("status", "==", contracts.IPSStatusActive).
 			Documents(ctx).GetAll()
 		if err != nil {
@@ -140,14 +143,17 @@ func TestUpdateIPSTransaction(t *testing.T) {
 	})
 
 	t.Run("revision (supersede old, create new)", func(t *testing.T) {
-		newIPS := baseIPS(2)
+		if err := c.UpdateIPS(ctx, baseIPS("user_ips_rev", 1)); err != nil {
+			t.Fatalf("seed UpdateIPS v1 failed: %v", err)
+		}
+		newIPS := baseIPS("user_ips_rev", 2)
 		err := c.UpdateIPS(ctx, newIPS)
 		if err != nil {
 			t.Fatalf("expected no error, got: %v", err)
 		}
 
 		// Verify new document is active
-		docs, err := c.fs.Collection(collectionIPS).Where("ips_id", "==", "userA_ips").Where("status", "==", contracts.IPSStatusActive).Documents(ctx).GetAll()
+		docs, err := c.fs.Collection(collectionIPS).Where("ips_id", "==", "user_ips_rev_ips").Where("status", "==", contracts.IPSStatusActive).Documents(ctx).GetAll()
 		if err != nil {
 			t.Fatalf("query failed: %v", err)
 		}
@@ -164,7 +170,7 @@ func TestUpdateIPSTransaction(t *testing.T) {
 		}
 
 		// Verify old document is superseded
-		oldDoc, err := c.fs.Collection(collectionIPS).Doc("userA_ips_v1").Get(ctx)
+		oldDoc, err := c.fs.Collection(collectionIPS).Doc("user_ips_rev_ips_v1").Get(ctx)
 		if err != nil {
 			t.Fatalf("failed to get old doc: %v", err)
 		}
@@ -175,17 +181,17 @@ func TestUpdateIPSTransaction(t *testing.T) {
 		if oldIPS.Status != contracts.IPSStatusSuperseded {
 			t.Fatalf("expected status superseded, got %s", oldIPS.Status)
 		}
-		if oldIPS.SupersededBy == nil || *oldIPS.SupersededBy != "userA_ips_v2" {
+		if oldIPS.SupersededBy == nil || *oldIPS.SupersededBy != "user_ips_rev_ips_v2" {
 			if oldIPS.SupersededBy == nil {
-				t.Fatalf("expected superseded by userA_ips_v2, got nil")
+				t.Fatalf("expected superseded by user_ips_rev_ips_v2, got nil")
 			} else {
-				t.Fatalf("expected superseded by userA_ips_v2, got %v", *oldIPS.SupersededBy)
+				t.Fatalf("expected superseded by user_ips_rev_ips_v2, got %v", *oldIPS.SupersededBy)
 			}
 		}
 	})
 
 	t.Run("fails on non-active status", func(t *testing.T) {
-		ips := baseIPS(3)
+		ips := baseIPS("user_ips_draft", 1)
 		ips.Status = contracts.IPSStatusDraft // Should fail, must be "active"
 		err := c.UpdateIPS(ctx, ips)
 		if err == nil {
@@ -194,7 +200,7 @@ func TestUpdateIPSTransaction(t *testing.T) {
 	})
 
 	t.Run("fails schema validation", func(t *testing.T) {
-		ips := baseIPS(3)
+		ips := baseIPS("user_ips_schema", 1)
 		ips.RiskTolerance = "crazy" // Invalid
 		err := c.UpdateIPS(ctx, ips)
 		if err == nil {
@@ -203,7 +209,13 @@ func TestUpdateIPSTransaction(t *testing.T) {
 	})
 
 	t.Run("computes next version transactionally when caller passes stale version", func(t *testing.T) {
-		stale := baseIPS(1) // active is currently v2; UpdateIPS must assign v3 instead of overwriting v1
+		if err := c.UpdateIPS(ctx, baseIPS("user_ips_stale", 1)); err != nil {
+			t.Fatalf("seed UpdateIPS v1 failed: %v", err)
+		}
+		if err := c.UpdateIPS(ctx, baseIPS("user_ips_stale", 2)); err != nil {
+			t.Fatalf("seed UpdateIPS v2 failed: %v", err)
+		}
+		stale := baseIPS("user_ips_stale", 1) // active is currently v2; UpdateIPS must assign v3 instead of overwriting v1
 		if err := c.UpdateIPS(ctx, stale); err != nil {
 			t.Fatalf("expected UpdateIPS to assign next version, got %v", err)
 		}

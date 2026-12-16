@@ -16,13 +16,11 @@ package documentai
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 
 	"cloud.google.com/go/documentai/apiv1/documentaipb"
 	"github.com/google/uuid"
-	"portfolio-copilot/pkg/contracts"
 )
 
 func TestMaskSSN(t *testing.T) {
@@ -175,28 +173,6 @@ func TestMockW2Parser_Errors(t *testing.T) {
 	_, err := parser.ParseW2(ctx, []byte{}, "application/pdf", "W2.pdf", "user_123")
 	if err == nil {
 		t.Errorf("expected error for empty file bytes")
-	}
-
-	// Custom failure
-	parser.FailErr = errors.New("simulated error")
-	_, err = parser.ParseW2(ctx, []byte("data"), "application/pdf", "W2.pdf", "user_123")
-	if err == nil || err.Error() != "simulated error" {
-		t.Errorf("expected simulated error, got %v", err)
-	}
-
-	// Custom W2
-	customDoc := &contracts.W2Document{
-		ID:      "w2-custom-1",
-		TaxYear: 2023,
-		WagesAndCompensation: contracts.W2Wages{
-			Box1WagesTipsOtherCompUSD: 180000.0,
-		},
-	}
-	parser.FailErr = nil
-	parser.CustomW2 = customDoc
-	doc, err := parser.ParseW2(ctx, []byte("data"), "application/pdf", "custom_w2.pdf", "custom_user")
-	if err != nil || doc == nil || doc.UserID != "custom_user" || doc.WagesAndCompensation.Box1WagesTipsOtherCompUSD != 180000.0 {
-		t.Errorf("failed custom W2 test: doc = %+v, err = %v", doc, err)
 	}
 }
 

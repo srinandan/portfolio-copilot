@@ -38,15 +38,6 @@ func (f *fakeFundamentalsProvider) GetFundamentals(_ context.Context, _ string) 
 	return f.snap, f.err
 }
 
-type fakeQuoteProvider struct {
-	price float64
-	err   error
-}
-
-func (f *fakeQuoteProvider) GetQuote(_ context.Context, _ string) (float64, error) {
-	return f.price, f.err
-}
-
 func analysisRouter(srv *Server) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
@@ -173,7 +164,7 @@ func TestHandleAnalyzeEquity(t *testing.T) {
 		srv := &Server{
 			Store:        ms,
 			Fundamentals: &fakeFundamentalsProvider{snap: snap},
-			Quotes:       &fakeQuoteProvider{price: 50.0}, // undervalued -> buy
+			Quotes:       &staticQuoteProvider{prices: map[string]float64{"AAPL": 50.0}}, // undervalued -> buy
 		}
 		r := analysisRouter(srv)
 

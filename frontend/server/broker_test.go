@@ -24,7 +24,6 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
-	"portfolio-copilot/pkg/alpaca"
 	"portfolio-copilot/pkg/contracts"
 )
 
@@ -194,6 +193,4 @@ func TestAlpacaBrokerEndpoints_ErrorPaths(t *testing.T) {
 			t.Fatal("expected cross-user ciphertext replay to fail AAD check")
 		}
 	})
-
-	_ = alpaca.Credentials{}
 }
