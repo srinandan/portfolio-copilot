@@ -18,6 +18,7 @@ substitutions:
   _SERVICE: portfolio-copilot-mcp
   _AR_REPO: portfolio-copilot
   _SEC_EDGAR_USER_AGENT: ""
+  _OBO_ALLOWED_CLIENT_IDS: ""
 
 steps:
   # 1. Pull previous image for layer caching
@@ -59,13 +60,19 @@ steps:
     entrypoint: 'bash'
     env:
       - 'SEC_EDGAR_USER_AGENT=${_SEC_EDGAR_USER_AGENT}'
+      - 'OBO_ALLOWED_CLIENT_IDS=${_OBO_ALLOWED_CLIENT_IDS}'
     args:
       - '-c'
       - |
         set -euo pipefail
-        ENV_VARS="PROJECT_ID=${PROJECT_ID},FIRESTORE_PROJECT_ID=${PROJECT_ID},GOOGLE_CLOUD_PROJECT=${PROJECT_ID},OTEL_SERVICE_NAME=${_SERVICE},ENFORCE_OBO_AUTH=true,ALLOW_HEADLESS_IAM_CALLERS=true"
+        # Use ^|^ as the gcloud --set-env-vars delimiter so comma-separated values
+        # (such as OBO_ALLOWED_CLIENT_IDS) are preserved as a single env var.
+        ENV_VARS="^|^PROJECT_ID=${PROJECT_ID}|FIRESTORE_PROJECT_ID=${PROJECT_ID}|GOOGLE_CLOUD_PROJECT=${PROJECT_ID}|OTEL_SERVICE_NAME=${_SERVICE}|ENFORCE_OBO_AUTH=true|ALLOW_HEADLESS_IAM_CALLERS=true"
         if [[ -n "$${SEC_EDGAR_USER_AGENT:-}" ]]; then
-          ENV_VARS="$${ENV_VARS},SEC_EDGAR_USER_AGENT=$${SEC_EDGAR_USER_AGENT}"
+          ENV_VARS="$${ENV_VARS}|SEC_EDGAR_USER_AGENT=$${SEC_EDGAR_USER_AGENT}"
+        fi
+        if [[ -n "$${OBO_ALLOWED_CLIENT_IDS:-}" ]]; then
+          ENV_VARS="$${ENV_VARS}|OBO_ALLOWED_CLIENT_IDS=$${OBO_ALLOWED_CLIENT_IDS}"
         fi
         DEPLOY_ARGS=(
           run deploy "${_SERVICE}"

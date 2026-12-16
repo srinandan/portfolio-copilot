@@ -383,14 +383,17 @@ func TestAuthCallback_CrossTenantIsolation(t *testing.T) {
 		Prompt:          "Secret prompt belonging to User A",
 	})
 
-	srv := &Server{Store: newMockStore(), Agent: agentClient, RequireIAP: true}
+	stubTestIAPJWT(t, testIAPAudience, map[string]testIAPUser{
+		"jwt-user-a": {sub: "accounts.google.com:111111111111111111111", email: "usera@example.com"},
+		"jwt-user-b": {sub: "accounts.google.com:222222222222222222222", email: "userb@example.com"},
+	})
+	srv := &Server{Store: newMockStore(), Agent: agentClient, RequireIAP: true, IAPJWTAudience: testIAPAudience}
 	r := newTestAuthCallbackRouter(srv)
 
 	// User B cannot access User A's pending consent via auth_provider_name fallback or uuid.
 	wB := httptest.NewRecorder()
 	reqB := httptest.NewRequest(http.MethodGet, "/auth/callback?user_id_validation_state=s&auth_provider_name=portfolio-copilot-google-3lo&uuid=uid-user-a", nil)
-	reqB.Header.Set("X-Goog-Authenticated-User-ID", "accounts.google.com:222222222222222222222")
-	reqB.Header.Set("X-Goog-Authenticated-User-Email", "accounts.google.com:userb@example.com")
+	reqB.Header.Set("X-Goog-IAP-JWT-Assertion", "jwt-user-b")
 	r.ServeHTTP(wB, reqB)
 	if wB.Code != http.StatusBadRequest {
 		t.Fatalf("User B GET /auth/callback status = %d, want 400; body=%s", wB.Code, wB.Body.String())
@@ -407,8 +410,7 @@ func TestAuthCallback_CrossTenantIsolation(t *testing.T) {
 	// User A completes callback cleanly, receives pc_auth_resume cookie bound to User A.
 	wA := httptest.NewRecorder()
 	reqA := httptest.NewRequest(http.MethodGet, "/auth/callback?user_id_validation_state=s&auth_provider_name=portfolio-copilot-google-3lo", nil)
-	reqA.Header.Set("X-Goog-Authenticated-User-ID", "accounts.google.com:111111111111111111111")
-	reqA.Header.Set("X-Goog-Authenticated-User-Email", "accounts.google.com:usera@example.com")
+	reqA.Header.Set("X-Goog-IAP-JWT-Assertion", "jwt-user-a")
 	r.ServeHTTP(wA, reqA)
 	if wA.Code != http.StatusOK {
 		t.Fatalf("User A GET /auth/callback status = %d, want 200; body=%s", wA.Code, wA.Body.String())
@@ -424,8 +426,7 @@ func TestAuthCallback_CrossTenantIsolation(t *testing.T) {
 	postA := httptest.NewRecorder()
 	postReqA := httptest.NewRequest(http.MethodPost, "/auth/callback", strings.NewReader(form.Encode()))
 	postReqA.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	postReqA.Header.Set("X-Goog-Authenticated-User-ID", "accounts.google.com:111111111111111111111")
-	postReqA.Header.Set("X-Goog-Authenticated-User-Email", "accounts.google.com:usera@example.com")
+	postReqA.Header.Set("X-Goog-IAP-JWT-Assertion", "jwt-user-a")
 	for _, c := range wA.Result().Cookies() {
 		postReqA.AddCookie(c)
 	}
@@ -448,7 +449,7 @@ func TestAuthCallback_CrossTenantIsolation(t *testing.T) {
 	// User B presenting User A's resume cookie gets 204 (never receives User A's prompt).
 	resB := httptest.NewRecorder()
 	resReqB := httptest.NewRequest(http.MethodGet, "/api/auth/resume", nil)
-	resReqB.Header.Set("X-Goog-Authenticated-User-ID", "accounts.google.com:222222222222222222222")
+	resReqB.Header.Set("X-Goog-IAP-JWT-Assertion", "jwt-user-b")
 	resReqB.AddCookie(resumeCookie)
 	r.ServeHTTP(resB, resReqB)
 	if resB.Code != http.StatusNoContent {
@@ -466,14 +467,19 @@ func TestHandleAuthResume_CookieSignatureAndOwnerValidation(t *testing.T) {
 		return b
 	}
 
+	stubTestIAPJWT(t, testIAPAudience, map[string]testIAPUser{
+		"jwt-user-a": {sub: "accounts.google.com:111111111111111111111"},
+	})
 	srvWithKey := &Server{
 		Store:            newMockStore(),
 		ReviewerScopeKey: []byte("test-reviewer-scope-secret-key-32b"),
 		RequireIAP:       true,
+		IAPJWTAudience:   testIAPAudience,
 	}
 	srvFallback := &Server{
-		Store:      newMockStore(),
-		RequireIAP: true,
+		Store:          newMockStore(),
+		RequireIAP:     true,
+		IAPJWTAudience: testIAPAudience,
 	}
 
 	futureExp := time.Now().UTC().Add(time.Minute).Unix()
@@ -602,7 +608,7 @@ func TestHandleAuthResume_CookieSignatureAndOwnerValidation(t *testing.T) {
 			r := newTestAuthCallbackRouter(tc.srv)
 			w := httptest.NewRecorder()
 			req := httptest.NewRequest(http.MethodGet, "/api/auth/resume", nil)
-			req.Header.Set("X-Goog-Authenticated-User-ID", "accounts.google.com:111111111111111111111")
+			req.Header.Set("X-Goog-IAP-JWT-Assertion", "jwt-user-a")
 			req.AddCookie(&http.Cookie{Name: authResumeCookie, Value: tc.cookieVal})
 			r.ServeHTTP(w, req)
 
