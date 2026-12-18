@@ -13,17 +13,34 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-set -e
+set -euo pipefail
 
 # Usage: ./setup_bigquery.sh [PROJECT_ID]
+# Optional env vars: BIGQUERY_DATASET (default: portfolio_copilot), COPILOT_USERS_GROUP
 
-PROJECT_ID=${1:-$PROJECT_ID}
+PROJECT_ID="${1:-${PROJECT_ID:-${GOOGLE_CLOUD_PROJECT:-$(gcloud config get-value project 2>/dev/null || true)}}}"
 if [ -z "$PROJECT_ID" ]; then
-  PROJECT_ID=$(gcloud config get-value project)
+  echo "Usage: $0 <PROJECT_ID>" >&2
+  exit 1
 fi
 
 DATASET_NAME="${BIGQUERY_DATASET:-portfolio_copilot}"
+COPILOT_USERS_GROUP="${COPILOT_USERS_GROUP:-}"
+if [[ -n "${COPILOT_USERS_GROUP}" ]]; then
+  if [[ "${COPILOT_USERS_GROUP}" =~ [[:space:]\"\'\\] ]]; then
+    echo "ERROR: COPILOT_USERS_GROUP must not contain whitespace, quotes, or backslashes." >&2
+    exit 1
+  fi
+  USER_RAP_GRANTEE="group:${COPILOT_USERS_GROUP}"
+else
+  USER_RAP_GRANTEE="allAuthenticatedUsers"
+fi
 TABLE_NAMES=("checking_transactions")
+FRONTEND_SA="portfolio-copilot-frontend-sa@${PROJECT_ID}.iam.gserviceaccount.com"
+FRONTEND_SA_EXISTS=false
+if gcloud iam service-accounts describe "${FRONTEND_SA}" --project="${PROJECT_ID}" &>/dev/null; then
+  FRONTEND_SA_EXISTS=true
+fi
 
 echo "Setting up BigQuery in project $PROJECT_ID..."
 
@@ -55,20 +72,23 @@ for TABLE_NAME in "${TABLE_NAMES[@]}"; do
   fi
 
   echo "Configuring BigQuery Row-Level Access Policies on ${DATASET_NAME}.${TABLE_NAME}..."
-  bq query --project_id="$PROJECT_ID" --use_legacy_sql=false --nouse_cache \
-    "CREATE OR REPLACE ROW ACCESS POLICY user_self_access
-     ON \`${PROJECT_ID}.${DATASET_NAME}.${TABLE_NAME}\`
-     GRANT TO (\"allAuthenticatedUsers\")
-     FILTER USING (LOWER(user_email) = LOWER(SESSION_USER()));"
-
-  FRONTEND_SA="portfolio-copilot-frontend-sa@${PROJECT_ID}.iam.gserviceaccount.com"
-  if gcloud iam service-accounts describe "${FRONTEND_SA}" --project="${PROJECT_ID}" &>/dev/null; then
+  # Ensure bff_service_account_access exists before replacing user_self_access
+  # so the table always keeps a second row-access policy during updates.
+  if [ "$FRONTEND_SA_EXISTS" = "true" ]; then
     bq query --project_id="$PROJECT_ID" --use_legacy_sql=false --nouse_cache \
       "CREATE OR REPLACE ROW ACCESS POLICY bff_service_account_access
        ON \`${PROJECT_ID}.${DATASET_NAME}.${TABLE_NAME}\`
        GRANT TO (\"serviceAccount:${FRONTEND_SA}\")
        FILTER USING (TRUE);"
+  else
+    echo "Notice: ${FRONTEND_SA} does not exist yet; re-run $0 after scripts/setup_cloudrun.sh to create bff_service_account_access."
   fi
+
+  bq query --project_id="$PROJECT_ID" --use_legacy_sql=false --nouse_cache \
+    "CREATE OR REPLACE ROW ACCESS POLICY user_self_access
+     ON \`${PROJECT_ID}.${DATASET_NAME}.${TABLE_NAME}\`
+     GRANT TO (\"${USER_RAP_GRANTEE}\")
+     FILTER USING (LOWER(user_email) = LOWER(SESSION_USER()));"
   # Intentionally do NOT grant a Row Access Policy to portfolio-copilot-spending-sa:
   # it uses dryRun only (0 rows visible), while real queries execute as the end user's
   # 3LO OBO identity under user_self_access (SESSION_USER()).
@@ -79,4 +99,44 @@ if [ -f "${DIR}/setup_mcp_sa.sh" ]; then
   BIGQUERY_DATASET="${DATASET_NAME}" bash "${DIR}/setup_mcp_sa.sh" "$PROJECT_ID" --grant-dataset-only
 fi
 
+BQ_RW_ROLE="projects/${PROJECT_ID}/roles/portfolio_copilot_bq_rw"
+if [ "$FRONTEND_SA_EXISTS" = "true" ] && gcloud iam roles describe portfolio_copilot_bq_rw --project="${PROJECT_ID}" &>/dev/null; then
+  (
+    tmp_json="$(mktemp)"
+    trap 'rm -f "$tmp_json"' EXIT
+    bq show --project_id="$PROJECT_ID" --format=prettyjson "${PROJECT_ID}:${DATASET_NAME}" > "$tmp_json"
+    status="$(python3 - "$tmp_json" "$BQ_RW_ROLE" "$FRONTEND_SA" <<'PY'
+import json
+import sys
+
+path, role, email = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(path, "r", encoding="utf-8") as f:
+    dataset = json.load(f)
+
+access = dataset.setdefault("access", [])
+if any(
+    entry.get("role") == role
+    and (entry.get("userByEmail") or "").lower() == email.lower()
+    and not entry.get("condition")
+    for entry in access
+):
+    print("unchanged")
+    sys.exit(0)
+
+access.append({"role": role, "userByEmail": email})
+with open(path, "w", encoding="utf-8") as f:
+    json.dump(dataset, f)
+print("changed")
+PY
+    )"
+    if [ "$status" = "changed" ]; then
+      bq update --project_id="$PROJECT_ID" --source "$tmp_json" "${PROJECT_ID}:${DATASET_NAME}" >/dev/null
+      echo "Granted ${BQ_RW_ROLE} on dataset ${DATASET_NAME} to ${FRONTEND_SA}"
+    else
+      echo "Dataset ${DATASET_NAME} already grants portfolio_copilot_bq_rw to ${FRONTEND_SA}."
+    fi
+  )
+else
+  echo "Notice: Skipping dataset-level portfolio_copilot_bq_rw grant (${FRONTEND_SA} or custom role does not exist yet; run scripts/setup_cloudrun.sh to grant it)."
+fi
 echo "BigQuery setup complete."

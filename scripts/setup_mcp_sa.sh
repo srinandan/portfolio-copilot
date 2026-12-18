@@ -19,7 +19,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ID="${1:-${GOOGLE_CLOUD_PROJECT:-$(gcloud config get-value project 2>/dev/null)}}"
+PROJECT_ID="${1:-${PROJECT_ID:-${GOOGLE_CLOUD_PROJECT:-$(gcloud config get-value project 2>/dev/null || true)}}}"
 GRANT_DATASET_ONLY="${2:-}"
 BIGQUERY_DATASET="${BIGQUERY_DATASET:-portfolio_copilot}"
 if [[ -z "${PROJECT_ID}" ]]; then
@@ -31,6 +31,7 @@ SPENDING_SA_NAME="portfolio-copilot-spending-sa"
 SPENDING_SA_EMAIL="${SPENDING_SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
 BQ_JOB_ROLE="projects/${PROJECT_ID}/roles/portfolio_copilot_bq_job"
 BQ_META_ROLE="projects/${PROJECT_ID}/roles/portfolio_copilot_bq_meta"
+TRACE_ROLE="projects/${PROJECT_ID}/roles/portfolio_copilot_trace_writer"
 
 grant_spending_dataset_meta() {
   if ! gcloud iam service-accounts describe "${SPENDING_SA_EMAIL}" --project="${PROJECT_ID}" &>/dev/null; then
@@ -85,6 +86,8 @@ if [[ "${GRANT_DATASET_ONLY}" == "--grant-dataset-only" ]]; then
   exit 0
 fi
 
+bash "${SCRIPT_DIR}/setup_iam_roles.sh" "${PROJECT_ID}"
+
 # Omitting "-mcp" because GCP service account IDs are capped at 30 chars (this is 29).
 SA_NAME="portfolio-copilot-advisory-sa"
 SA_EMAIL="${SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
@@ -98,18 +101,32 @@ else
   echo "    Service account ${SA_EMAIL} already exists."
 fi
 
-# Strictly least-privilege roles:
-# - roles/datastore.viewer: read-only Firestore access (IPS, holdings, liabilities, profile).
-# - roles/cloudtrace.agent: export distributed trace spans.
+# Strictly least-privilege custom roles:
+# - portfolio_copilot_advisory_fs: read-only Firestore access scoped to (default).
+# - portfolio_copilot_trace_writer: export distributed trace spans.
 # Explicitly NO Firestore writes, NO Secret Manager Alpaca keys, NO BigQuery roles
 # (BigQuery is accessed separately through portfolio-copilot-spending-mcp).
-for ROLE in roles/datastore.viewer roles/cloudtrace.agent; do
-  echo "    Granting ${ROLE} to ${SA_EMAIL}"
-  gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
+echo "    Granting projects/${PROJECT_ID}/roles/portfolio_copilot_advisory_fs (default DB only) to ${SA_EMAIL}"
+gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
+  --member="serviceAccount:${SA_EMAIL}" \
+  --role="projects/${PROJECT_ID}/roles/portfolio_copilot_advisory_fs" \
+  --condition="expression=resource.name=='projects/${PROJECT_ID}/databases/(default)',title=advisory-default-db-only,description=Restrict read-only MCP Firestore access to (default) database" \
+  --quiet >/dev/null
+
+echo "    Granting ${TRACE_ROLE} to ${SA_EMAIL}"
+gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
+  --member="serviceAccount:${SA_EMAIL}" \
+  --role="${TRACE_ROLE}" \
+  --condition=None \
+  --quiet >/dev/null
+
+# Remove superseded broad predefined roles after custom roles are in place.
+for OLD_ROLE in roles/datastore.viewer roles/cloudtrace.agent; do
+  gcloud projects remove-iam-policy-binding "${PROJECT_ID}" \
     --member="serviceAccount:${SA_EMAIL}" \
-    --role="${ROLE}" \
+    --role="${OLD_ROLE}" \
     --condition=None \
-    --quiet >/dev/null
+    --quiet >/dev/null 2>&1 || true
 done
 
 echo "==> ${SA_EMAIL} ready."
@@ -118,7 +135,7 @@ echo "==> ${SA_EMAIL} ready."
 # Strictly least-privilege:
 # - portfolio_copilot_bq_job (project-level): bigquery.jobs.create for dryRun validation only.
 # - portfolio_copilot_bq_meta (dataset-level): dataset/table metadata + dryRun planning.
-# - roles/cloudtrace.agent: export distributed trace spans.
+# - portfolio_copilot_trace_writer (project-level): export distributed trace spans.
 # Explicitly NO Firestore roles, NO REVIEWER_SCOPE_HMAC_KEY secret access, and
 # NO BigQuery Row Access Policy on checking_transactions (reads 0 rows).
 echo "==> Provisioning dedicated spending MCP service account ${SPENDING_SA_EMAIL}"
@@ -130,9 +147,7 @@ else
   echo "    Service account ${SPENDING_SA_EMAIL} already exists."
 fi
 
-bash "${SCRIPT_DIR}/setup_iam_roles.sh" "${PROJECT_ID}"
-
-for ROLE in "${BQ_JOB_ROLE}" roles/cloudtrace.agent; do
+for ROLE in "${BQ_JOB_ROLE}" "${TRACE_ROLE}"; do
   echo "    Granting ${ROLE} to ${SPENDING_SA_EMAIL}"
   gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
     --member="serviceAccount:${SPENDING_SA_EMAIL}" \
@@ -140,6 +155,13 @@ for ROLE in "${BQ_JOB_ROLE}" roles/cloudtrace.agent; do
     --condition=None \
     --quiet >/dev/null
 done
+
+# Remove superseded broad trace role after custom role is in place.
+gcloud projects remove-iam-policy-binding "${PROJECT_ID}" \
+  --member="serviceAccount:${SPENDING_SA_EMAIL}" \
+  --role="roles/cloudtrace.agent" \
+  --condition=None \
+  --quiet >/dev/null 2>&1 || true
 
 grant_spending_dataset_meta
 
