@@ -117,13 +117,13 @@ a human regardless of policy compliance.
 
 ## Tools / permissions required
 
-- Independent Reviewer service (`portfolio-reviewer-agent` on Agent Harness):
+- Independent Reviewer service (`portfolio-copilot-reviewer-agent` on Agent Harness):
   calls `portfolio_copilot_advisory_mcp` (`evaluate_ips_rules`, `get_portfolio_snapshot`,
   `calculate_portfolio_drift`) read-only over Cloud Run IAM
   (`X-Serverless-Authorization`) to independently verify the `ProposedAction`
   and emit a canonical `ReviewerVerdict` JSON payload via `emit_structured_output` on `hands` MCP (`reviewer_verdict` A2A `DataPart` artifact).
 - Trusted Go BFF (`frontend/server/reviewer.go`): invokes
-  `portfolio-reviewer-agent` over A2A v1.0, re-runs all deterministic IPS rules
+  `portfolio-copilot-reviewer-agent` over A2A v1.0, re-runs all deterministic IPS rules
   in Go (`pkg/finance.CheckAllRules`) as a fail-closed floor so the LLM can
   never override a deterministic failure, and appends the immutable
   `REVIEW_COMPLETED` audit entry to Firestore.

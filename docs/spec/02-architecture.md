@@ -8,7 +8,7 @@ Portfolio Copilot runs as four least-privilege Cloud Run services backed by Agen
 |---|---|---|
 | Agent runtime | Unmodified base agent runtime on Cloud Run with declarative Markdown profiles (`agents/*.md`). | [0034](../adr/0034-agent-harness-cloud-run-and-go-core.md) |
 | Copilot agent | `portfolio-copilot-agent` (`agents/copilot.md`), dynamic Agent Registry skill discovery, and Agent Registry Bindings with Auth Manager 3LO. | [0004](../adr/0004-dynamic-planning-over-fixed-pipeline.md), [0034](../adr/0034-agent-harness-cloud-run-and-go-core.md), [0035](../adr/0035-readonly-mcp-and-oauth-3lo-bindings.md) |
-| Reviewer agent | `portfolio-reviewer-agent` (`agents/reviewer.md`), separate read-only Cloud Run A2A service with Cloud Run IAM plus BFF-signed short-lived `scope_token` access to `portfolio-copilot-advisory-mcp`. | [0036](../adr/0036-two-agent-a2a-streaming-and-go-hitl-gate.md), [0039](../adr/0039-adversarial-logged-in-user-hardening-and-reviewer-scope-tokens.md) |
+| Reviewer agent | `portfolio-copilot-reviewer-agent` (`agents/reviewer.md`), separate read-only Cloud Run A2A service with Cloud Run IAM plus BFF-signed short-lived `scope_token` access to `portfolio-copilot-advisory-mcp`. | [0036](../adr/0036-two-agent-a2a-streaming-and-go-hitl-gate.md), [0039](../adr/0039-adversarial-logged-in-user-hardening-and-reviewer-scope-tokens.md) |
 | Governance and HITL | Independent reviewer A2A plus fail-closed Go IPS rule engine (`pkg/finance.CheckAllRules`), server-side quote recomputation, persisted Reviewer verdict enforcement, transactional Go BFF HITL gate (`frontend/server/hitl.go`), Alpaca paper executor, and Model Armor guardrails. | [0025](../adr/0025-model-armor-floor-settings.md), [0036](../adr/0036-two-agent-a2a-streaming-and-go-hitl-gate.md), [0039](../adr/0039-adversarial-logged-in-user-hardening-and-reviewer-scope-tokens.md) |
 | Financial math and MCP | Shared Go packages (`pkg/finance`, `pkg/market`, `pkg/alpaca`), exposed read-only to agents via `portfolio-copilot-advisory-mcp`. | [0034](../adr/0034-agent-harness-cloud-run-and-go-core.md), [0035](../adr/0035-readonly-mcp-and-oauth-3lo-bindings.md) |
 | Analytical data | BigQuery (`portfolio_copilot.checking_transactions`) with `user_email` Row-Level Access Policies (`SESSION_USER()`), Go CSV streaming inserter (`pkg/bigquery`), and BigQuery OneMCP. | [0002](../adr/0002-bigquery-plus-firestore-split.md), [0029](../adr/0029-bigquery-sql-scoping-and-hardening.md), [0035](../adr/0035-readonly-mcp-and-oauth-3lo-bindings.md), [0038](../adr/0038-iap-per-user-isolation-obo-mcp-and-bq-rls.md) |
@@ -33,7 +33,7 @@ flowchart TD
     UI["Vue 3 + TypeScript SPA"]
     BFF["portfolio-copilot-frontend (Go BFF on Cloud Run)"]
     Copilot["portfolio-copilot-agent (Cloud Run, IAP)"]
-    Reviewer["portfolio-reviewer-agent (Cloud Run, IAP)"]
+    Reviewer["portfolio-copilot-reviewer-agent (Cloud Run, IAP)"]
     MCP["portfolio-copilot-advisory-mcp (Go MCP, Read-Only)"]
     BQOneMCP["BigQuery OneMCP (Optional 3LO)"]
     Registry[("Agent Registry (Skills and Bindings)")]
@@ -69,7 +69,7 @@ Each service runs under its own least-privilege identity ([ADR-0011](../adr/0011
 - **`portfolio-copilot-frontend-sa`:** Holds Firestore read/write access, BigQuery reader/inserter access, Document AI user access, Secret Manager access to Alpaca paper keys and `REVIEWER_SCOPE_HMAC_KEY` (to mint 5-minute user-scoped Reviewer MCP tokens), and IAP `httpsResourceAccessor` (`programmaticClients`) to invoke both agent services.
 - **`portfolio-copilot-advisory-sa`:** Holds only `roles/datastore.viewer`, `roles/cloudtrace.agent`, and Secret Manager access to `REVIEWER_SCOPE_HMAC_KEY` (to verify BFF-minted headless Reviewer scope tokens). It has no write permissions, no BigQuery roles, and no Alpaca secrets.
 - **`portfolio-copilot-agent` SPIFFE Agent Identity:** Holds Agent Registry viewer, scoped GEAP context editor, Model Armor user, telemetry writer, `roles/run.invoker` on `portfolio-copilot-advisory-mcp`, and `roles/agentidentity.user` on `portfolio-copilot-google-3lo`.
-- **`portfolio-reviewer-agent` SPIFFE Agent Identity:** Holds Agent Registry viewer, scoped GEAP context editor, Model Armor user, telemetry writer, and `roles/run.invoker` on `portfolio-copilot-advisory-mcp`. It has no BigQuery, write, or brokerage access.
+- **`portfolio-copilot-reviewer-agent` SPIFFE Agent Identity:** Holds Agent Registry viewer, scoped GEAP context editor, Model Armor user, telemetry writer, and `roles/run.invoker` on `portfolio-copilot-advisory-mcp`. It has no BigQuery, write, or brokerage access.
 - **`portfolio-copilot-seed-sa`:** Zero-privilege service account identity that owns seeded test fixtures in Firestore and BigQuery (`scripts/load_test_data.sh`), demonstrating that service-account-owned data remains invisible to human IAP callers.
 
 ## Streaming and OAuth Flow
@@ -87,7 +87,7 @@ Proposed financial actions pass through three deterministic stages in trusted Go
 ```mermaid
 graph TD
     A["portfolio-copilot-agent drafts hitl_proposal"] --> B["Go BFF runs pkg/finance.CheckAllRules"]
-    B --> C["Go BFF calls portfolio-reviewer-agent over A2A"]
+    B --> C["Go BFF calls portfolio-copilot-reviewer-agent over A2A"]
     C --> D["Fail-Closed Verdict Merge"]
     D --> E["Vue ApprovalCard (Human Approve / Edit / Reject)"]
     E -->|Approve or Edit| F["Go BFF re-checks IPS rules and submits Alpaca paper order"]
@@ -95,6 +95,6 @@ graph TD
     F --> H["Firestore Audit Log: ACTION_EXECUTED"]
 ```
 
-1. **Server-side valuation, deterministic IPS floor, and independent reviewer:** When `frontend/server/a2a.go` extracts a `hitl_proposal` JSON block, the BFF mints a fresh server-side `action_id`, recomputes `estimated_price_usd` and `estimated_value_usd` from authoritative quotes (failing closed on missing quotes), persists via non-overwriting `CreateProposedAction`, and calls `frontend/server/reviewer.go` to run `pkg/finance.CheckAllRules` locally and invoke `portfolio-reviewer-agent` over A2A v1.0 with a BFF-signed `scope_token`. The merge is fail-closed: the LLM reviewer can veto a trade or add findings, cannot override a deterministic Go rule failure, and any reviewer outage fails closed.
+1. **Server-side valuation, deterministic IPS floor, and independent reviewer:** When `frontend/server/a2a.go` extracts a `hitl_proposal` JSON block, the BFF mints a fresh server-side `action_id`, recomputes `estimated_price_usd` and `estimated_value_usd` from authoritative quotes (failing closed on missing quotes), persists via non-overwriting `CreateProposedAction`, and calls `frontend/server/reviewer.go` to run `pkg/finance.CheckAllRules` locally and invoke `portfolio-copilot-reviewer-agent` over A2A v1.0 with a BFF-signed `scope_token`. The merge is fail-closed: the LLM reviewer can veto a trade or add findings, cannot override a deterministic Go rule failure, and any reviewer outage fails closed.
 2. **Human approval gate:** `frontend/server` persists `review_overall_pass` and `reviewer_verdict_id` on the staged `pending_approval` action and streams `hitl_approval_request` to `<ApprovalCard />`. Users can approve (disabled when compliance review fails), edit quantity or rationale, or reject the proposal.
 3. **Paper execution gate:** `frontend/server/hitl.go` verifies strict tenant ownership (`action.UserID == caller.UserID`), enforces persisted `review_overall_pass == true` (re-running full review on edits), recomputes notional valuation, re-runs `pkg/finance.CheckAllRules`, atomically claims `pending_approval -> approved` inside a Firestore transaction (`ClaimProposedActionForExecution`), submits an idempotent paper order through `pkg/alpaca.PaperExecutor`, and appends immutable audit entries in Firestore.

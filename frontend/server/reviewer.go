@@ -39,7 +39,7 @@ import (
 var reviewerVerdictFenceRe = regexp.MustCompile("(?s)```reviewer_verdict\\s*(\\{.*?\\})\\s*```")
 
 // NewReviewerClientFromEnv initializes an A2AClient targeting the independent
-// portfolio-reviewer-agent Cloud Run service when REVIEWER_AGENT_URL is set.
+// portfolio-copilot-reviewer-agent Cloud Run service when REVIEWER_AGENT_URL is set.
 func NewReviewerClientFromEnv() *A2AClient {
 	reviewerURL := strings.TrimRight(strings.TrimSpace(os.Getenv("REVIEWER_AGENT_URL")), "/")
 	if reviewerURL == "" {
@@ -353,7 +353,7 @@ func (c *A2AClient) invokeReviewer(ctx context.Context, userID string, action *c
 }
 
 // reviewProposedAction runs deterministic Go IPS verification and, when
-// REVIEWER_AGENT_URL is configured, invokes the independent portfolio-reviewer-agent
+// REVIEWER_AGENT_URL is configured, invokes the independent portfolio-copilot-reviewer-agent
 // over A2A v1.0, merging verdicts fail-closed and recording REVIEW_COMPLETED in Firestore.
 func (s *Server) reviewProposedAction(ctx context.Context, ginCtx *gin.Context, userID string, action *contracts.ProposedAction) *contracts.ReviewerVerdict {
 	det := s.buildDeterministicVerdict(ctx, userID, action)

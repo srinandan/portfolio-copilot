@@ -42,12 +42,12 @@ When you submit a goal, the copilot agent discovers authorized skills from Agent
  └───────┬──────────────────────────┬──────────────────────────┬──────────────────────────┘
          │                          │ A2A v1.0 (IAP)           │ A2A v1.0 (IAP)
          │ Firestore R/W,           ▼                          ▼
-         │ BQ Insert,   ┌───────────────────────┐  ┌──────────────────────────┐
-         │ DocAI,       │portfolio-copilot-agent│  │ portfolio-reviewer-agent │
-         │ Alpaca Paper │ • Copilot profile     │  │ • Reviewer profile       │
-         │              │ • Cloud Run Sandbox   │  │ • Read-only critic       │
-         │              │ • Model Armor + GEAP  │  │ • Model Armor + GEAP     │
-         │              └───┬───────────┬───────┘  └────────────┬─────────────┘
+         │ BQ Insert,   ┌───────────────────────┐  ┌──────────────────────────────────┐
+         │ DocAI,       │portfolio-copilot-agent│  │ portfolio-copilot-reviewer-agent │
+         │ Alpaca Paper │ • Copilot profile     │  │ • Reviewer profile               │
+         │              │ • Cloud Run Sandbox   │  │ • Read-only critic               │
+         │              │ • Model Armor + GEAP  │  │ • Model Armor + GEAP             │
+         │              └───┬───────────┬───────┘  └────────────┬─────────────────────┘
          │                  │           │                       │
          │   Agent Registry │   Bindings│ (3LO OBO +            │ Direct Cloud Run IAM
          │   Skills (global)│   Cloud Run IAM)                  │ (Cloud Run IAM)

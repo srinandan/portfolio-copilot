@@ -18,7 +18,7 @@ substitutions:
   _SERVICE: portfolio-copilot-frontend
   _AR_REPO: portfolio-copilot
   _AGENT_SERVICE: portfolio-copilot-agent
-  _REVIEWER_SERVICE: portfolio-reviewer-agent
+  _REVIEWER_SERVICE: portfolio-copilot-reviewer-agent
   _AGENT_IAP_AUDIENCE: ""
   _DOCUMENT_AI_PROCESSOR_ID: ""
   _DOCUMENT_AI_LOCATION: "us"

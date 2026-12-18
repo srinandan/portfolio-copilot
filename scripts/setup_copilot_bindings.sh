@@ -318,6 +318,22 @@ if [[ -z "${MCP_URN}" ]]; then
 fi
 echo "    MCP URN: ${MCP_URN}"
 
+ensure_auth_provider_labels() {
+  local provider_id="$1"
+  if [[ "${provider_id}" != portfolio-copilot* ]]; then
+    return 0
+  fi
+  if gcloud agent-identity auth-providers update "${provider_id}" \
+    --project="${PROJECT_ID}" \
+    --location="${REGION}" \
+    --update-labels="app=portfolio-copilot,appid=portfolio-copilot" \
+    --quiet >/dev/null 2>&1; then
+    echo "    ensured labels app=portfolio-copilot,appid=portfolio-copilot on authProviders/${provider_id}"
+  else
+    echo "    WARNING: could not update labels on authProviders/${provider_id}; run 'make ensure-labels' to verify." >&2
+  fi
+}
+
 MCP_AUTH_PROVIDER="${MCP_AUTH_PROVIDER:-}"
 # Use Google's canonical userinfo.email scope URL (not the shorthand "email")
 # so Auth Manager's granted-scope check matches Google OAuth's token response.
@@ -331,6 +347,7 @@ if [[ -n "${MCP_AUTH_PROVIDER}" ]]; then
     --member="${AGENT_PRINCIPAL}" \
     --role="roles/agentidentity.user" \
     --quiet >/dev/null
+  ensure_auth_provider_labels "${MCP_AUTH_PROVIDER}"
   if gcloud agent-registry bindings describe "${MCP_BINDING_ID}" --project="${PROJECT_ID}" --location="${REGION}" >/dev/null 2>&1; then
     echo "==> Binding ${MCP_BINDING_ID} already exists"
   else
@@ -357,6 +374,9 @@ if [[ -n "${BQ_AUTH_PROVIDER}" ]]; then
     --member="${AGENT_PRINCIPAL}" \
     --role="roles/agentidentity.user" \
     --quiet >/dev/null
+  if [[ "${BQ_AUTH_PROVIDER}" != "${MCP_AUTH_PROVIDER}" ]]; then
+    ensure_auth_provider_labels "${BQ_AUTH_PROVIDER}"
+  fi
 
   BQ_URN="$(gcloud agent-registry mcp-servers list \
     --project="${PROJECT_ID}" \

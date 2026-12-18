@@ -10,7 +10,7 @@ _COMMIT_SHA ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo local)
 
 export GOOGLE_CLOUD_PROJECT GOOGLE_CLOUD_LOCATION AGENT_REGISTRY_LOCATION DOCUMENT_AI_LOCATION DOCUMENT_AI_PROCESSOR_ID _COMMIT_SHA
 
-.PHONY: help install deploy deploy-frontend deploy-mcp deploy-copilot-agent bind-copilot-agent deploy-reviewer-agent bind-reviewer-agent deploy-gchat configure-gchat register-skills register-mcp setup-mcp-sa setup-kms setup-documentai setup-model-armor setup-all load-testdata local-frontend local-server local-ui local-mcp test test-go test-frontend test-scripts lint license-check license-fix check
+.PHONY: help install deploy deploy-frontend deploy-mcp deploy-copilot-agent bind-copilot-agent deploy-reviewer-agent bind-reviewer-agent deploy-gchat configure-gchat register-skills register-mcp setup-mcp-sa setup-kms setup-documentai setup-model-armor setup-all audit-labels ensure-labels load-testdata local-frontend local-server local-ui local-mcp test test-go test-frontend test-scripts lint license-check license-fix check
 
 help:
 	@echo "Portfolio Copilot Makefile"
@@ -32,7 +32,7 @@ help:
 	@echo "  make deploy                   - Deploy full stack (MCP server + copilot agent + frontend)"
 	@echo "  make deploy-mcp               - Deploy read-only Go MCP server to Cloud Run"
 	@echo "  make deploy-copilot-agent     - Deploy portfolio-copilot-agent on Cloud Run (agent-harness)"
-	@echo "  make deploy-reviewer-agent    - Deploy independent portfolio-reviewer-agent on Cloud Run"
+	@echo "  make deploy-reviewer-agent    - Deploy independent portfolio-copilot-reviewer-agent on Cloud Run"
 	@echo "  make deploy-gchat             - Deploy optional portfolio-copilot-gchat Google Chat adapter"
 	@echo "  make configure-gchat          - Configure Google Workspace Add-on Chat app via gcloud"
 	@echo "  make deploy-frontend          - Deploy frontend & Go BFF server to Cloud Run"
@@ -47,6 +47,8 @@ help:
 	@echo "  make setup-documentai         - Provision Document AI W-2 parser processor"
 	@echo "  make setup-model-armor        - Configure Google Cloud Model Armor floor settings & templates"
 	@echo "  make setup-all                - End-to-end infra & services setup (setup_all.sh)"
+	@echo "  make audit-labels             - Audit app/appid labels across label-capable GCP resources"
+	@echo "  make ensure-labels            - Idempotently backfill app/appid labels across GCP resources"
 	@echo "  make load-testdata            - Seed BigQuery and Firestore with canonical test data"
 
 install:
@@ -109,6 +111,12 @@ setup-model-armor:
 
 setup-all:
 	./scripts/setup_all.sh "$(GOOGLE_CLOUD_PROJECT)" "$(GOOGLE_CLOUD_LOCATION)"
+
+audit-labels:
+	./scripts/ensure_labels.sh --check "$(GOOGLE_CLOUD_PROJECT)" "$(GOOGLE_CLOUD_LOCATION)"
+
+ensure-labels:
+	./scripts/ensure_labels.sh "$(GOOGLE_CLOUD_PROJECT)" "$(GOOGLE_CLOUD_LOCATION)"
 
 load-testdata:
 	./scripts/load_test_data.sh "$(GOOGLE_CLOUD_PROJECT)" "$(GOOGLE_CLOUD_LOCATION)"
