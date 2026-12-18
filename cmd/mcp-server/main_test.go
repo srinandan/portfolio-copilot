@@ -17,6 +17,7 @@ package main
 import (
 	"context"
 	"reflect"
+	"strings"
 	"testing"
 
 	"portfolio-copilot/pkg/market"
@@ -235,6 +236,24 @@ func TestValidateAdvisoryMarketConfig(t *testing.T) {
 			name:    "advisory Cloud Run rejects blank SEC_EDGAR_USER_AGENT",
 			mode:    mcpserver.ModeAdvisory,
 			env:     map[string]string{"K_SERVICE": "portfolio-copilot-advisory-mcp", "SEC_EDGAR_USER_AGENT": "   "},
+			wantErr: true,
+		},
+		{
+			name:    "advisory rejects SEC_EDGAR_USER_AGENT with newline",
+			mode:    mcpserver.ModeAdvisory,
+			env:     map[string]string{"SEC_EDGAR_USER_AGENT": "App ops@example.com\nX-Injected: 1"},
+			wantErr: true,
+		},
+		{
+			name:    "advisory rejects SEC_EDGAR_USER_AGENT with carriage return or tab",
+			mode:    mcpserver.ModeAdvisory,
+			env:     map[string]string{"SEC_EDGAR_USER_AGENT": "App\tops@example.com\r"},
+			wantErr: true,
+		},
+		{
+			name:    "advisory rejects SEC_EDGAR_USER_AGENT exceeding 256 bytes",
+			mode:    mcpserver.ModeAdvisory,
+			env:     map[string]string{"SEC_EDGAR_USER_AGENT": "App " + strings.Repeat("a", 260)},
 			wantErr: true,
 		},
 		{

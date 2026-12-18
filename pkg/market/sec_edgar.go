@@ -26,6 +26,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"portfolio-copilot/pkg/contracts"
 )
@@ -36,7 +38,51 @@ const (
 	companyTickersPath    = "/files/company_tickers.json"
 	defaultSECUserAgent   = "portfolio-copilot (set SEC_EDGAR_USER_AGENT to a real contact)"
 	maxSECPayloadBytes    = 32 << 20 // 32 MiB safety cap for large XBRL companyfacts JSON
+	defaultSECTimeout     = 20 * time.Second
+	maxSECUserAgentLen    = 256
+	maxSECEntityNameBytes = 200
 )
+
+// ValidateSECUserAgent verifies that raw contains only printable ASCII characters
+// (rejecting CR, LF, tabs, control characters, and DEL) and is at most 256 bytes.
+// Callers must pass the untrimmed value so leading or trailing newlines are rejected.
+func ValidateSECUserAgent(raw string) error {
+	if len(raw) > maxSECUserAgentLen {
+		return fmt.Errorf("SEC_EDGAR_USER_AGENT exceeds maximum length of %d bytes", maxSECUserAgentLen)
+	}
+	for _, r := range raw {
+		if r < 0x20 || r > 0x7e {
+			return fmt.Errorf("SEC_EDGAR_USER_AGENT must contain only printable ASCII characters (no newlines or control characters)")
+		}
+	}
+	return nil
+}
+
+func isBidiControl(r rune) bool {
+	return r == 0x061C || r == 0x200E || r == 0x200F ||
+		(r >= 0x202A && r <= 0x202E) ||
+		(r >= 0x2066 && r <= 0x2069)
+}
+
+func sanitizeEntityName(raw string) string {
+	cleaned := strings.TrimSpace(strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\r' || r == '\t' {
+			return ' '
+		}
+		if unicode.IsControl(r) || isBidiControl(r) {
+			return -1
+		}
+		return r
+	}, raw))
+	if len(cleaned) <= maxSECEntityNameBytes {
+		return cleaned
+	}
+	end := maxSECEntityNameBytes
+	for end > 0 && !utf8.RuneStart(cleaned[end]) {
+		end--
+	}
+	return strings.TrimSpace(cleaned[:end])
+}
 
 var (
 	revenueTags           = []string{"RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues", "SalesRevenueNet"}
@@ -194,8 +240,7 @@ func NormalizeCompanyFacts(raw []byte, ticker string, cik string) (*contracts.Fu
 	}
 
 	var companyName *string
-	if payload.EntityName != "" {
-		name := payload.EntityName
+	if name := sanitizeEntityName(payload.EntityName); name != "" {
 		companyName = &name
 	}
 	var cikPtr *string
@@ -235,8 +280,9 @@ type SECEdgarClient struct {
 	wwwBaseURL  string
 	httpClient  *http.Client
 
-	mu        sync.RWMutex
-	tickerMap map[string]cikEntry
+	mu          sync.RWMutex
+	tickerMap   map[string]cikEntry
+	tickerGroup flightGroup[map[string]cikEntry]
 }
 
 // NewSECEdgarClient constructs an SECEdgarClient with sensible defaults.
@@ -257,9 +303,16 @@ func NewSECEdgarClient(cfg SECEdgarConfig) *SECEdgarClient {
 	if wwwURL == "" {
 		wwwURL = DefaultSECWWWBaseURL
 	}
-	hc := cfg.HTTPClient
-	if hc == nil {
-		hc = &http.Client{Timeout: 20 * time.Second}
+	var hc *http.Client
+	if cfg.HTTPClient == nil {
+		hc = &http.Client{Timeout: defaultSECTimeout, CheckRedirect: rejectQuoteRedirects}
+	} else {
+		cp := *cfg.HTTPClient
+		if cp.Timeout <= 0 {
+			cp.Timeout = defaultSECTimeout
+		}
+		cp.CheckRedirect = rejectQuoteRedirects
+		hc = &cp
 	}
 	return &SECEdgarClient{
 		userAgent:   ua,
@@ -302,35 +355,45 @@ func (c *SECEdgarClient) loadTickerMap(ctx context.Context) (map[string]cikEntry
 	}
 	c.mu.RUnlock()
 
-	raw, err := c.getBytes(ctx, c.wwwBaseURL+companyTickersPath)
-	if err != nil {
-		return nil, err
-	}
-	var decoded map[string]struct {
-		CIKStr json.Number `json:"cik_str"`
-		Ticker string      `json:"ticker"`
-		Title  string      `json:"title"`
-	}
-	if err := json.Unmarshal(raw, &decoded); err != nil {
-		return nil, fmt.Errorf("decode SEC company_tickers.json: %w", err)
-	}
-
-	mapping := make(map[string]cikEntry, len(decoded))
-	for _, entry := range decoded {
-		cikInt, err := entry.CIKStr.Int64()
-		if err != nil || entry.Ticker == "" {
-			continue
+	return c.tickerGroup.Do(ctx, companyTickersPath, func(fetchCtx context.Context) (map[string]cikEntry, error) {
+		c.mu.RLock()
+		if c.tickerMap != nil {
+			m := c.tickerMap
+			c.mu.RUnlock()
+			return m, nil
 		}
-		mapping[strings.ToUpper(entry.Ticker)] = cikEntry{
-			cik10: fmt.Sprintf("%010d", cikInt),
-			title: entry.Title,
-		}
-	}
+		c.mu.RUnlock()
 
-	c.mu.Lock()
-	c.tickerMap = mapping
-	c.mu.Unlock()
-	return mapping, nil
+		raw, err := c.getBytes(fetchCtx, c.wwwBaseURL+companyTickersPath)
+		if err != nil {
+			return nil, err
+		}
+		var decoded map[string]struct {
+			CIKStr json.Number `json:"cik_str"`
+			Ticker string      `json:"ticker"`
+			Title  string      `json:"title"`
+		}
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			return nil, fmt.Errorf("decode SEC company_tickers.json: %w", err)
+		}
+
+		mapping := make(map[string]cikEntry, len(decoded))
+		for _, entry := range decoded {
+			cikInt, err := entry.CIKStr.Int64()
+			if err != nil || cikInt <= 0 || entry.Ticker == "" {
+				continue
+			}
+			mapping[strings.ToUpper(entry.Ticker)] = cikEntry{
+				cik10: fmt.Sprintf("%010d", cikInt),
+				title: entry.Title,
+			}
+		}
+
+		c.mu.Lock()
+		c.tickerMap = mapping
+		c.mu.Unlock()
+		return mapping, nil
+	})
 }
 
 // ResolveCIK resolves a ticker symbol to its 10-digit zero-padded CIK and company title.
@@ -341,7 +404,7 @@ func (c *SECEdgarClient) ResolveCIK(ctx context.Context, ticker string) (string,
 	}
 	hit, ok := mapping[strings.ToUpper(strings.TrimSpace(ticker))]
 	if !ok {
-		return "", "", fmt.Errorf("no SEC CIK found for ticker %q", ticker)
+		return "", "", fmt.Errorf("no SEC CIK found for ticker %q", formatSafeTicker(ticker))
 	}
 	return hit.cik10, hit.title, nil
 }

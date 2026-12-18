@@ -65,6 +65,10 @@ if [[ "${MODE}" == "advisory" && -z "${SEC_EDGAR_USER_AGENT//[[:space:]]/}" ]]; 
   exit 1
 fi
 
+if [[ -n "${SEC_EDGAR_USER_AGENT}" ]] && { (( ${#SEC_EDGAR_USER_AGENT} > 256 )) || [[ "${SEC_EDGAR_USER_AGENT}" =~ [[:cntrl:]] ]]; }; then
+  echo "ERROR: SEC_EDGAR_USER_AGENT must be at most 256 characters and contain no control characters." >&2
+  exit 1
+fi
 for val in "${COMMIT_SHA}" "${REGION}" "${SERVICE}" "${MODE}" "${SERVICE_ACCOUNT}" \
   "${ALLOW_HEADLESS_IAM_CALLERS}" "${SEC_EDGAR_USER_AGENT}" "${OBO_ALLOWED_CLIENT_IDS}" \
   "${OBO_REQUIRED_SCOPES}" "${MOUNT_REVIEWER_SECRET}" "${BIGQUERY_DATASET}" "${COMPONENT}"; do

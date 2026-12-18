@@ -137,7 +137,7 @@ func TestScopeToken_MintAndVerifyValidation(t *testing.T) {
 	})
 
 	t.Run("rejects empty or blank tools and trims, deduplicates, and copies defensively", func(t *testing.T) {
-		for _, bad := range [][]string{nil, {}, {""}, {"   "}, {"get_portfolio_snapshot", " "}} {
+		for _, bad := range [][]string{nil, {}, {""}, {"   "}, {"get_portfolio_snapshot", " "}, {"analyze_equity"}, {"draft_rebalance_action"}} {
 			if _, err := MintScopeToken(validSecret, "demo_user", "act_1", bad, 0, now); err == nil {
 				t.Fatalf("MintScopeToken(tools=%v) succeeded, want error", bad)
 			}
@@ -182,6 +182,7 @@ func TestScopeToken_MintAndVerifyValidation(t *testing.T) {
 			{"long action_id", func(c *ScopeClaims) { c.ActionID = strings.Repeat("x", 129) }},
 			{"empty tools", func(c *ScopeClaims) { c.Tools = nil }},
 			{"blank tool entry", func(c *ScopeClaims) { c.Tools = []string{"get_portfolio_snapshot", ""} }},
+			{"disallowed tool entry", func(c *ScopeClaims) { c.Tools = []string{"get_portfolio_snapshot", "analyze_equity"} }},
 			{"expired", func(c *ScopeClaims) { c.Exp = now.Unix() }},
 			{"invalid sub", func(c *ScopeClaims) { c.Sub = "bad/user" }},
 		}

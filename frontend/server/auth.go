@@ -23,6 +23,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"google.golang.org/api/idtoken"
+	"portfolio-copilot/pkg/market"
 )
 
 const (
@@ -231,6 +232,11 @@ func validateProductionAuthConfig(getenv func(string) string) error {
 	}
 	if requireIAP && audience == "" {
 		return fmt.Errorf("refusing to start: IAP_JWT_AUDIENCE must be set when REQUIRE_IAP=true")
+	}
+	if rawUA := getenv("SEC_EDGAR_USER_AGENT"); rawUA != "" {
+		if err := market.ValidateSECUserAgent(rawUA); err != nil {
+			return err
+		}
 	}
 	return nil
 }

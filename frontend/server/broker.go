@@ -16,6 +16,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -43,6 +45,11 @@ func (s *Server) brokerEncryptionReady() bool {
 	return s.BrokerCipher != nil
 }
 
+func shortCallerHash(userID string) string {
+	sum := sha256.Sum256([]byte(userID))
+	return hex.EncodeToString(sum[:8])
+}
+
 func (s *Server) resolveUserAlpacaCredentials(ctx context.Context, userID string) (alpaca.Credentials, error) {
 	if !s.brokerEncryptionReady() {
 		return alpaca.Credentials{}, errBrokerEncryptionDisabled
@@ -50,18 +57,21 @@ func (s *Server) resolveUserAlpacaCredentials(ctx context.Context, userID string
 	if s.Store == nil {
 		return alpaca.Credentials{}, fmt.Errorf("credential store is unavailable")
 	}
+	callerHash := shortCallerHash(userID)
 	rec, err := s.Store.GetBrokerCredentials(ctx, userID)
 	if err != nil {
 		if store.IsNotFound(err) {
 			return alpaca.Credentials{}, errBrokerNotConnected
 		}
-		return alpaca.Credentials{}, fmt.Errorf("load Alpaca paper credentials: %w", err)
+		slog.WarnContext(ctx, "failed to load caller Alpaca credentials", "caller_hash", callerHash, "error", err)
+		return alpaca.Credentials{}, fmt.Errorf("failed to load stored Alpaca paper credentials")
 	}
 	if rec == nil || strings.TrimSpace(rec.EncryptedPayload) == "" {
 		return alpaca.Credentials{}, errBrokerNotConnected
 	}
 	creds, err := s.BrokerCipher.Decrypt(ctx, userID, rec.EncryptedPayload)
 	if err != nil {
+		slog.WarnContext(ctx, "failed to decrypt caller Alpaca credentials", "caller_hash", callerHash, "error", err)
 		return alpaca.Credentials{}, fmt.Errorf("stored Alpaca paper credentials could not be decrypted; please reconnect your key in Profile (/profile?tab=brokerage)")
 	}
 	return creds, nil

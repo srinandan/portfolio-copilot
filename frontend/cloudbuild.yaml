@@ -28,9 +28,14 @@ steps:
   # 1. Pull previous image from Artifact Registry to use as build layer cache
   - name: 'gcr.io/cloud-builders/docker'
     entrypoint: 'bash'
+    env:
+      - 'REGION=${_REGION}'
+      - 'PROJECT_ID=${PROJECT_ID}'
+      - 'AR_REPO=${_AR_REPO}'
+      - 'SERVICE=${_SERVICE}'
     args:
       - '-c'
-      - 'docker pull ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPO}/${_SERVICE}:latest || true'
+      - 'docker pull "$${REGION}-docker.pkg.dev/$${PROJECT_ID}/$${AR_REPO}/$${SERVICE}:latest" || true'
 
   # 2. Build the unified container image with cache
   - name: 'gcr.io/cloud-builders/docker'
@@ -57,46 +62,72 @@ steps:
   - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
     entrypoint: bash
     env:
+      - 'PROJECT_ID=${PROJECT_ID}'
+      - 'REGION=${_REGION}'
+      - 'AR_REPO=${_AR_REPO}'
+      - 'SERVICE=${_SERVICE}'
+      - 'COMMIT_SHA=${_COMMIT_SHA}'
+      - 'AGENT_SERVICE=${_AGENT_SERVICE}'
+      - 'REVIEWER_SERVICE=${_REVIEWER_SERVICE}'
+      - 'AGENT_IAP_AUDIENCE=${_AGENT_IAP_AUDIENCE}'
+      - 'DOCUMENT_AI_PROCESSOR_ID=${_DOCUMENT_AI_PROCESSOR_ID}'
+      - 'DOCUMENT_AI_LOCATION=${_DOCUMENT_AI_LOCATION}'
       - 'SEC_EDGAR_USER_AGENT=${_SEC_EDGAR_USER_AGENT}'
     args:
       - '-c'
       - |
-        set -eu
+        set -euo pipefail
+        LC_ALL=C
+        [[ "$${PROJECT_ID}" =~ ^[a-z][a-z0-9-]{4,28}[a-z0-9]$$ ]] || { echo "ERROR: invalid PROJECT_ID" >&2; exit 1; }
+        [[ "$${REGION}" =~ ^[a-z]+-[a-z]+[0-9]+$$ ]] || { echo "ERROR: invalid REGION" >&2; exit 1; }
+        [[ "$${AR_REPO}" =~ ^[a-z0-9][a-z0-9-]{0,62}$$ ]] || { echo "ERROR: invalid AR_REPO" >&2; exit 1; }
+        [[ "$${SERVICE}" =~ ^[a-z][a-z0-9-]{0,48}[a-z0-9]$$ ]] || { echo "ERROR: invalid SERVICE" >&2; exit 1; }
+        [[ "$${COMMIT_SHA}" =~ ^[A-Za-z0-9._-]{1,64}$$ ]] || { echo "ERROR: invalid COMMIT_SHA" >&2; exit 1; }
+        [[ "$${AGENT_SERVICE}" =~ ^[a-z][a-z0-9-]{0,48}[a-z0-9]$$ ]] || { echo "ERROR: invalid AGENT_SERVICE" >&2; exit 1; }
+        [[ "$${REVIEWER_SERVICE}" =~ ^[a-z][a-z0-9-]{0,48}[a-z0-9]$$ ]] || { echo "ERROR: invalid REVIEWER_SERVICE" >&2; exit 1; }
+        [[ "$${DOCUMENT_AI_LOCATION}" =~ ^[a-z0-9-]{1,32}$$ ]] || { echo "ERROR: invalid DOCUMENT_AI_LOCATION" >&2; exit 1; }
+
         if ! command -v jq &>/dev/null; then
           curl -fsSL -o /usr/local/bin/jq https://github.com/jqlang/jq/releases/download/jq-1.7.1/jq-linux-amd64 && \
             echo "5942c9b0934e510ee61eb3e30273f1b3fe2590df93933a93d7c58b81d19c8ff5  /usr/local/bin/jq" | sha256sum -c - && \
             chmod +x /usr/local/bin/jq
         fi
-        TOKEN=$(gcloud auth print-access-token)
-        AGENT_URL=$(gcloud run services describe "${_AGENT_SERVICE}" \
-          --region="${_REGION}" \
+        AGENT_URL=$(gcloud run services describe "$${AGENT_SERVICE}" \
+          --region="$${REGION}" \
           --format='value(status.url)' 2>/dev/null || echo "")
 
-        REVIEWER_AGENT_URL=$(gcloud run services describe "${_REVIEWER_SERVICE}" \
-          --region="${_REGION}" \
+        REVIEWER_AGENT_URL=$(gcloud run services describe "$${REVIEWER_SERVICE}" \
+          --region="$${REGION}" \
           --format='value(status.url)' 2>/dev/null || echo "")
 
-        AGENT_IAP_AUDIENCE="${_AGENT_IAP_AUDIENCE}"
         if [ -z "$${AGENT_IAP_AUDIENCE}" ]; then
           AGENT_IAP_AUDIENCE=$(gcloud iam service-accounts describe \
-            "portfolio-copilot-frontend-sa@${PROJECT_ID}.iam.gserviceaccount.com" \
+            "portfolio-copilot-frontend-sa@$${PROJECT_ID}.iam.gserviceaccount.com" \
             --format='value(oauth2ClientId)' 2>/dev/null || echo "")
         fi
 
-        DOCUMENT_AI_PROCESSOR_ID="${_DOCUMENT_AI_PROCESSOR_ID}"
         if [ -z "$${DOCUMENT_AI_PROCESSOR_ID}" ]; then
-          DOCUMENT_AI_PROCESSOR_ID=$(curl -s -H "Authorization: Bearer $${TOKEN}" \
-            "https://${_DOCUMENT_AI_LOCATION}-documentai.googleapis.com/v1/projects/${PROJECT_ID}/locations/${_DOCUMENT_AI_LOCATION}/processors" \
+          TOKEN=$(gcloud auth print-access-token)
+          if [[ -z "$${TOKEN}" || "$${TOKEN}" == *'"'* || "$${TOKEN}" == *'\'* || "$${TOKEN}" == *$$'\n'* || "$${TOKEN}" == *$$'\r'* ]]; then
+            echo "ERROR: invalid access token from gcloud" >&2
+            exit 1
+          fi
+          CURL_AUTH_CFG=$(umask 077 && mktemp)
+          trap 'rm -f "$${CURL_AUTH_CFG}"' EXIT
+          printf 'header = "Authorization: Bearer %s"\n' "$${TOKEN}" > "$${CURL_AUTH_CFG}"
+          DOCUMENT_AI_PROCESSOR_ID=$(curl -s -K "$${CURL_AUTH_CFG}" \
+            "https://$${DOCUMENT_AI_LOCATION}-documentai.googleapis.com/v1/projects/$${PROJECT_ID}/locations/$${DOCUMENT_AI_LOCATION}/processors" \
             | jq -r '.processors[]? | select(.type == "FORM_W2_PROCESSOR" and .state == "ENABLED") | .name // empty' \
             | head -n1 | awk -F'/' '{print $$NF}' || echo "")
+          rm -f "$${CURL_AUTH_CFG}"
         fi
 
         DEPLOY_ARGS=(
-          beta run deploy ${_SERVICE}
-          --image=${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPO}/${_SERVICE}:${_COMMIT_SHA}
-          --region=${_REGION}
-          --service-account=portfolio-copilot-frontend-sa@${PROJECT_ID}.iam.gserviceaccount.com
-          --labels=appid=portfolio-copilot,component=frontend,commit=${_COMMIT_SHA}
+          beta run deploy "$${SERVICE}"
+          --image="$${REGION}-docker.pkg.dev/$${PROJECT_ID}/$${AR_REPO}/$${SERVICE}:$${COMMIT_SHA}"
+          --region="$${REGION}"
+          --service-account="portfolio-copilot-frontend-sa@$${PROJECT_ID}.iam.gserviceaccount.com"
+          --labels="appid=portfolio-copilot,component=frontend,commit=$${COMMIT_SHA}"
           --min-instances=0
           --max=1
           --max-instances=1
@@ -105,44 +136,61 @@ steps:
           --iap
         )
 
-        PROJECT_NUMBER=$(gcloud projects describe "${PROJECT_ID}" --format='value(projectNumber)')
-        IAP_JWT_AUDIENCE="/projects/$${PROJECT_NUMBER}/locations/${_REGION}/services/${_SERVICE}"
-        if [[ "$${SEC_EDGAR_USER_AGENT:-}" == *"|"* || "$${SEC_EDGAR_USER_AGENT:-}" == *$$'\n'* || "$${SEC_EDGAR_USER_AGENT:-}" == *$$'\r'* ]]; then
-          echo "ERROR: _SEC_EDGAR_USER_AGENT must not contain '|' or newlines" >&2
+        PROJECT_NUMBER=$(gcloud projects describe "$${PROJECT_ID}" --format='value(projectNumber)')
+        IAP_JWT_AUDIENCE="/projects/$${PROJECT_NUMBER}/locations/$${REGION}/services/$${SERVICE}"
+        if [[ -n "$${SEC_EDGAR_USER_AGENT:-}" ]] && (( $${#SEC_EDGAR_USER_AGENT} > 256 )); then
+          echo "ERROR: _SEC_EDGAR_USER_AGENT exceeds 256 characters" >&2
           exit 1
         fi
+        if [[ "$${SEC_EDGAR_USER_AGENT:-}" =~ [[:cntrl:]] ]]; then
+          echo "ERROR: _SEC_EDGAR_USER_AGENT must not contain control characters" >&2
+          exit 1
+        fi
+        for val in "$${PROJECT_ID}" "$${REGION}" "$${SERVICE}" "$${IAP_JWT_AUDIENCE}" \
+          "$${SEC_EDGAR_USER_AGENT:-}" "$${AGENT_URL:-}" "$${AGENT_IAP_AUDIENCE:-}" \
+          "$${REVIEWER_AGENT_URL:-}" "$${DOCUMENT_AI_PROCESSOR_ID:-}" "$${DOCUMENT_AI_LOCATION}"; do
+          if [[ "$${val}" == *"|"* || "$${val}" == *$$'\n'* || "$${val}" == *$$'\r'* ]]; then
+            echo "ERROR: Cloud Run env var values must not contain '|' or newlines" >&2
+            exit 1
+          fi
+        done
         # Use ^|^ delimiter so SEC_EDGAR_USER_AGENT values with commas stay a single env var.
-        ENV_VARS="^|^PROJECT_ID=${PROJECT_ID}|FIRESTORE_PROJECT_ID=${PROJECT_ID}|GOOGLE_CLOUD_PROJECT=${PROJECT_ID}|OTEL_SERVICE_NAME=portfolio-copilot-frontend|REQUIRE_IAP=true|IAP_JWT_AUDIENCE=$${IAP_JWT_AUDIENCE}|FORWARD_USER_ASSERTION=true"
+        ENV_VARS="^|^PROJECT_ID=$${PROJECT_ID}|FIRESTORE_PROJECT_ID=$${PROJECT_ID}|GOOGLE_CLOUD_PROJECT=$${PROJECT_ID}|OTEL_SERVICE_NAME=portfolio-copilot-frontend|REQUIRE_IAP=true|IAP_JWT_AUDIENCE=$${IAP_JWT_AUDIENCE}|FORWARD_USER_ASSERTION=true"
         if [ -n "$${SEC_EDGAR_USER_AGENT:-}" ]; then
           ENV_VARS="$${ENV_VARS}|SEC_EDGAR_USER_AGENT=$${SEC_EDGAR_USER_AGENT}"
         fi
         if [ -n "$${AGENT_URL}" ]; then
-          echo "Deploying ${_SERVICE} with A2A AGENT_URL=$${AGENT_URL} (AGENT_AUTH_MODE=iap)"
+          echo "Deploying $${SERVICE} with A2A AGENT_URL=$${AGENT_URL} (AGENT_AUTH_MODE=iap)"
           ENV_VARS="$${ENV_VARS}|AGENT_URL=$${AGENT_URL}|AGENT_AUTH_MODE=iap"
           if [ -n "$${AGENT_IAP_AUDIENCE}" ]; then
             ENV_VARS="$${ENV_VARS}|AGENT_IAP_AUDIENCE=$${AGENT_IAP_AUDIENCE}"
           fi
         else
-          echo "WARN: no Cloud Run agent (${_AGENT_SERVICE}) found in ${_REGION};"
+          echo "WARN: no Cloud Run agent ($${AGENT_SERVICE}) found in $${REGION};"
           echo "      /api/plan will return 503 until portfolio-copilot-agent is deployed."
         fi
         if [ -n "$${REVIEWER_AGENT_URL}" ]; then
-          echo "Deploying ${_SERVICE} with independent REVIEWER_AGENT_URL=$${REVIEWER_AGENT_URL}"
+          echo "Deploying $${SERVICE} with independent REVIEWER_AGENT_URL=$${REVIEWER_AGENT_URL}"
           ENV_VARS="$${ENV_VARS}|REVIEWER_AGENT_URL=$${REVIEWER_AGENT_URL}"
         fi
         if [ -n "$${DOCUMENT_AI_PROCESSOR_ID}" ]; then
-          echo "Deploying ${_SERVICE} with DOCUMENT_AI_PROCESSOR_ID=$${DOCUMENT_AI_PROCESSOR_ID} (location: ${_DOCUMENT_AI_LOCATION})"
-          ENV_VARS="$${ENV_VARS}|DOCUMENT_AI_PROCESSOR_ID=$${DOCUMENT_AI_PROCESSOR_ID}|DOCUMENT_AI_LOCATION=${_DOCUMENT_AI_LOCATION}"
+          echo "Deploying $${SERVICE} with DOCUMENT_AI_PROCESSOR_ID=$${DOCUMENT_AI_PROCESSOR_ID} (location: $${DOCUMENT_AI_LOCATION})"
+          ENV_VARS="$${ENV_VARS}|DOCUMENT_AI_PROCESSOR_ID=$${DOCUMENT_AI_PROCESSOR_ID}|DOCUMENT_AI_LOCATION=$${DOCUMENT_AI_LOCATION}"
         fi
-        if gcloud kms keys describe user-broker-credentials --keyring=portfolio-copilot --location="${_REGION}" --project="${PROJECT_ID}" >/dev/null 2>&1; then
-          BROKER_KMS_KEY_NAME="projects/${PROJECT_ID}/locations/${_REGION}/keyRings/portfolio-copilot/cryptoKeys/user-broker-credentials"
-          echo "Deploying ${_SERVICE} with Cloud KMS key $${BROKER_KMS_KEY_NAME} for optional per-user Alpaca paper credentials"
+        if KMS_ERR=$(gcloud kms keys describe user-broker-credentials --keyring=portfolio-copilot --location="$${REGION}" --project="$${PROJECT_ID}" 2>&1 >/dev/null); then
+          BROKER_KMS_KEY_NAME="projects/$${PROJECT_ID}/locations/$${REGION}/keyRings/portfolio-copilot/cryptoKeys/user-broker-credentials"
+          echo "Deploying $${SERVICE} with Cloud KMS key $${BROKER_KMS_KEY_NAME} for optional per-user Alpaca paper credentials"
           ENV_VARS="$${ENV_VARS}|BROKER_KMS_KEY_NAME=$${BROKER_KMS_KEY_NAME}"
+        elif [[ "$${KMS_ERR}" == *"NOT_FOUND"* || "$${KMS_ERR,,}" == *"not found"* ]]; then
+          echo "WARN: Cloud KMS key portfolio-copilot/user-broker-credentials not found in $${REGION}; per-user brokerage connections remain disabled until make setup-kms is run"
+        else
+          echo "ERROR: failed to inspect Cloud KMS key portfolio-copilot/user-broker-credentials: $${KMS_ERR}" >&2
+          exit 1
         fi
         DEPLOY_ARGS+=(--set-env-vars="$${ENV_VARS}")
 
         SECRETS=""
-        if gcloud secrets describe REVIEWER_SCOPE_HMAC_KEY --project="${PROJECT_ID}" >/dev/null 2>&1; then
+        if gcloud secrets describe REVIEWER_SCOPE_HMAC_KEY --project="$${PROJECT_ID}" >/dev/null 2>&1; then
           echo "Mounting REVIEWER_SCOPE_HMAC_KEY from Secret Manager for scoped headless Reviewer calls"
           SECRETS="REVIEWER_SCOPE_HMAC_KEY=REVIEWER_SCOPE_HMAC_KEY:latest"
         fi

@@ -62,19 +62,26 @@ if [[ -z "${SEC_EDGAR_USER_AGENT//[[:space:]]/}" ]]; then
   echo "Error: SEC_EDGAR_USER_AGENT is required (for example, 'PortfolioCopilot you@example.com')." >&2
   exit 1
 fi
-for val in "${OBO_ALLOWED_CLIENT_IDS}" "${SPENDING_OBO_ALLOWED_CLIENT_IDS}" "${SEC_EDGAR_USER_AGENT}" "${REGION}"; do
-  if [[ "${val}" == *"|"* || "${val}" == *$'\n'* || "${val}" == *$'\r'* ]]; then
-    echo "Error: trigger substitution values must not contain '|' or newlines." >&2
-    exit 1
-  fi
-done
-
+LC_ALL=C
+[[ "${PROJECT_ID}" =~ ^[a-z][a-z0-9-]{4,28}[a-z0-9]$ ]] || { echo "Error: invalid PROJECT_ID '${PROJECT_ID}'." >&2; exit 1; }
+[[ "${REGION}" =~ ^[a-z]+-[a-z]+[0-9]+$ ]] || { echo "Error: invalid REGION '${REGION}'." >&2; exit 1; }
 GITHUB_OWNER=${GITHUB_OWNER:-srinandan}
 GITHUB_REPO=${GITHUB_REPO:-portfolio-copilot}
 CONNECTION_NAME=${CONNECTION_NAME:-portfolio-copilot-github}
 REPO_LINK_NAME=${REPO_LINK_NAME:-portfolio-copilot}
 AR_REPO=${AR_REPO:-portfolio-copilot}
 TAG_PATTERN=${TAG_PATTERN:-'^v.*$'}
+[[ "${AR_REPO}" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || { echo "Error: invalid AR_REPO '${AR_REPO}'." >&2; exit 1; }
+if (( ${#SEC_EDGAR_USER_AGENT} > 256 )) || [[ "${SEC_EDGAR_USER_AGENT}" =~ [[:cntrl:]] ]]; then
+  echo "Error: SEC_EDGAR_USER_AGENT must be at most 256 characters and contain no control characters." >&2
+  exit 1
+fi
+for val in "${OBO_ALLOWED_CLIENT_IDS}" "${SPENDING_OBO_ALLOWED_CLIENT_IDS}" "${SEC_EDGAR_USER_AGENT}" "${REGION}" "${AR_REPO}"; do
+  if [[ "${val}" == *"|"* || "${val}" == *$'\n'* || "${val}" == *$'\r'* ]]; then
+    echo "Error: trigger substitution values must not contain '|' or newlines." >&2
+    exit 1
+  fi
+done
 
 PROJECT_NUMBER=$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)')
 CB_SA="${PROJECT_NUMBER}@cloudbuild.gserviceaccount.com"
@@ -172,6 +179,27 @@ for ROLE in roles/run.admin roles/iam.serviceAccountUser roles/artifactregistry.
     --condition=None \
     --quiet
 done
+# Resource-scoped metadata-only viewers so Cloud Build can probe key/secret existence without access to payloads or decrypt.
+if gcloud kms keys describe user-broker-credentials --keyring=portfolio-copilot --location="$REGION" --project="$PROJECT_ID" &>/dev/null; then
+  gcloud kms keys add-iam-policy-binding user-broker-credentials \
+    --keyring=portfolio-copilot \
+    --location="$REGION" \
+    --project="$PROJECT_ID" \
+    --member="serviceAccount:${CB_SA}" \
+    --role="roles/cloudkms.viewer" \
+    --condition=None \
+    --quiet
+else
+  echo "NOTE: Cloud KMS key portfolio-copilot/user-broker-credentials not found in ${REGION}; run make setup-kms and re-run to grant roles/cloudkms.viewer to ${CB_SA}."
+fi
+if gcloud secrets describe REVIEWER_SCOPE_HMAC_KEY --project="$PROJECT_ID" &>/dev/null; then
+  gcloud secrets add-iam-policy-binding REVIEWER_SCOPE_HMAC_KEY \
+    --project="$PROJECT_ID" \
+    --member="serviceAccount:${CB_SA}" \
+    --role="roles/secretmanager.viewer" \
+    --condition=None \
+    --quiet
+fi
 
 echo "--- 6. Create tag-triggered build triggers ---"
 SPENDING_SA="portfolio-copilot-spending-sa@${PROJECT_ID}.iam.gserviceaccount.com"
@@ -185,8 +213,8 @@ declare -A SERVICES=(
 declare -A SUBSTITUTIONS=(
   ["advisory-mcp"]="^|^_REGION=${REGION}|_AR_REPO=${AR_REPO}|_COMMIT_SHA=\$SHORT_SHA|_MCP_MODE=advisory|_SERVICE=portfolio-copilot-advisory-mcp|_COMPONENT=advisory-mcp|_ALLOW_HEADLESS_IAM_CALLERS=true|_MOUNT_REVIEWER_SECRET=true|_SEC_EDGAR_USER_AGENT=${SEC_EDGAR_USER_AGENT}|_OBO_ALLOWED_CLIENT_IDS=${OBO_ALLOWED_CLIENT_IDS}"
   ["spending-mcp"]="^|^_REGION=${REGION}|_AR_REPO=${AR_REPO}|_COMMIT_SHA=\$SHORT_SHA|_MCP_MODE=spending|_SERVICE=portfolio-copilot-spending-mcp|_SERVICE_ACCOUNT=${SPENDING_SA}|_COMPONENT=spending-mcp|_ALLOW_HEADLESS_IAM_CALLERS=false|_MOUNT_REVIEWER_SECRET=false|_OBO_ALLOWED_CLIENT_IDS=${SPENDING_OBO_ALLOWED_CLIENT_IDS}"
-  ["copilot"]="_REGION=${REGION},_AR_REPO=${AR_REPO}"
-  ["reviewer"]="_REGION=${REGION},_AR_REPO=${AR_REPO}"
+  ["copilot"]="^|^_REGION=${REGION}|_AR_REPO=${AR_REPO}"
+  ["reviewer"]="^|^_REGION=${REGION}|_AR_REPO=${AR_REPO}"
   ["frontend"]="^|^_REGION=${REGION}|_AR_REPO=${AR_REPO}|_SEC_EDGAR_USER_AGENT=${SEC_EDGAR_USER_AGENT}"
 )
 

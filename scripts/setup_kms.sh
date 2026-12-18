@@ -28,6 +28,11 @@ if [ -z "$PROJECT_ID" ]; then
   echo "Usage: $0 <PROJECT_ID> [REGION]" >&2
   exit 1
 fi
+LC_ALL=C
+[[ "$PROJECT_ID" =~ ^[a-z][a-z0-9-]{4,28}[a-z0-9]$ ]] || { echo "ERROR: invalid PROJECT_ID '$PROJECT_ID'." >&2; exit 1; }
+[[ "$REGION" =~ ^[a-z]+-[a-z]+[0-9]+$ ]] || { echo "ERROR: invalid REGION '$REGION'." >&2; exit 1; }
+[[ "$KEYRING" =~ ^[a-zA-Z0-9_-]{1,63}$ ]] || { echo "ERROR: invalid BROKER_KMS_KEYRING '$KEYRING'." >&2; exit 1; }
+[[ "$CRYPTO_KEY" =~ ^[a-zA-Z0-9_-]{1,63}$ ]] || { echo "ERROR: invalid BROKER_KMS_KEY '$CRYPTO_KEY'." >&2; exit 1; }
 
 echo "Setting up Cloud KMS symmetric key in project $PROJECT_ID ($REGION)..."
 
@@ -78,6 +83,7 @@ if gcloud iam service-accounts describe "$FRONTEND_SA" --project="$PROJECT_ID" >
     --project="$PROJECT_ID" \
     --member="serviceAccount:${FRONTEND_SA}" \
     --role="roles/cloudkms.cryptoKeyEncrypterDecrypter" \
+    --condition=None \
     --quiet >/dev/null
   echo "Granted roles/cloudkms.cryptoKeyEncrypterDecrypter on $CRYPTO_KEY to $FRONTEND_SA"
 else
@@ -92,6 +98,7 @@ if gcloud iam service-accounts describe "$ADVISORY_SA" --project="$PROJECT_ID" >
     --project="$PROJECT_ID" \
     --member="serviceAccount:${ADVISORY_SA}" \
     --role="roles/cloudkms.cryptoKeyDecrypter" \
+    --condition=None \
     --quiet >/dev/null
   echo "Granted roles/cloudkms.cryptoKeyDecrypter (decrypt-only) on $CRYPTO_KEY to $ADVISORY_SA"
 else
@@ -99,3 +106,4 @@ else
 fi
 
 echo "Cloud KMS setup complete: projects/${PROJECT_ID}/locations/${REGION}/keyRings/${KEYRING}/cryptoKeys/${CRYPTO_KEY}"
+echo "NOTE: Cloud KMS DATA_READ Data Access audit logs are disabled by default in GCP. Enable them on cloudkms.googleapis.com to audit every decrypt call (ADR-0040)."

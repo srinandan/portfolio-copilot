@@ -21,7 +21,7 @@ Provision Secret Manager secrets (an auto-generated 256-bit `REVIEWER_SCOPE_HMAC
 export PROJECT_ID="$(gcloud config get-value project)"
 export REGION="us-central1"
 
-# Provision base infrastructure (including Cloud KMS key + IAM for portfolio-copilot-frontend-sa)
+# Provision base infrastructure (including Cloud KMS key + IAM for frontend-sa and advisory-sa)
 # and register all 8 skills in Agent Registry (global)
 make setup-all
 
@@ -87,8 +87,12 @@ gcloud beta iap web add-iam-policy-binding \
 To redeploy all five services in sequence after initial setup:
 
 ```bash
-make deploy
+OBO_ALLOWED_CLIENT_IDS="<OAUTH_CLIENT_ID>" \
+  SEC_EDGAR_USER_AGENT="PortfolioCopilot you@example.com" \
+  DOCUMENT_AI_PROCESSOR_ID=none make deploy
 ```
+
+> **Upgrading existing deployments:** Run `make setup-kms` (or `make bind-copilot-agent`) **before** redeploying `portfolio-copilot-advisory-mcp` so `portfolio-copilot-advisory-sa` holds `roles/cloudkms.cryptoKeyDecrypter` before receiving `BROKER_KMS_KEY_NAME`. If you use tag-triggered Cloud Build pipelines, update or recreate existing `portfolio-copilot-advisory-mcp-tag` and `portfolio-copilot-frontend-tag` triggers with `_SEC_EDGAR_USER_AGENT` and grant the Cloud Build service account resource-scoped `roles/cloudkms.viewer` (re-running `scripts/setup_cloudbuild_triggers.sh` grants the viewer bindings and skips existing triggers). Enable `cloudkms.googleapis.com` `DATA_READ` Data Access audit logs in GCP to audit every decrypt call.
 
 ### User Onboarding (COPILOT_USERS_GROUP)
 

@@ -31,8 +31,8 @@ import (
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
-	"portfolio-copilot/pkg/alpaca"
 	"portfolio-copilot/pkg/bigquery"
+	"portfolio-copilot/pkg/brokercrypto"
 	"portfolio-copilot/pkg/market"
 	"portfolio-copilot/pkg/mcpserver"
 	"portfolio-copilot/pkg/store"
@@ -110,7 +110,7 @@ func main() {
 		allowMockFallback := allowMCPMockFallback(os.Getenv)
 		fundamentals, quotes = newAdvisoryMarketProviders(os.Getenv, allowMockFallback)
 		if kmsKeyName := strings.TrimSpace(os.Getenv("BROKER_KMS_KEY_NAME")); kmsKeyName != "" {
-			cipher, err := alpaca.NewCloudKMSCipher(ctx, kmsKeyName)
+			cipher, err := brokercrypto.NewCloudKMSCipher(ctx, kmsKeyName)
 			if err != nil {
 				slog.Error("failed to initialize Cloud KMS cipher for per-user Alpaca quotes", "error", err)
 				os.Exit(1)
@@ -273,11 +273,17 @@ func validateAdvisoryMarketConfig(getenv func(string) string, mode mcpserver.Mod
 		return fmt.Errorf("ALPACA_API_KEY_ID and ALPACA_API_SECRET must both be set or both be unset")
 	}
 	if kmsKey := strings.TrimSpace(getenv("BROKER_KMS_KEY_NAME")); kmsKey != "" {
-		if err := alpaca.ValidateKMSKeyName(kmsKey); err != nil {
+		if err := brokercrypto.ValidateKMSKeyName(kmsKey); err != nil {
 			return err
 		}
 	}
-	if strings.TrimSpace(getenv("K_SERVICE")) != "" && strings.TrimSpace(getenv("SEC_EDGAR_USER_AGENT")) == "" {
+	rawUA := getenv("SEC_EDGAR_USER_AGENT")
+	if rawUA != "" {
+		if err := market.ValidateSECUserAgent(rawUA); err != nil {
+			return err
+		}
+	}
+	if strings.TrimSpace(getenv("K_SERVICE")) != "" && strings.TrimSpace(rawUA) == "" {
 		return fmt.Errorf("refusing to start advisory MCP on Cloud Run: SEC_EDGAR_USER_AGENT must be set (for example, \"PortfolioCopilot you@example.com\")")
 	}
 	return nil
@@ -286,6 +292,9 @@ func validateAdvisoryMarketConfig(getenv func(string) string, mode mcpserver.Mod
 func newAdvisoryMarketProviders(getenv func(string) string, allowMockFallback bool) (market.FundamentalsProvider, market.QuoteProvider) {
 	var fundamentals market.FundamentalsProvider
 	if ua := strings.TrimSpace(getenv("SEC_EDGAR_USER_AGENT")); ua != "" {
+		if !strings.Contains(ua, "@") {
+			slog.Warn("SEC_EDGAR_USER_AGENT does not appear to contain a contact email; SEC fair-access policy requires 'AppName contact@domain'")
+		}
 		edgar := market.NewEdgarFundamentalsProvider(market.NewSECEdgarClient(market.SECEdgarConfig{UserAgent: ua}))
 		fundamentals = market.NewCachedFundamentalsProvider(edgar, market.NewInMemoryTTLCache(market.DefaultCacheTTL, nil))
 		slog.Info("configured cached SEC EDGAR fundamentals provider")

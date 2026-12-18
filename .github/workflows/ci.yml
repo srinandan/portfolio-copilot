@@ -119,6 +119,11 @@ jobs:
               frontend/src/tests/*)
                 frontend=true
                 ;;
+              frontend/cloudbuild.yaml|frontend/Makefile)
+                frontend=true
+                docker=true
+                scripts=true
+                ;;
               frontend/*)
                 frontend=true
                 docker=true
@@ -126,7 +131,7 @@ jobs:
               deploy/Dockerfile.copilot|deploy/Dockerfile.reviewer)
                 agent_docker=true
                 ;;
-              scripts/*.py)
+              scripts/*|deploy/cloudbuild*.yaml)
                 scripts=true
                 ;;
               .golangci.yaml)

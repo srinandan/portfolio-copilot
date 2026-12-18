@@ -17,20 +17,20 @@ package main
 import (
 	"net/http"
 
-	"portfolio-copilot/pkg/alpaca"
+	"portfolio-copilot/pkg/brokercrypto"
 )
 
 // BrokerCipher encrypts and decrypts per-user Alpaca paper credentials bound to userID.
-type BrokerCipher = alpaca.BrokerCipher
+type BrokerCipher = brokercrypto.BrokerCipher
 
 // CloudKMSCipher uses Google Cloud KMS symmetric encryption with userID as AAD.
-type CloudKMSCipher = alpaca.CloudKMSCipher
+type CloudKMSCipher = brokercrypto.CloudKMSCipher
 
 // NewCloudKMSCipher creates a CloudKMSCipher authenticated via Application Default Credentials.
-var NewCloudKMSCipher = alpaca.NewCloudKMSCipher
+var NewCloudKMSCipher = brokercrypto.NewCloudKMSCipher
 
-var brokerCredAAD = alpaca.BrokerCredAAD
+var brokerCredAAD = brokercrypto.BrokerCredAAD
 
 func newCloudKMSCipherWithClient(keyName, baseURL string, client *http.Client) (*CloudKMSCipher, error) {
-	return alpaca.NewCloudKMSCipherWithClient(keyName, baseURL, client)
+	return brokercrypto.NewCloudKMSCipherWithClient(keyName, baseURL, client)
 }

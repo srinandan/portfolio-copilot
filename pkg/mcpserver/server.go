@@ -25,8 +25,8 @@ import (
 
 	"github.com/google/uuid"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
-	"portfolio-copilot/pkg/alpaca"
 	"portfolio-copilot/pkg/bigquery"
+	"portfolio-copilot/pkg/brokercrypto"
 	"portfolio-copilot/pkg/contracts"
 	"portfolio-copilot/pkg/finance"
 	"portfolio-copilot/pkg/market"
@@ -103,7 +103,7 @@ type BrokerCredentialReader interface {
 
 // BrokerCredentialDecrypter decrypts a caller's Cloud KMS-encrypted Alpaca credentials bound to userID.
 type BrokerCredentialDecrypter interface {
-	Decrypt(ctx context.Context, userID, ciphertextB64 string) (alpaca.Credentials, error)
+	Decrypt(ctx context.Context, userID, ciphertextB64 string) (brokercrypto.Credentials, error)
 }
 
 // Dependencies holds the read-only data and market providers for the MCP server.
@@ -133,6 +133,8 @@ type Server struct {
 	spendingService         SpendingQuerier
 	fundamentals            market.FundamentalsProvider
 	quotes                  market.QuoteProvider
+	quoteCache              *perCallerQuoteCache
+	quoteLimiter            *callerRateLimiter
 	nowFn                   func() time.Time
 	tools                   []ToolDefinition
 	enforceOBOAuth          bool
@@ -213,6 +215,8 @@ func New(deps Dependencies) *Server {
 		spendingService:         deps.SpendingService,
 		fundamentals:            fundamentals,
 		quotes:                  quotes,
+		quoteCache:              newPerCallerQuoteCache(defaultQuoteCacheTTL, defaultQuoteCacheMaxSize),
+		quoteLimiter:            newCallerRateLimiter(defaultQuoteRateLimit, defaultQuoteRateWindow, defaultQuoteRateMaxCallers),
 		nowFn:                   nowFn,
 		tools:                   buildToolDefinitions(mode),
 		enforceOBOAuth:          enforceOBO,
@@ -684,35 +688,65 @@ func (s *Server) toolDraftRebalanceAction(ctx context.Context, rawArgs json.RawM
 // fetchQuoteForCaller retrieves a quote using the authenticated caller's stored,
 // Cloud KMS-encrypted Alpaca paper key when available so each user uses their own
 // Alpaca rate-limit quota, falling back to s.quotes.GetQuote otherwise.
-// It only trusts the verified caller principal on ctx (never unverified tool args).
+// It validates ticker before reading Firestore/KMS, trusts only the verified
+// interactive 3LO caller principal on ctx (never unverified tool args or headless
+// reviewer scope tokens), and returns caller-safe error messages.
 func (s *Server) fetchQuoteForCaller(ctx context.Context, ticker string) (float64, error) {
 	if s.quotes == nil {
 		return 0, fmt.Errorf("quote provider is not configured")
 	}
-	if principal, ok := callerPrincipalFromContext(ctx); ok && principal.Sub != "" && s.brokerCreds != nil && s.brokerDecrypter != nil {
+	symbol, err := market.ValidateQuoteTicker(ticker)
+	if err != nil {
+		return 0, err
+	}
+	principal, hasPrincipal := callerPrincipalFromContext(ctx)
+	var callerHash string
+	if hasPrincipal {
+		callerHash = shortSHA256(principal.Sub)
+	}
+	_, isHeadless := scopeClaimsFromContext(ctx)
+	now := s.nowFn()
+	if hasPrincipal && !isHeadless && s.brokerCreds != nil && s.brokerDecrypter != nil {
 		if cqp, ok := s.quotes.(market.CredentialedQuoteProvider); ok {
+			cacheKey := quoteCacheKey(principal.Sub, symbol)
+			if price, hit := s.quoteCache.Get(cacheKey, now); hit {
+				return price, nil
+			}
+			if !s.quoteLimiter.Allow(principal.Sub, now) {
+				slog.WarnContext(ctx, "caller quote lookup rate limit exceeded", "caller_hash", callerHash, "ticker", symbol)
+				return 0, fmt.Errorf("live market quote rate limit exceeded; please retry shortly")
+			}
 			rec, err := s.brokerCreds.GetBrokerCredentials(ctx, principal.Sub)
 			if err != nil && !store.IsNotFound(err) {
-				slog.WarnContext(ctx, "failed to load caller Alpaca credentials", "error", err)
-				return 0, fmt.Errorf("load Alpaca paper credentials: %w", err)
+				slog.WarnContext(ctx, "failed to load caller Alpaca credentials", "caller_hash", callerHash, "error", err)
+				return 0, fmt.Errorf("failed to load stored Alpaca paper credentials")
 			}
 			if err == nil && rec != nil && strings.TrimSpace(rec.EncryptedPayload) != "" {
 				creds, decErr := s.brokerDecrypter.Decrypt(ctx, principal.Sub, rec.EncryptedPayload)
 				if decErr != nil {
-					slog.WarnContext(ctx, "failed to decrypt caller Alpaca credentials", "error", decErr)
+					slog.WarnContext(ctx, "failed to decrypt caller Alpaca credentials", "caller_hash", callerHash, "error", decErr)
 					return 0, fmt.Errorf("stored Alpaca paper credentials could not be decrypted; please reconnect your key in Profile (/profile?tab=brokerage)")
 				}
-				return cqp.GetQuoteWithCredentials(ctx, ticker, creds.APIKeyID, creds.APISecret)
+				price, qErr := cqp.GetQuoteWithCredentials(ctx, symbol, creds.APIKeyID, creds.APISecret)
+				if qErr != nil {
+					return 0, sanitizeQuoteError(ctx, callerHash, symbol, qErr)
+				}
+				s.quoteCache.Set(cacheKey, price, now)
+				return price, nil
 			}
 		}
 	}
-	return s.quotes.GetQuote(ctx, ticker)
+	price, qErr := s.quotes.GetQuote(ctx, symbol)
+	if qErr != nil {
+		return 0, sanitizeQuoteError(ctx, callerHash, symbol, qErr)
+	}
+	return price, nil
 }
 
 func (s *Server) computeAssessment(ctx context.Context, rawTicker string) (*contracts.EquityAssessment, error) {
-	ticker := strings.ToUpper(strings.TrimSpace(rawTicker))
-	if ticker == "" {
-		return nil, fmt.Errorf("ticker is required")
+	ticker, err := market.ValidateQuoteTicker(rawTicker)
+	if err != nil {
+		return nil, err
 	}
 	if s.fundamentals == nil {
 		return nil, fmt.Errorf("equity fundamentals provider is not configured")

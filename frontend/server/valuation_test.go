@@ -19,6 +19,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"portfolio-copilot/pkg/contracts"
@@ -143,6 +144,33 @@ func TestRecomputeActionValuation_LimitSell(t *testing.T) {
 					t.Fatal("expected error in RequireIAP mode")
 				}
 			})
+		}
+	})
+
+	t.Run("fails closed on decrypt or store error without falling back to shared quote key", func(t *testing.T) {
+		ms := newMockStore()
+		seedUserBrokerCreds(ms, "demo_user", "PKBYO1234", "byo-secret")
+		fallbackSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"trade":{"p":999.0}}`))
+		}))
+		defer fallbackSrv.Close()
+		srv := &Server{
+			Store: ms,
+			Quotes: market.NewAlpacaQuoteClient(market.AlpacaQuoteConfig{
+				APIKeyID:   "PKSHARED",
+				APISecret:  "SECSHARED",
+				BaseURL:    fallbackSrv.URL,
+				HTTPClient: fallbackSrv.Client(),
+			}),
+			BrokerCipher: newTestBrokerCipher(),
+		}
+		ms.brokerCreds["demo_user"].EncryptedPayload = "corrupted-ciphertext"
+		if _, err := srv.fetchAuthoritativeQuote(context.Background(), "demo_user", "SPY"); err == nil || !strings.Contains(err.Error(), "could not be decrypted") {
+			t.Fatalf("expected decrypt failure, got %v", err)
+		}
+		ms.failAll = true
+		if _, err := srv.fetchAuthoritativeQuote(context.Background(), "demo_user", "SPY"); err == nil || !strings.Contains(err.Error(), "failed to load stored Alpaca paper credentials") || strings.Contains(err.Error(), "mock upstream error") {
+			t.Fatalf("expected sanitized store failure, got %v", err)
 		}
 	})
 

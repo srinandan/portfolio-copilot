@@ -731,19 +731,28 @@ func (s *Server) HandlePlanA2A(ctx *gin.Context, req PlanRequest) {
 }
 
 // fetchAuthoritativeQuote retrieves a live quote for ticker, preferring the user's
-// decrypted BYO Alpaca credentials when connected and falling back to s.Quotes.GetQuote.
+// decrypted BYO Alpaca credentials when connected and falling back to s.Quotes.GetQuote
+// only when the user has not connected a key (failing closed on store or decrypt errors).
 func (s *Server) fetchAuthoritativeQuote(ctx context.Context, userID, ticker string) (float64, error) {
 	if s.Quotes == nil {
 		return 0, fmt.Errorf("quote provider is not configured")
 	}
+	symbol, err := market.ValidateQuoteTicker(ticker)
+	if err != nil {
+		return 0, err
+	}
 	if userID != "" && s.brokerEncryptionReady() {
 		if cqp, ok := s.Quotes.(market.CredentialedQuoteProvider); ok {
-			if creds, err := s.resolveUserAlpacaCredentials(ctx, userID); err == nil {
-				return cqp.GetQuoteWithCredentials(ctx, ticker, creds.APIKeyID, creds.APISecret)
+			creds, err := s.resolveUserAlpacaCredentials(ctx, userID)
+			if err == nil {
+				return cqp.GetQuoteWithCredentials(ctx, symbol, creds.APIKeyID, creds.APISecret)
+			}
+			if !errors.Is(err, errBrokerNotConnected) && !errors.Is(err, errBrokerEncryptionDisabled) {
+				return 0, err
 			}
 		}
 	}
-	return s.Quotes.GetQuote(ctx, ticker)
+	return s.Quotes.GetQuote(ctx, symbol)
 }
 
 // recomputeActionValuation replaces LLM- or client-supplied notional estimates

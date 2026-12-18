@@ -27,8 +27,66 @@ const (
 	// DefaultCacheTTL is 24 hours because company fundamentals change at most quarterly.
 	DefaultCacheTTL = 24 * time.Hour
 	// DefaultMaxCacheEntries bounds in-memory fundamentals cache size.
-	DefaultMaxCacheEntries = 1024
+	DefaultMaxCacheEntries     = 1024
+	defaultSingleflightTimeout = 30 * time.Second
 )
+
+type flightCall[T any] struct {
+	done chan struct{}
+	val  T
+	err  error
+}
+
+// flightGroup coalesces concurrent in-flight fetches for the same key so parallel
+// cache misses do not trigger duplicate upstream downloads.
+type flightGroup[T any] struct {
+	mu    sync.Mutex
+	calls map[string]*flightCall[T]
+}
+
+func (g *flightGroup[T]) Do(ctx context.Context, key string, fn func(context.Context) (T, error)) (T, error) {
+	if err := ctx.Err(); err != nil {
+		var zero T
+		return zero, err
+	}
+	g.mu.Lock()
+	if g.calls == nil {
+		g.calls = make(map[string]*flightCall[T])
+	}
+	if c, ok := g.calls[key]; ok {
+		g.mu.Unlock()
+		select {
+		case <-c.done:
+			return c.val, c.err
+		case <-ctx.Done():
+			var zero T
+			return zero, ctx.Err()
+		}
+	}
+	c := &flightCall[T]{done: make(chan struct{})}
+	g.calls[key] = c
+	g.mu.Unlock()
+
+	go func() {
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultSingleflightTimeout)
+		defer cancel()
+		defer func() {
+			g.mu.Lock()
+			delete(g.calls, key)
+			g.mu.Unlock()
+			close(c.done)
+		}()
+		c.val, c.err = fn(fetchCtx)
+	}()
+
+	select {
+	case <-c.done:
+		return c.val, c.err
+	case <-ctx.Done():
+		var zero T
+		return zero, ctx.Err()
+	}
+}
 
 // FundamentalsCache is a ticker-keyed TTL cache for FundamentalsSnapshot.
 type FundamentalsCache interface {
@@ -132,6 +190,7 @@ func (c *InMemoryTTLCache) Set(ticker string, snapshot *contracts.FundamentalsSn
 type CachedFundamentalsProvider struct {
 	provider FundamentalsProvider
 	cache    FundamentalsCache
+	group    flightGroup[*contracts.FundamentalsSnapshot]
 }
 
 // NewCachedFundamentalsProvider wraps provider with cache.
@@ -145,10 +204,15 @@ func (p *CachedFundamentalsProvider) GetFundamentals(ctx context.Context, ticker
 	if cached, ok := p.cache.Get(key); ok {
 		return cached, nil
 	}
-	snap, err := p.provider.GetFundamentals(ctx, key)
-	if err != nil {
-		return nil, err
-	}
-	p.cache.Set(key, snap)
-	return snap, nil
+	return p.group.Do(ctx, key, func(fetchCtx context.Context) (*contracts.FundamentalsSnapshot, error) {
+		if cached, ok := p.cache.Get(key); ok {
+			return cached, nil
+		}
+		snap, err := p.provider.GetFundamentals(fetchCtx, key)
+		if err != nil {
+			return nil, err
+		}
+		p.cache.Set(key, snap)
+		return snap, nil
+	})
 }

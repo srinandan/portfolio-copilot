@@ -113,6 +113,9 @@ func normalizeScopeTools(tools []string) ([]string, error) {
 		if t == "" {
 			return nil, fmt.Errorf("allowed tool name must not be blank")
 		}
+		if !slices.Contains(ReviewerAllowedTools, t) {
+			return nil, fmt.Errorf("tool %q is not permitted in reviewer scope tokens", t)
+		}
 		if _, dup := seen[t]; dup {
 			continue
 		}
