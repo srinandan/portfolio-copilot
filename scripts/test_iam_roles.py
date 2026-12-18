@@ -39,6 +39,10 @@ EXPECTED_ROLES: dict[str, set[str]] = {
         "bigquery.tables.get",
         "bigquery.tables.getData",
     },
+    "portfolio_copilot_bq_table_reader": {
+        "bigquery.tables.get",
+        "bigquery.tables.getData",
+    },
     "portfolio_copilot_bq_rw": {
         "bigquery.datasets.get",
         "bigquery.tables.get",
@@ -114,6 +118,8 @@ if cmd == "show":
         sys.stdout.write(open(dataset_path, encoding="utf-8").read())
 elif cmd == "update" and "--source" in args:
     shutil.copyfile(args[args.index("--source") + 1], dataset_path)
+elif cmd == "ls" and "--row_access_policies" in args:
+    sys.stdout.write(os.environ.get("STUB_RAPS_JSON", ""))
 """
 
 
@@ -211,7 +217,7 @@ def run_script(
 
 
 class IamRolesDefinitionTest(unittest.TestCase):
-    def test_defines_all_six_minimal_roles_with_valid_ids(self) -> None:
+    def test_defines_all_seven_minimal_roles_with_valid_ids(self) -> None:
         roles = parse_upsert_roles((SCRIPTS_DIR / "setup_iam_roles.sh").read_text(encoding="utf-8"))
         self.assertEqual(set(roles), set(EXPECTED_ROLES))
         for role_id, perms in roles.items():
@@ -384,6 +390,14 @@ class BigQuerySetupTest(unittest.TestCase):
             self.assertLess(bff_idx, user_idx)
             self.assertIn(f"{PROJECT_ID}.custom_ds.checking_transactions", queries[user_idx])
             self.assertIn('GRANT TO ("group:users@example.com")', queries[user_idx])
+            table_bindings = [c for c in calls if c[:2] == ["bq", "add-iam-policy-binding"]]
+            self.assertEqual(len(table_bindings), 1)
+            self.assertEqual(flag_value(table_bindings[0], "--member="), "group:users@example.com")
+            self.assertEqual(
+                flag_value(table_bindings[0], "--role="),
+                f"projects/{PROJECT_ID}/roles/portfolio_copilot_bq_table_reader",
+            )
+            self.assertEqual(table_bindings[0][-1], f"{PROJECT_ID}:custom_ds.checking_transactions")
 
             dataset = json.loads(dataset_path.read_text(encoding="utf-8"))
             self.assertIn({"role": BQ_RW_ROLE, "userByEmail": FRONTEND_SA}, dataset["access"])
@@ -407,6 +421,46 @@ class BigQuerySetupTest(unittest.TestCase):
             self.assertFalse(any("bff_service_account_access" in q for q in queries))
             self.assertEqual([c for c in calls if c[:2] == ["bq", "update"] and "--source" in c], [])
             self.assertIn("setup_cloudrun.sh", res.stdout)
+
+    def test_refuses_to_widen_restricted_user_rap_without_opt_in(self) -> None:
+        restricted_raps = json.dumps([
+            {
+                "rowAccessPolicyReference": {"policyId": "user_self_access"},
+                "grantees": ["group:users@example.com"],
+            }
+        ])
+        with tempfile.TemporaryDirectory() as tmp:
+            res, calls, _ = run_script(
+                "setup_bigquery.sh", [PROJECT_ID], Path(tmp), extra_env={"STUB_RAPS_JSON": restricted_raps}
+            )
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("refusing to widen", res.stderr)
+            queries = [c[-1] for c in calls if c[:2] == ["bq", "query"]]
+            self.assertFalse(any("user_self_access" in q for q in queries))
+
+            res_opt, calls_opt, _ = run_script(
+                "setup_bigquery.sh",
+                [PROJECT_ID],
+                Path(tmp),
+                extra_env={"STUB_RAPS_JSON": restricted_raps, "ALLOW_ALL_AUTHENTICATED_USERS": "true"},
+            )
+            self.assertEqual(res_opt.returncode, 0, res_opt.stderr)
+            queries_opt = [c[-1] for c in calls_opt if c[:2] == ["bq", "query"]]
+            self.assertTrue(any('GRANT TO ("allAuthenticatedUsers")' in q for q in queries_opt))
+
+    def test_rejects_invalid_project_and_dataset_identifiers(self) -> None:
+        for bad_proj in ("bad`proj", "bad;proj", f"{PROJECT_ID}\nevil", "ab"):
+            with self.subTest(bad_proj=bad_proj), tempfile.TemporaryDirectory() as tmp:
+                res, calls, _ = run_script("setup_bigquery.sh", [bad_proj], Path(tmp))
+                self.assertNotEqual(res.returncode, 0)
+                self.assertEqual(calls, [])
+        for bad_ds in ("bad`ds;DROP", "bad-ds", "bad ds", "custom_ds\nevil"):
+            with self.subTest(bad_ds=bad_ds), tempfile.TemporaryDirectory() as tmp:
+                res, calls, _ = run_script(
+                    "setup_bigquery.sh", [PROJECT_ID], Path(tmp), extra_env={"BIGQUERY_DATASET": bad_ds}
+                )
+                self.assertNotEqual(res.returncode, 0)
+                self.assertEqual(calls, [])
 
 
 if __name__ == "__main__":

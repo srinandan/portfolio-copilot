@@ -31,9 +31,14 @@ steps:
   # 1. Pull previous image for layer caching
   - name: 'gcr.io/cloud-builders/docker'
     entrypoint: 'bash'
+    env:
+      - 'REGION=${_REGION}'
+      - 'PROJECT_ID=${PROJECT_ID}'
+      - 'AR_REPO=${_AR_REPO}'
+      - 'SERVICE=${_SERVICE}'
     args:
       - '-c'
-      - 'docker pull ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPO}/${_SERVICE}:latest || true'
+      - 'docker pull "$${REGION}-docker.pkg.dev/$${PROJECT_ID}/$${AR_REPO}/$${SERVICE}:latest" || true'
 
   # 2. Build read-only Go MCP server container image
   - name: 'gcr.io/cloud-builders/docker'
@@ -66,6 +71,12 @@ steps:
   - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
     entrypoint: 'bash'
     env:
+      - 'PROJECT_ID=${PROJECT_ID}'
+      - 'REGION=${_REGION}'
+      - 'AR_REPO=${_AR_REPO}'
+      - 'SERVICE=${_SERVICE}'
+      - 'COMPONENT=${_COMPONENT}'
+      - 'COMMIT_SHA=${_COMMIT_SHA}'
       - 'MCP_MODE=${_MCP_MODE}'
       - 'SERVICE_ACCOUNT=${_SERVICE_ACCOUNT}'
       - 'ALLOW_HEADLESS_IAM_CALLERS=${_ALLOW_HEADLESS_IAM_CALLERS}'
@@ -78,16 +89,48 @@ steps:
       - '-c'
       - |
         set -euo pipefail
-        if [[ -z "$${SERVICE_ACCOUNT:-}" ]]; then
-          SERVICE_ACCOUNT="portfolio-copilot-advisory-sa@${PROJECT_ID}.iam.gserviceaccount.com"
+        LC_ALL=C
+        [[ "$${PROJECT_ID}" =~ ^[a-z][a-z0-9-]{4,28}[a-z0-9]$$ ]] || { echo "ERROR: invalid PROJECT_ID" >&2; exit 1; }
+        [[ "$${REGION}" =~ ^[a-z]+-[a-z]+[0-9]+$$ ]] || { echo "ERROR: invalid REGION" >&2; exit 1; }
+        [[ "$${AR_REPO}" =~ ^[a-z0-9][a-z0-9-]{0,62}$$ ]] || { echo "ERROR: invalid AR_REPO" >&2; exit 1; }
+        [[ "$${SERVICE}" =~ ^[a-z][a-z0-9-]{0,48}[a-z0-9]$$ ]] || { echo "ERROR: invalid SERVICE" >&2; exit 1; }
+        [[ "$${COMPONENT}" =~ ^[a-z0-9][a-z0-9-]{0,62}$$ ]] || { echo "ERROR: invalid COMPONENT" >&2; exit 1; }
+        [[ "$${COMMIT_SHA}" =~ ^[A-Za-z0-9._-]{1,64}$$ ]] || { echo "ERROR: invalid COMMIT_SHA" >&2; exit 1; }
+        [[ "$${BIGQUERY_DATASET}" =~ ^[A-Za-z0-9_]{1,128}$$ ]] || { echo "ERROR: invalid BIGQUERY_DATASET" >&2; exit 1; }
+        if [[ "$${MCP_MODE}" != "advisory" && "$${MCP_MODE}" != "spending" ]]; then
+          echo "ERROR: MCP_MODE must be 'advisory' or 'spending'" >&2
+          exit 1
         fi
+        if [[ "$${MCP_MODE}" == "spending" ]]; then
+          if [[ -z "$${SERVICE_ACCOUNT:-}" || "$${SERVICE_ACCOUNT}" == *advisory* ]]; then
+            echo "ERROR: spending mode requires an explicit non-advisory _SERVICE_ACCOUNT" >&2
+            exit 1
+          fi
+          if [[ "$${SERVICE}" == "portfolio-copilot-advisory-mcp" ]]; then
+            echo "ERROR: spending mode must not deploy to portfolio-copilot-advisory-mcp" >&2
+            exit 1
+          fi
+          if [[ "$${MOUNT_REVIEWER_SECRET}" == "true" ]]; then
+            echo "ERROR: spending mode must not mount REVIEWER_SCOPE_HMAC_KEY" >&2
+            exit 1
+          fi
+        elif [[ -z "$${SERVICE_ACCOUNT:-}" ]]; then
+          SERVICE_ACCOUNT="portfolio-copilot-advisory-sa@$${PROJECT_ID}.iam.gserviceaccount.com"
+        fi
+        for val in "$${MCP_MODE}" "$${PROJECT_ID}" "$${SERVICE}" "$${ALLOW_HEADLESS_IAM_CALLERS}" \
+          "$${BIGQUERY_DATASET}" "$${SEC_EDGAR_USER_AGENT:-}" "$${OBO_ALLOWED_CLIENT_IDS:-}" "$${OBO_REQUIRED_SCOPES:-}"; do
+          if [[ "$${val}" == *"|"* || "$${val}" == *$$'\n'* || "$${val}" == *$$'\r'* ]]; then
+            echo "ERROR: Cloud Run env var values must not contain '|' or newlines" >&2
+            exit 1
+          fi
+        done
         # Use ^|^ as the gcloud --set-env-vars delimiter so comma-separated values
         # (such as OBO_ALLOWED_CLIENT_IDS and OBO_REQUIRED_SCOPES) stay a single env var.
-        ENV_VARS="^|^MCP_MODE=$${MCP_MODE}|PROJECT_ID=${PROJECT_ID}|GOOGLE_CLOUD_PROJECT=${PROJECT_ID}|OTEL_SERVICE_NAME=${_SERVICE}|ENFORCE_OBO_AUTH=true|ALLOW_HEADLESS_IAM_CALLERS=$${ALLOW_HEADLESS_IAM_CALLERS}"
+        ENV_VARS="^|^MCP_MODE=$${MCP_MODE}|PROJECT_ID=$${PROJECT_ID}|GOOGLE_CLOUD_PROJECT=$${PROJECT_ID}|OTEL_SERVICE_NAME=$${SERVICE}|ENFORCE_OBO_AUTH=true|ALLOW_HEADLESS_IAM_CALLERS=$${ALLOW_HEADLESS_IAM_CALLERS}"
         if [[ "$${MCP_MODE}" == "spending" ]]; then
-          ENV_VARS="$${ENV_VARS}|BIGQUERY_PROJECT_ID=${PROJECT_ID}|BIGQUERY_DATASET=$${BIGQUERY_DATASET}"
+          ENV_VARS="$${ENV_VARS}|BIGQUERY_PROJECT_ID=$${PROJECT_ID}|BIGQUERY_DATASET=$${BIGQUERY_DATASET}"
         else
-          ENV_VARS="$${ENV_VARS}|FIRESTORE_PROJECT_ID=${PROJECT_ID}"
+          ENV_VARS="$${ENV_VARS}|FIRESTORE_PROJECT_ID=$${PROJECT_ID}"
         fi
         if [[ -n "$${SEC_EDGAR_USER_AGENT:-}" ]]; then
           ENV_VARS="$${ENV_VARS}|SEC_EDGAR_USER_AGENT=$${SEC_EDGAR_USER_AGENT}"
@@ -99,15 +142,15 @@ steps:
           ENV_VARS="$${ENV_VARS}|OBO_REQUIRED_SCOPES=$${OBO_REQUIRED_SCOPES}"
         fi
         DEPLOY_ARGS=(
-          run deploy "${_SERVICE}"
-          --image="${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPO}/${_SERVICE}:${_COMMIT_SHA}"
-          --region="${_REGION}"
+          run deploy "$${SERVICE}"
+          --image="$${REGION}-docker.pkg.dev/$${PROJECT_ID}/$${AR_REPO}/$${SERVICE}:$${COMMIT_SHA}"
+          --region="$${REGION}"
           --service-account="$${SERVICE_ACCOUNT}"
-          --labels="app=portfolio-copilot,appid=portfolio-copilot,component=${_COMPONENT},commit=${_COMMIT_SHA}"
+          --labels="app=portfolio-copilot,appid=portfolio-copilot,component=$${COMPONENT},commit=$${COMMIT_SHA}"
           --no-allow-unauthenticated
           --min-instances=0
-          --max=1
           --max-instances=1
+          --concurrency=10
           --timeout=60
           --set-env-vars="$${ENV_VARS}"
           --quiet
@@ -116,14 +159,15 @@ steps:
           # Fail the build if REVIEWER_SCOPE_HMAC_KEY is missing: Cloud Run GFE strips
           # X-Serverless-Authorization before reaching the container, so the BFF-signed
           # HMAC scope_token is mandatory to scope headless Reviewer MCP calls (issue #421).
-          if ! gcloud secrets describe REVIEWER_SCOPE_HMAC_KEY --project="${PROJECT_ID}" >/dev/null 2>&1; then
-            echo "ERROR: REVIEWER_SCOPE_HMAC_KEY secret is required in Secret Manager; run ./scripts/setup_secrets.sh ${PROJECT_ID}" >&2
+          if ! gcloud secrets describe REVIEWER_SCOPE_HMAC_KEY --project="$${PROJECT_ID}" >/dev/null 2>&1; then
+            echo "ERROR: REVIEWER_SCOPE_HMAC_KEY secret is required in Secret Manager; run ./scripts/setup_secrets.sh $${PROJECT_ID}" >&2
             exit 1
           fi
           echo "Mounting REVIEWER_SCOPE_HMAC_KEY from Secret Manager for scoped headless Reviewer calls"
           DEPLOY_ARGS+=(--set-secrets="REVIEWER_SCOPE_HMAC_KEY=REVIEWER_SCOPE_HMAC_KEY:latest")
         else
-          echo "Skipping REVIEWER_SCOPE_HMAC_KEY mount (_MOUNT_REVIEWER_SECRET=$${MOUNT_REVIEWER_SECRET})"
+          echo "Skipping REVIEWER_SCOPE_HMAC_KEY mount and clearing any previously mounted secrets"
+          DEPLOY_ARGS+=(--clear-secrets)
         fi
         gcloud "$${DEPLOY_ARGS[@]}"
 

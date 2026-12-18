@@ -15,12 +15,17 @@
 package mcpserver
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"math"
+	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"portfolio-copilot/pkg/bigquery"
 	"portfolio-copilot/pkg/finance"
@@ -31,6 +36,8 @@ const (
 	defaultTransactionsLimit    = 100
 	defaultSQLQueryLimit        = 100
 	maxSpendingQueryLimit       = 500
+	maxSQLCellBytes             = 1024
+	maxSQLResponseBytes         = 64 * 1024
 	spendingDateLayout          = "2006-01-02"
 )
 
@@ -241,7 +248,7 @@ func (s *Server) toolQuerySpendingSQL(ctx context.Context, rawArgs json.RawMessa
 		SQL   string `json:"sql"`
 		Limit *int   `json:"limit"`
 	}
-	if err := json.Unmarshal(rawArgs, &args); err != nil {
+	if err := decodeStrictJSON(rawArgs, &args); err != nil {
 		return errToolResult(fmt.Errorf("invalid arguments: %w", err))
 	}
 	sqlText := strings.TrimSpace(args.SQL)
@@ -251,6 +258,9 @@ func (s *Server) toolQuerySpendingSQL(ctx context.Context, rawArgs json.RawMessa
 	limit, err := parseLimit(args.Limit, defaultSQLQueryLimit)
 	if err != nil {
 		return errToolResult(err)
+	}
+	if _, ok := callerPrincipalFromContext(ctx); !ok {
+		return errToolResult(fmt.Errorf("unauthorized: verified caller principal is required"))
 	}
 	token, err := requireVerifiedUserToken(ctx)
 	if err != nil {
@@ -270,21 +280,131 @@ func (s *Server) toolQuerySpendingSQL(ctx context.Context, rawArgs json.RawMessa
 	if err != nil {
 		return errToolResult(err)
 	}
+	for _, col := range res.Columns {
+		if isRestrictedSpendingColumn(col) {
+			return errToolResult(fmt.Errorf("query rejected: restricted column selected"))
+		}
+	}
+	payload, err := boundSQLQueryResponse(res, maxSQLCellBytes, maxSQLResponseBytes)
+	if err != nil {
+		return errToolResult(err)
+	}
+	return okJSONResult(payload)
+}
+
+func decodeStrictJSON(raw json.RawMessage, dst any) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return fmt.Errorf("unexpected trailing JSON input")
+	}
+	return nil
+}
+
+func isRestrictedSpendingColumn(col string) bool {
+	switch strings.ToLower(strings.TrimSpace(col)) {
+	case "user_id", "user_email", "raw_category":
+		return true
+	default:
+		return false
+	}
+}
+
+func truncateUTF8(s string, maxBytes int) (string, bool) {
+	if len(s) <= maxBytes {
+		return s, false
+	}
+	end := maxBytes
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end], true
+}
+
+func truncateCellValue(v any, maxBytes int) (any, bool) {
+	switch val := v.(type) {
+	case string:
+		return truncateUTF8(val, maxBytes)
+	case []any:
+		truncated := false
+		out := make([]any, len(val))
+		for i, elem := range val {
+			tv, t := truncateCellValue(elem, maxBytes)
+			out[i] = tv
+			truncated = truncated || t
+		}
+		return out, truncated
+	case map[string]any:
+		truncated := false
+		out := make(map[string]any, len(val))
+		for k, elem := range val {
+			tv, t := truncateCellValue(elem, maxBytes)
+			out[k] = tv
+			truncated = truncated || t
+		}
+		return out, truncated
+	default:
+		return v, false
+	}
+}
+
+func boundSQLQueryResponse(res bigquery.UserQueryResult, maxCellBytes, maxRespBytes int) (map[string]any, error) {
 	cols := res.Columns
 	if cols == nil {
 		cols = []string{}
 	}
-	rows := res.Rows
-	if rows == nil {
-		rows = []map[string]any{}
+	truncated := res.Truncated
+	rows := make([]map[string]any, 0, len(res.Rows))
+	for _, row := range res.Rows {
+		bounded := make(map[string]any, len(row))
+		for k, v := range row {
+			tv, t := truncateCellValue(v, maxCellBytes)
+			bounded[k] = tv
+			truncated = truncated || t
+		}
+		rows = append(rows, bounded)
 	}
-	return okJSONResult(map[string]any{
-		"columns":         cols,
-		"rows":            rows,
-		"row_count":       len(rows),
-		"truncated":       res.Truncated,
-		"bytes_processed": res.BytesProcessed,
+
+	build := func(r []map[string]any, trunc bool) map[string]any {
+		return map[string]any{
+			"columns":         cols,
+			"rows":            r,
+			"row_count":       len(r),
+			"truncated":       trunc,
+			"bytes_processed": res.BytesProcessed,
+		}
+	}
+
+	if encoded, err := json.Marshal(build(rows, truncated)); err != nil {
+		return nil, fmt.Errorf("marshal query result: %w", err)
+	} else if len(encoded) <= maxRespBytes {
+		return build(rows, truncated), nil
+	}
+	if encoded, err := json.Marshal(build(rows[:0], true)); err != nil {
+		return nil, fmt.Errorf("marshal query result: %w", err)
+	} else if len(encoded) > maxRespBytes {
+		return nil, fmt.Errorf("query result exceeded maximum response size")
+	}
+	// Binary search the largest prefix of rows that still fits within maxRespBytes.
+	var marshalErr error
+	exceeds := sort.Search(len(rows), func(n int) bool {
+		if marshalErr != nil {
+			return true
+		}
+		encoded, err := json.Marshal(build(rows[:n+1], true))
+		if err != nil {
+			marshalErr = err
+			return true
+		}
+		return len(encoded) > maxRespBytes
 	})
+	if marshalErr != nil {
+		return nil, fmt.Errorf("marshal query result: %w", marshalErr)
+	}
+	return build(rows[:exceeds], true), nil
 }
 
 func buildSpendingToolDefinitions() []ToolDefinition {
@@ -326,7 +446,7 @@ func buildSpendingToolDefinitions() []ToolDefinition {
 			Name:        "query_spending_sql",
 			Description: "Run a validated read-only GoogleSQL SELECT query against checking_transactions as the authenticated caller (3LO OBO, RLS-enforced, 10 MB scan cap, no DDL/DML or routines).",
 			InputSchema: objSchema(map[string]any{
-				"sql":   strProp("Single GoogleSQL SELECT statement referencing checking_transactions (no semicolons)."),
+				"sql":   strProp("Single GoogleSQL SELECT referencing checking_transactions using transaction_date, amount, description, or normalized_category (no SELECT *, semicolons, or routines)."),
 				"limit": intProp("Optional maximum rows to return (1-500, default 100)."),
 			}, []string{"sql"}),
 		},

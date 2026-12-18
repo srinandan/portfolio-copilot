@@ -474,18 +474,74 @@ func TestSpendingServer_Tools(t *testing.T) {
 			t.Fatalf("expected [] columns and rows, got %+v", tcEmpty)
 		}
 
-		// validation errors
-		for _, args := range []map[string]any{{"sql": ""}, {"sql": "   "}, {"sql": "SELECT 1", "limit": 0}, {"sql": "SELECT 1", "limit": 501}} {
+		// validation errors (including unknown JSON fields like user_id)
+		for _, args := range []map[string]any{
+			{"sql": ""},
+			{"sql": "   "},
+			{"sql": "SELECT amount FROM checking_transactions", "limit": 0},
+			{"sql": "SELECT amount FROM checking_transactions", "limit": 501},
+			{"sql": "SELECT amount FROM checking_transactions", "user_id": "other_user"},
+			{"sql": "SELECT amount FROM checking_transactions", "extra": true},
+		} {
 			_, tcBad, _ := callSpendingTool(t, h, "tok-a", "query_spending_sql", args)
 			if !tcBad.IsError {
 				t.Errorf("expected error for query_spending_sql args %+v", args)
 			}
 		}
 
-		// belt-and-suspenders: direct handler call with scope claims fails
+		// rejects restricted columns returned by query result
+		for _, col := range []string{"user_id", "USER_EMAIL", "raw_category"} {
+			fq.queryRes = bigquery.UserQueryResult{
+				Columns: []string{"amount", col},
+				Rows:    []map[string]any{{"amount": -5.0, col: "secret"}},
+			}
+			_, tcCol, _ := callSpendingTool(t, h, "tok-a", "query_spending_sql", map[string]any{"sql": "SELECT amount FROM checking_transactions"})
+			if !tcCol.IsError || !strings.Contains(tcCol.Content[0].Text, "restricted column") {
+				t.Errorf("expected restricted column error for %q, got %+v", col, tcCol)
+			}
+		}
+
+		// truncates oversized UTF-8 cell values and oversized response payloads
+		fq.queryRes = bigquery.UserQueryResult{
+			Columns: []string{"description"},
+			Rows:    []map[string]any{{"description": strings.Repeat("é", maxSQLCellBytes)}},
+		}
+		_, tcCell, outCell := callSpendingTool(t, h, "tok-a", "query_spending_sql", map[string]any{"sql": "SELECT description FROM checking_transactions"})
+		if tcCell.IsError || outCell["truncated"] != true {
+			t.Fatalf("expected truncated cell result, got %+v", tcCell)
+		}
+		cellText := outCell["rows"].([]any)[0].(map[string]any)["description"].(string)
+		if len(cellText) > maxSQLCellBytes || strings.ContainsRune(cellText, '\uFFFD') {
+			t.Fatalf("invalid truncated cell len=%d", len(cellText))
+		}
+
+		manyRows := make([]map[string]any, 120)
+		for i := range manyRows {
+			manyRows[i] = map[string]any{"description": strings.Repeat("x", maxSQLCellBytes)}
+		}
+		fq.queryRes = bigquery.UserQueryResult{
+			Columns: []string{"description"},
+			Rows:    manyRows,
+		}
+		_, tcMany, outMany := callSpendingTool(t, h, "tok-a", "query_spending_sql", map[string]any{"sql": "SELECT description FROM checking_transactions"})
+		if tcMany.IsError || outMany["truncated"] != true {
+			t.Fatalf("expected truncated response for large result set, got %+v", tcMany)
+		}
+		if len(tcMany.Content[0].Text) > maxSQLResponseBytes {
+			t.Fatalf("response size %d exceeds maxSQLResponseBytes %d", len(tcMany.Content[0].Text), maxSQLResponseBytes)
+		}
+		if int(outMany["row_count"].(float64)) >= len(manyRows) || int(outMany["row_count"].(float64)) == 0 {
+			t.Fatalf("unexpected bounded row_count: %v", outMany["row_count"])
+		}
+
+		// belt-and-suspenders: direct handler call without caller principal or with scope claims fails
 		srv := New(Dependencies{Mode: ModeSpending, SpendingService: fq})
-		ctxWithScope := withScopeClaims(withCallerAccessToken(t.Context(), "tok-a"), ScopeClaims{Sub: "user_a"})
-		if res := srv.toolQuerySpendingSQL(ctxWithScope, []byte(`{"sql":"SELECT 1"}`)); !res.IsError {
+		ctxNoPrincipal := withCallerAccessToken(t.Context(), "tok-a")
+		if res := srv.toolQuerySpendingSQL(ctxNoPrincipal, []byte(`{"sql":"SELECT amount FROM checking_transactions"}`)); !res.IsError {
+			t.Fatal("expected error when caller principal is absent from context")
+		}
+		ctxWithScope := withScopeClaims(withCallerAccessToken(withCallerPrincipal(t.Context(), CallerPrincipal{Sub: "user_a"}), "tok-a"), ScopeClaims{Sub: "user_a"})
+		if res := srv.toolQuerySpendingSQL(ctxWithScope, []byte(`{"sql":"SELECT amount FROM checking_transactions"}`)); !res.IsError {
 			t.Fatal("expected error when scope claims are present in context")
 		}
 	})

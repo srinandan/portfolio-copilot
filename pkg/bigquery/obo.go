@@ -18,16 +18,20 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
@@ -42,15 +46,42 @@ const (
 	allowedTransactionsTable = "checking_transactions"
 
 	maxOBOQueryLimit      = 500
-	maxQueryResponseBytes = 4 << 20  // 4 MiB
-	maxErrorResponseBytes = 16 << 10 // 16 KiB
-	maxErrorMessageChars  = 512
+	maxSQLBytes           = 4096    // 4 KiB
+	maxQueryResponseBytes = 1 << 20 // 1 MiB
+	maxErrorResponseBytes = 16 << 10
 
-	defaultOBOHTTPTimeout = 35 * time.Second
-	defaultQueryTimeoutMs = 15000
-	defaultJobTimeoutMs   = "30000"
-	defaultPollDelay      = 10 * time.Millisecond
-	isoDateLayout         = "2006-01-02"
+	defaultOBOHTTPTimeout  = 35 * time.Second
+	defaultExecuteTimeout  = 40 * time.Second
+	defaultQueryTimeoutMs  = 15000
+	defaultJobTimeoutMs    = "30000"
+	defaultPollDelay       = 250 * time.Millisecond
+	maxPollDelay           = 2 * time.Second
+	defaultMaxPollAttempts = 10
+	isoDateLayout          = "2006-01-02"
+)
+
+type sqlDenyRule struct {
+	pattern *regexp.Regexp
+	label   string
+}
+
+var (
+	blockCommentPattern = regexp.MustCompile(`(?s)/\*.*?\*/`)
+	// disallowedSQLRules fail closed before calling BigQuery dryRun or jobs.query.
+	// Wildcard projection blocks SELECT * / t.* while preserving COUNT(*) and arithmetic.
+	disallowedSQLRules = []sqlDenyRule{
+		{regexp.MustCompile(`(?i)\bINFORMATION_SCHEMA\b`), "INFORMATION_SCHEMA"},
+		{regexp.MustCompile(`(?i)\bEXTERNAL_QUERY\b`), "EXTERNAL_QUERY"},
+		{regexp.MustCompile(`(?i)\bEXTERNAL_OBJECT_TRANSFORM\b`), "EXTERNAL_OBJECT_TRANSFORM"},
+		{regexp.MustCompile(`(?i)\bVECTOR_SEARCH\b`), "VECTOR_SEARCH"},
+		{regexp.MustCompile(`(?i)\b(?:AI|ML)\s*\.`), "AI/ML functions"},
+		{regexp.MustCompile(`(?i)\bWITH\s+RECURSIVE\b`), "WITH RECURSIVE"},
+		{regexp.MustCompile(`(?i)\bGENERATE(?:_DATE|_TIMESTAMP)?_ARRAY\b`), "GENERATE_ARRAY"},
+		{regexp.MustCompile(`(?i)\bREPEAT\s*\(`), "REPEAT"},
+		{regexp.MustCompile(`(?i)\bCROSS\s+JOIN\b`), "CROSS JOIN"},
+		{regexp.MustCompile(`(?i)\b(?:user_id|user_email|raw_category)\b`), "restricted columns"},
+		{regexp.MustCompile("(?i)(?:\\bSELECT\\s+(?:ALL\\s+|DISTINCT\\s+)?|,\\s*)(?:(?:`[^`]+`|[A-Za-z0-9_]+)\\s*\\.\\s*)*\\*"), "wildcard column selection"},
+	}
 )
 
 // Transaction is a single row returned from checking_transactions for an end user.
@@ -102,6 +133,7 @@ type OBOClient struct {
 	httpClient        *http.Client
 	dryRunTokenSource oauth2.TokenSource
 	pollDelay         time.Duration
+	maxPollAttempts   int
 }
 
 // NewOBOClient creates an OBOClient backed by Application Default Credentials
@@ -153,6 +185,7 @@ func newOBOClient(projectID, dataset, baseURL string, httpClient *http.Client, d
 		httpClient:        &client,
 		dryRunTokenSource: dryRunTS,
 		pollDelay:         defaultPollDelay,
+		maxPollAttempts:   defaultMaxPollAttempts,
 	}, nil
 }
 
@@ -171,18 +204,20 @@ func (c *OBOClient) DryRunValidateSQL(ctx context.Context, rawSQL string) (DryRu
 	}
 	sqlText := strings.TrimSpace(rawSQL)
 	if err := precheckSQL(sqlText); err != nil {
-		span.RecordError(err)
+		recordSpanError(span, "precheck_rejected", 0)
 		return DryRunResult{}, err
 	}
 
 	tok, err := c.dryRunTokenSource.Token()
 	if err != nil {
-		span.RecordError(err)
-		return DryRunResult{}, fmt.Errorf("fetch service account token for dryRun: %w", err)
+		slog.WarnContext(ctx, "failed to obtain service account token for BigQuery dryRun", "error", err)
+		recordSpanError(span, "sa_token_error", 0)
+		return DryRunResult{}, fmt.Errorf("service account credentials unavailable for dryRun")
 	}
 	saToken := strings.TrimSpace(tok.AccessToken)
 	if saToken == "" {
-		return DryRunResult{}, fmt.Errorf("service account token for dryRun is empty")
+		recordSpanError(span, "sa_token_empty", 0)
+		return DryRunResult{}, fmt.Errorf("service account credentials unavailable for dryRun")
 	}
 
 	payload := map[string]any{
@@ -203,32 +238,51 @@ func (c *OBOClient) DryRunValidateSQL(ctx context.Context, rawSQL string) (DryRu
 	endpoint := fmt.Sprintf("%s/projects/%s/jobs", c.baseURL, url.PathEscape(c.projectID))
 	var parsed dryRunJobResponse
 	if err := c.doJSON(ctx, "dryRun", http.MethodPost, endpoint, saToken, payload, &parsed); err != nil {
-		span.RecordError(err)
-		return DryRunResult{}, err
+		return DryRunResult{}, classifyDryRunError(span, err)
 	}
 
 	qStats := parsed.Statistics.Query
 	if qStats == nil {
+		recordSpanError(span, "missing_query_stats", 0)
 		return DryRunResult{}, fmt.Errorf("dryRun response missing statistics.query")
 	}
 	if qStats.StatementType != "SELECT" {
+		recordSpanError(span, "disallowed_statement_type", 0)
 		return DryRunResult{}, fmt.Errorf("disallowed SQL statementType %q: only SELECT is permitted", qStats.StatementType)
 	}
 	if len(qStats.ReferencedRoutines) > 0 {
+		recordSpanError(span, "disallowed_routine", 0)
 		return DryRunResult{}, fmt.Errorf("disallowed SQL: routines/UDFs are not permitted (%d referenced)", len(qStats.ReferencedRoutines))
 	}
-	for _, ref := range qStats.ReferencedTables {
-		if ref.ProjectID != c.projectID || ref.DatasetID != c.dataset || ref.TableID != allowedTransactionsTable {
-			return DryRunResult{}, fmt.Errorf("disallowed table reference %s.%s.%s: only %s.%s.%s is permitted",
-				ref.ProjectID, ref.DatasetID, ref.TableID, c.projectID, c.dataset, allowedTransactionsTable)
-		}
+	if len(qStats.ReferencedLogicalViews) > 0 {
+		recordSpanError(span, "disallowed_view", 0)
+		return DryRunResult{}, fmt.Errorf("disallowed SQL: views are not permitted")
+	}
+	if len(qStats.ReferencedPropertyGraphs) > 0 {
+		recordSpanError(span, "disallowed_property_graph", 0)
+		return DryRunResult{}, fmt.Errorf("disallowed SQL: property graphs are not permitted")
+	}
+	if hasJSONValue(qStats.MlStatistics) || hasJSONValue(qStats.GenAiStats) || len(qStats.ExternalServiceCosts) > 0 {
+		recordSpanError(span, "disallowed_external_service", 0)
+		return DryRunResult{}, fmt.Errorf("disallowed SQL: external or ML/AI services are not permitted")
+	}
+	if len(qStats.ReferencedTables) != 1 {
+		recordSpanError(span, "disallowed_table_count", 0)
+		return DryRunResult{}, fmt.Errorf("disallowed SQL: query must reference only %s", allowedTransactionsTable)
+	}
+	ref := qStats.ReferencedTables[0]
+	if ref.ProjectID != c.projectID || ref.DatasetID != c.dataset || ref.TableID != allowedTransactionsTable {
+		recordSpanError(span, "disallowed_table_reference", 0)
+		return DryRunResult{}, fmt.Errorf("disallowed table reference: only %s is permitted", allowedTransactionsTable)
 	}
 
 	bytesProcessed, err := strconv.ParseInt(strings.TrimSpace(qStats.TotalBytesProcessed), 10, 64)
 	if err != nil {
-		return DryRunResult{}, fmt.Errorf("invalid dryRun totalBytesProcessed %q", qStats.TotalBytesProcessed)
+		recordSpanError(span, "invalid_bytes_processed", 0)
+		return DryRunResult{}, fmt.Errorf("invalid dryRun totalBytesProcessed")
 	}
 	if bytesProcessed < 0 || bytesProcessed > MaxBytesBilled {
+		recordSpanError(span, "bytes_limit_exceeded", 0)
 		return DryRunResult{}, fmt.Errorf("query bytes processed (%d) outside allowed ceiling (0..%d)", bytesProcessed, MaxBytesBilled)
 	}
 
@@ -295,33 +349,51 @@ func (c *OBOClient) ExecuteUserQuery(ctx context.Context, userBearerToken string
 		payload["queryParameters"] = queryParams
 	}
 
+	ctx, cancel := context.WithTimeout(ctx, defaultExecuteTimeout)
+	defer cancel()
+
 	endpoint := fmt.Sprintf("%s/projects/%s/queries", c.baseURL, url.PathEscape(c.projectID))
 	var parsed queryAPIResponse
 	if err := c.doJSON(ctx, "jobs.query", http.MethodPost, endpoint, token, payload, &parsed); err != nil {
-		span.RecordError(err)
-		return UserQueryResult{}, err
+		return UserQueryResult{}, classifyQueryError(span, err)
 	}
 
-	for !parsed.JobComplete {
+	if !parsed.JobComplete {
 		jobID := strings.TrimSpace(parsed.JobReference.JobID)
-		if jobID == "" {
-			return UserQueryResult{}, fmt.Errorf("BigQuery query incomplete and missing jobReference.jobId")
+		if jobID == "" || jobID == "." || jobID == ".." || strings.ContainsAny(jobID, `/\`) {
+			recordSpanError(span, "missing_job_id", 0)
+			return UserQueryResult{}, fmt.Errorf("BigQuery query incomplete and missing valid jobReference.jobId")
 		}
-		if err := sleepWithContext(ctx, c.pollDelay); err != nil {
-			span.RecordError(err)
-			return UserQueryResult{}, fmt.Errorf("waiting for BigQuery job completion: %w", err)
+		location := strings.TrimSpace(parsed.JobReference.Location)
+		delay := c.pollDelay
+		maxAttempts := c.maxPollAttempts
+		if maxAttempts <= 0 {
+			maxAttempts = defaultMaxPollAttempts
 		}
-		parsed, err = c.getQueryResults(ctx, token, jobID, strings.TrimSpace(parsed.JobReference.Location), maxResults)
-		if err != nil {
-			span.RecordError(err)
-			return UserQueryResult{}, err
+		for attempt := 0; !parsed.JobComplete; attempt++ {
+			if attempt >= maxAttempts {
+				recordSpanError(span, "poll_limit_exceeded", 0)
+				return UserQueryResult{}, fmt.Errorf("BigQuery query did not complete within %d poll attempts", maxAttempts)
+			}
+			if err := sleepWithContext(ctx, delay); err != nil {
+				recordSpanError(span, "poll_timeout", 0)
+				return UserQueryResult{}, fmt.Errorf("BigQuery query timed out waiting for results")
+			}
+			if delay > 0 {
+				delay = min(delay*2, maxPollDelay)
+			}
+			parsed, err = c.getQueryResults(ctx, token, jobID, location, maxResults)
+			if err != nil {
+				return UserQueryResult{}, classifyQueryError(span, err)
+			}
 		}
 	}
 
 	result, err := decodeUserQueryResult(parsed, limit)
 	if err != nil {
-		span.RecordError(err)
-		return UserQueryResult{}, err
+		slog.WarnContext(ctx, "failed to decode BigQuery query response", "error", err)
+		recordSpanError(span, "decode_error", 0)
+		return UserQueryResult{}, fmt.Errorf("BigQuery query response could not be decoded")
 	}
 	span.SetAttributes(
 		attribute.Int("row_count", len(result.Rows)),
@@ -433,23 +505,26 @@ func (c *OBOClient) doJSON(ctx context.Context, op, method, endpoint, bearerToke
 	//nolint:gosec // G704: request targets the server-configured BigQuery REST endpoint; redirects are disabled.
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("BigQuery %s request failed: %w", op, sanitizeToken(err.Error(), bearerToken))
+		slog.WarnContext(ctx, "BigQuery HTTP request failed", "op", op, "error", sanitizeToken(err.Error(), bearerToken))
+		return &bqRequestError{op: op, kind: "transport"}
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return formatBigQueryHTTPError(op, resp.StatusCode, resp.Body, bearerToken)
+		return readBigQueryHTTPError(ctx, op, resp.StatusCode, resp.Body)
 	}
 
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxQueryResponseBytes+1))
 	if err != nil {
-		return fmt.Errorf("read BigQuery %s response: %w", op, err)
+		slog.WarnContext(ctx, "failed to read BigQuery response", "op", op, "error", sanitizeToken(err.Error(), bearerToken))
+		return &bqRequestError{op: op, kind: "read"}
 	}
 	if len(raw) > maxQueryResponseBytes {
-		return fmt.Errorf("BigQuery %s response exceeded %d-byte limit", op, maxQueryResponseBytes)
+		return &bqRequestError{op: op, kind: "response_too_large"}
 	}
 	if err := json.Unmarshal(raw, out); err != nil {
-		return fmt.Errorf("decode BigQuery %s response: %w", op, err)
+		slog.WarnContext(ctx, "failed to decode BigQuery JSON", "op", op, "error", sanitizeToken(err.Error(), bearerToken))
+		return &bqRequestError{op: op, kind: "decode"}
 	}
 	return nil
 }
@@ -458,11 +533,17 @@ func precheckSQL(sqlText string) error {
 	if sqlText == "" {
 		return fmt.Errorf("SQL query must not be empty")
 	}
+	if len(sqlText) > maxSQLBytes {
+		return fmt.Errorf("SQL query exceeds %d-byte limit", maxSQLBytes)
+	}
 	if strings.Contains(sqlText, ";") {
 		return fmt.Errorf("disallowed SQL: semicolons and multi-statement queries are not permitted")
 	}
-	if strings.Contains(strings.ToUpper(sqlText), "EXTERNAL_QUERY") {
-		return fmt.Errorf("disallowed SQL: EXTERNAL_QUERY is not permitted")
+	normalized := blockCommentPattern.ReplaceAllString(sqlText, " ")
+	for _, rule := range disallowedSQLRules {
+		if rule.pattern.MatchString(normalized) {
+			return fmt.Errorf("disallowed SQL: %s are not permitted", rule.label)
+		}
 	}
 	return nil
 }
@@ -628,34 +709,105 @@ func cellToFloat64(v any) (float64, error) {
 	}
 }
 
-func formatBigQueryHTTPError(op string, statusCode int, body io.Reader, bearerToken string) error {
+type bqRequestError struct {
+	op         string
+	statusCode int
+	apiStatus  string
+	kind       string
+}
+
+func (e *bqRequestError) Error() string {
+	return fmt.Sprintf("BigQuery %s failed (%s)", e.op, e.kind)
+}
+
+func readBigQueryHTTPError(ctx context.Context, op string, statusCode int, body io.Reader) error {
 	if statusCode >= http.StatusMultipleChoices && statusCode < http.StatusBadRequest {
-		return fmt.Errorf("BigQuery %s refused redirect (HTTP %d)", op, statusCode)
+		slog.WarnContext(ctx, "BigQuery HTTP redirect refused", "op", op, "status_code", statusCode)
+		return &bqRequestError{op: op, statusCode: statusCode, kind: "redirect"}
 	}
 	data, _ := io.ReadAll(io.LimitReader(body, maxErrorResponseBytes))
 	var apiErr struct {
 		Error struct {
-			Message string `json:"message"`
-			Status  string `json:"status"`
+			Status string `json:"status"`
 		} `json:"error"`
 	}
-	if json.Unmarshal(data, &apiErr) == nil {
-		msg := strings.TrimSpace(apiErr.Error.Message)
-		status := strings.TrimSpace(apiErr.Error.Status)
-		if bearerToken != "" && (strings.Contains(msg, bearerToken) || strings.Contains(status, bearerToken)) {
-			return fmt.Errorf("BigQuery %s returned HTTP %d", op, statusCode)
-		}
-		if len(msg) > maxErrorMessageChars {
-			msg = msg[:maxErrorMessageChars] + "..."
-		}
-		if status != "" && msg != "" {
-			return fmt.Errorf("BigQuery %s returned HTTP %d (%s): %s", op, statusCode, status, msg)
-		}
-		if msg != "" {
-			return fmt.Errorf("BigQuery %s returned HTTP %d: %s", op, statusCode, msg)
-		}
+	_ = json.Unmarshal(data, &apiErr)
+	apiStatus := strings.TrimSpace(apiErr.Error.Status)
+	// Omit raw BigQuery error messages from logs and callers so bearer tokens,
+	// caller emails, SQL literals, and SA-probed metadata are never echoed.
+	slog.WarnContext(ctx, "BigQuery HTTP error", "op", op, "status_code", statusCode, "api_status", apiStatus)
+	return &bqRequestError{op: op, statusCode: statusCode, apiStatus: apiStatus, kind: "http"}
+}
+
+func classifyDryRunError(span trace.Span, err error) error {
+	var reqErr *bqRequestError
+	if !errors.As(err, &reqErr) {
+		recordSpanError(span, "dryrun_error", 0)
+		return fmt.Errorf("BigQuery dryRun validation failed")
 	}
-	return fmt.Errorf("BigQuery %s returned HTTP %d", op, statusCode)
+	recordSpanError(span, "dryrun_"+reqErr.kind, reqErr.statusCode)
+	switch reqErr.kind {
+	case "redirect":
+		return fmt.Errorf("BigQuery dryRun refused redirect")
+	case "response_too_large":
+		return fmt.Errorf("BigQuery dryRun response exceeded %d-byte limit", maxQueryResponseBytes)
+	case "http":
+		// Collapse 4xx statuses so callers cannot probe table or column existence
+		// under the service account's dryRun identity.
+		if reqErr.statusCode >= http.StatusBadRequest && reqErr.statusCode < http.StatusInternalServerError && reqErr.statusCode != http.StatusTooManyRequests {
+			return fmt.Errorf("BigQuery dryRun validation failed: invalid or disallowed query")
+		}
+		return fmt.Errorf("BigQuery dryRun validation failed: service error")
+	default:
+		return fmt.Errorf("BigQuery dryRun validation failed: service error")
+	}
+}
+
+func classifyQueryError(span trace.Span, err error) error {
+	var reqErr *bqRequestError
+	if !errors.As(err, &reqErr) {
+		recordSpanError(span, "query_error", 0)
+		return fmt.Errorf("BigQuery query failed")
+	}
+	recordSpanError(span, "query_"+reqErr.kind, reqErr.statusCode)
+	switch reqErr.kind {
+	case "redirect":
+		return fmt.Errorf("BigQuery query refused redirect")
+	case "response_too_large":
+		return fmt.Errorf("BigQuery query response exceeded %d-byte limit", maxQueryResponseBytes)
+	case "http":
+		switch reqErr.statusCode {
+		case http.StatusBadRequest:
+			return fmt.Errorf("BigQuery query failed: invalid or limit-exceeded query")
+		case http.StatusUnauthorized:
+			return fmt.Errorf("BigQuery query failed: authentication required")
+		case http.StatusForbidden:
+			return fmt.Errorf("BigQuery query failed: permission denied")
+		case http.StatusNotFound:
+			return fmt.Errorf("BigQuery query failed: resource not found")
+		case http.StatusRequestTimeout, http.StatusGatewayTimeout:
+			return fmt.Errorf("BigQuery query failed: timed out")
+		case http.StatusTooManyRequests:
+			return fmt.Errorf("BigQuery query failed: rate limit exceeded")
+		default:
+			return fmt.Errorf("BigQuery query failed: service error")
+		}
+	default:
+		return fmt.Errorf("BigQuery query failed: service error")
+	}
+}
+
+func recordSpanError(span trace.Span, category string, statusCode int) {
+	span.SetStatus(codes.Error, category)
+	span.SetAttributes(attribute.String("error.type", category))
+	if statusCode > 0 {
+		span.SetAttributes(attribute.Int("http.response.status_code", statusCode))
+	}
+}
+
+func hasJSONValue(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) && !bytes.Equal(trimmed, []byte("{}")) && !bytes.Equal(trimmed, []byte("[]"))
 }
 
 func sanitizeToken(msg, token string) error {
@@ -674,8 +826,13 @@ type dryRunJobResponse struct {
 				DatasetID string `json:"datasetId"`
 				TableID   string `json:"tableId"`
 			} `json:"referencedTables"`
-			ReferencedRoutines  []json.RawMessage `json:"referencedRoutines"`
-			TotalBytesProcessed string            `json:"totalBytesProcessed"`
+			ReferencedRoutines       []json.RawMessage `json:"referencedRoutines"`
+			ReferencedLogicalViews   []json.RawMessage `json:"referencedLogicalViews"`
+			ReferencedPropertyGraphs []json.RawMessage `json:"referencedPropertyGraphs"`
+			MlStatistics             json.RawMessage   `json:"mlStatistics"`
+			GenAiStats               json.RawMessage   `json:"genAiStats"`
+			ExternalServiceCosts     []json.RawMessage `json:"externalServiceCosts"`
+			TotalBytesProcessed      string            `json:"totalBytesProcessed"`
 		} `json:"query"`
 	} `json:"statistics"`
 }

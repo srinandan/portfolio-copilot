@@ -39,9 +39,11 @@ A single dual-mode Go binary (`cmd/mcp-server`) runs as two isolated private Clo
 - `portfolio-copilot-spending-mcp` (`spending` mode, 4 tools) runs under `portfolio-copilot-spending-sa` (`portfolio_copilot_bq_job` project-level, `portfolio_copilot_bq_meta` dataset-level, `portfolio_copilot_trace_writer`; zero Firestore roles, zero `REVIEWER_SCOPE_HMAC_KEY`, zero BigQuery Row Access Policy). It enforces strict 3LO OBO (`bigquery.readonly`) and rejects headless callers.
 
 ```bash
-# Deploy both private Cloud Run MCP servers (or deploy individually with
-# make deploy-advisory-mcp / make deploy-spending-mcp)
-DOCUMENT_AI_PROCESSOR_ID=none make deploy-mcp
+# Deploy both private Cloud Run MCP servers with OAuth client-ID pinning
+# (create the OAuth 2.0 Web Client in step 5 first, or pass SPENDING_OBO_ALLOWED_CLIENT_IDS
+# to pin a distinct client for spending mode). Both servers refuse to start on Cloud Run
+# if OBO_ALLOWED_CLIENT_IDS is empty.
+OBO_ALLOWED_CLIENT_IDS="<OAUTH_CLIENT_ID>" DOCUMENT_AI_PROCESSOR_ID=none make deploy-mcp
 
 # Register both in Agent Registry with explicit --mcp-server-spec-type=tool-spec
 # (or individually with make register-advisory-mcp / make register-spending-mcp)
@@ -88,11 +90,14 @@ make deploy
 
 ### User Onboarding (COPILOT_USERS_GROUP)
 
-Set `COPILOT_USERS_GROUP` to a Google Group email to manage user access in one step. Once configured, adding or removing a member in that group grants or revokes all three user-level controls:
+Set `COPILOT_USERS_GROUP` to a Google Group email to manage user access in one step. Once configured, adding or removing a member in that group grants or revokes all four user-level controls:
 
 - BigQuery job creation (`projects/${PROJECT_ID}/roles/portfolio_copilot_bq_job`) via `scripts/setup_iam_roles.sh`.
+- Table-level BigQuery read access (`projects/${PROJECT_ID}/roles/portfolio_copilot_bq_table_reader` on `checking_transactions`, paired with the row-access policy) via `scripts/setup_bigquery.sh`.
 - Browser access through IAP (`roles/iap.httpsResourceAccessor` on `portfolio-copilot-frontend`) via `scripts/setup_cloudrun.sh`.
 - The BigQuery `user_self_access` row-access policy (tightened from `allAuthenticatedUsers` to `group:${COPILOT_USERS_GROUP}`, while preserving `bff_service_account_access`) via `scripts/setup_bigquery.sh`.
+
+Once `user_self_access` is restricted to a group, re-running `scripts/setup_bigquery.sh` (or `make load-testdata`) without `COPILOT_USERS_GROUP` refuses to widen it back to `allAuthenticatedUsers` unless `ALLOW_ALL_AUTHENTICATED_USERS=true` is explicitly set.
 
 Export `COPILOT_USERS_GROUP` (no whitespace, quotes, or backslashes) and run the setup scripts in order so `portfolio-copilot-frontend-sa` exists before updating the BigQuery row-access policy:
 

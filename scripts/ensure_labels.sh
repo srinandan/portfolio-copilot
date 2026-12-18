@@ -84,6 +84,23 @@ GEAP_AGENT_ENGINE_ID="${GEAP_AGENT_ENGINE_ID:-}"
 MODEL_ARMOR_TEMPLATE_ID="${MODEL_ARMOR_TEMPLATE_ID:-portfolio-copilot}"
 MCP_AUTH_PROVIDER="${MCP_AUTH_PROVIDER:-portfolio-copilot-google-3lo}"
 
+validate_id() {
+  local label="$1" value="$2" pattern="$3"
+  local LC_ALL=C
+  if ! [[ "${value}" =~ ${pattern} ]]; then
+    echo "ERROR: invalid ${label} '${value}'." >&2
+    exit 1
+  fi
+}
+
+validate_id "PROJECT_ID" "${PROJECT_ID}" '^[a-z][a-z0-9-]{4,28}[a-z0-9]$'
+validate_id "REGION" "${REGION}" '^[a-z]+-[a-z]+[0-9]+$'
+validate_id "MODEL_ARMOR_TEMPLATE_ID" "${MODEL_ARMOR_TEMPLATE_ID}" '^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$'
+validate_id "MCP_AUTH_PROVIDER" "${MCP_AUTH_PROVIDER}" '^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$'
+if [[ -n "${GEAP_AGENT_ENGINE_ID}" ]]; then
+  validate_id "GEAP_AGENT_ENGINE_ID" "${GEAP_AGENT_ENGINE_ID}" '^[0-9]+$'
+fi
+
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "${TMP_DIR}"' EXIT
 
@@ -244,7 +261,7 @@ rest_patch_labels() {
 }
 
 check_rest_resource() {
-  local kind="$1" name="$2" url="$3"
+  local kind="$1" name="$2" url="$3" require_display_prefix="${4:-}"
   if ! ensure_token; then
     record_error "${kind}" "${name}" "could not obtain gcloud/ADC access token"
     return 0
@@ -260,9 +277,20 @@ check_rest_resource() {
     return 0
   fi
   local labels_json
-  labels_json="$(jq -ce '.labels // {}' "${body_file}" 2>/dev/null || echo "{}")"
+  if ! labels_json="$(jq -ce 'if type == "object" then (.labels // {}) else error("not object") end | if type == "object" then . else error("labels not object") end' "${body_file}" 2>/dev/null)"; then
+    record_error "${kind}" "${name}" "unexpected JSON response"
+    return 0
+  fi
   evaluate_labels "${kind}" "${name}" "${labels_json}"
   if (( CHECK_ONLY == 0 && NEEDS_UPDATE == 1 )); then
+    if [[ -n "${require_display_prefix}" ]]; then
+      local display_name
+      display_name="$(jq -r '.displayName // empty' "${body_file}" 2>/dev/null || true)"
+      if [[ "${display_name}" != "${require_display_prefix}"* ]]; then
+        record_error "${kind}" "${name}" "refusing to update labels: displayName '${display_name}' does not start with '${require_display_prefix}'"
+        return 0
+      fi
+    fi
     rest_patch_labels "${kind}" "${name}" "${url}" "${labels_json}"
   fi
 }
@@ -334,7 +362,7 @@ check_reasoning_engine() {
       return 0
     fi
   fi
-  check_rest_resource "GEAP ReasoningEngine" "${GEAP_ENGINE_DISPLAY_NAME} (${engine_id})" "${base_url}/reasoningEngines/${engine_id}"
+  check_rest_resource "GEAP ReasoningEngine" "${GEAP_ENGINE_DISPLAY_NAME} (${engine_id})" "${base_url}/reasoningEngines/${engine_id}" "portfolio-copilot"
 }
 
 MODE_LABEL="apply"
@@ -407,9 +435,13 @@ if fetch_cli_labels "AuthProvider" "${MCP_AUTH_PROVIDER}" '.labels' \
   run_agent_identity auth-providers describe "${MCP_AUTH_PROVIDER}" --project="${PROJECT_ID}" --location="${REGION}" --format=json; then
   evaluate_labels "AuthProvider" "${MCP_AUTH_PROVIDER}" "${FETCHED_LABELS}"
   if (( CHECK_ONLY == 0 && NEEDS_UPDATE == 1 )); then
-    apply_command "AuthProvider" "${MCP_AUTH_PROVIDER}" "app=${LABEL_APP},appid=${LABEL_APPID}" \
-      run_agent_identity auth-providers update "${MCP_AUTH_PROVIDER}" --project="${PROJECT_ID}" --location="${REGION}" \
-        --update-labels="app=${LABEL_APP},appid=${LABEL_APPID}" --quiet
+    if [[ "${MCP_AUTH_PROVIDER}" != portfolio-copilot* ]]; then
+      record_error "AuthProvider" "${MCP_AUTH_PROVIDER}" "refusing to update labels on provider without 'portfolio-copilot' prefix"
+    else
+      apply_command "AuthProvider" "${MCP_AUTH_PROVIDER}" "app=${LABEL_APP},appid=${LABEL_APPID}" \
+        run_agent_identity auth-providers update "${MCP_AUTH_PROVIDER}" --project="${PROJECT_ID}" --location="${REGION}" \
+          --update-labels="app=${LABEL_APP},appid=${LABEL_APPID}" --quiet
+    fi
   fi
 fi
 

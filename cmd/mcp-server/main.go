@@ -140,9 +140,6 @@ func main() {
 	allowHeadless := mode == mcpserver.ModeAdvisory && !strings.EqualFold(strings.TrimSpace(os.Getenv("ALLOW_HEADLESS_IAM_CALLERS")), "false")
 	allowedClientIDs := parseCSVEnv(os.Getenv("OBO_ALLOWED_CLIENT_IDS"))
 	requiredScopes := resolveRequiredOBOScopes(os.Getenv, mode)
-	if enforceOBO && len(allowedClientIDs) == 0 && strings.TrimSpace(os.Getenv("K_SERVICE")) != "" {
-		slog.Warn("OBO_ALLOWED_CLIENT_IDS is unset on Cloud Run; aud/azp client pinning is disabled until configured")
-	}
 	var tokenVerifier mcpserver.TokenVerifier
 	if enforceOBO {
 		tokenVerifier = mcpserver.NewGoogleTokenInfoVerifier(mcpserver.TokenInfoVerifierConfig{
@@ -192,6 +189,8 @@ func main() {
 		Addr:              ":" + port,
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      55 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
 
@@ -235,6 +234,9 @@ func validateMCPAuthConfig(getenv func(string) string, mode mcpserver.Mode) erro
 	}
 	if !strings.EqualFold(strings.TrimSpace(getenv("ENFORCE_OBO_AUTH")), "true") {
 		return fmt.Errorf("refusing to start on Cloud Run: ENFORCE_OBO_AUTH must be set to true")
+	}
+	if len(parseCSVEnv(getenv("OBO_ALLOWED_CLIENT_IDS"))) == 0 {
+		return fmt.Errorf("refusing to start on Cloud Run: OBO_ALLOWED_CLIENT_IDS must be set")
 	}
 	if mode == mcpserver.ModeSpending {
 		if strings.EqualFold(strings.TrimSpace(getenv("ALLOW_HEADLESS_IAM_CALLERS")), "true") {

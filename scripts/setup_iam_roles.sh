@@ -33,6 +33,10 @@ if [[ -z "${PROJECT_ID}" ]]; then
   echo "Usage: $0 [PROJECT_ID]" >&2
   exit 1
 fi
+if ! [[ "${PROJECT_ID}" =~ ^[a-z][a-z0-9-]{4,28}[a-z0-9]$ ]]; then
+  echo "ERROR: invalid PROJECT_ID '${PROJECT_ID}'." >&2
+  exit 1
+fi
 
 COPILOT_USERS_GROUP="${COPILOT_USERS_GROUP:-}"
 if [[ -n "${COPILOT_USERS_GROUP}" && "${COPILOT_USERS_GROUP}" =~ [[:space:]\"\'\\] ]]; then
@@ -87,6 +91,12 @@ upsert_role \
   "Portfolio Copilot BigQuery Metadata Reader" \
   "Allows BigQuery dataset/table metadata inspection and dryRun planning (no Row Access Policy is granted to portfolio-copilot-spending-sa, so it reads 0 rows)." \
   "bigquery.datasets.get,bigquery.tables.get,bigquery.tables.getData"
+
+upsert_role \
+  "portfolio_copilot_bq_table_reader" \
+  "Portfolio Copilot BigQuery Table Reader" \
+  "Minimal table-level BigQuery read role paired with Row Access Policies for onboarded end users." \
+  "bigquery.tables.get,bigquery.tables.getData"
 
 upsert_role \
   "portfolio_copilot_bq_rw" \
