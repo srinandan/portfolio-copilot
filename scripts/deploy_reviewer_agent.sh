@@ -19,6 +19,13 @@
 # Usage: ./scripts/deploy_reviewer_agent.sh [PROJECT_ID] [REGION]
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/lib_gcp.sh
+source "${SCRIPT_DIR}/lib_gcp.sh"
+
+TMP_DIR="$(umask 077 && mktemp -d)"
+trap 'rm -rf "${TMP_DIR}"' EXIT
+
 PROJECT_ID="${1:-${GOOGLE_CLOUD_PROJECT:-$(gcloud config get-value project 2>/dev/null)}}"
 REGION="${2:-${GOOGLE_CLOUD_LOCATION:-us-central1}}"
 SERVICE_NAME="${REVIEWER_SERVICE_NAME:-portfolio-copilot-reviewer-agent}"
@@ -89,7 +96,9 @@ fi
 if [[ -z "${GEAP_AGENT_ENGINE_ID}" ]]; then
   echo "==> Discovering passive GEAP ReasoningEngine in ${PROJECT_ID}/${REGION}"
   TOKEN="$(gcloud auth application-default print-access-token 2>/dev/null || gcloud auth print-access-token)"
-  GEAP_AGENT_ENGINE_ID="$(curl -fsS -H "Authorization: Bearer ${TOKEN}" -H "x-goog-user-project: ${PROJECT_ID}" \
+  CURL_AUTH_CFG="${TMP_DIR}/curl-auth.cfg"
+  write_curl_auth_config "${TOKEN}" "${CURL_AUTH_CFG}"
+  GEAP_AGENT_ENGINE_ID="$(curl -fsS -K "${CURL_AUTH_CFG}" -H "x-goog-user-project: ${PROJECT_ID}" \
     "https://${REGION}-aiplatform.googleapis.com/v1beta1/projects/${PROJECT_ID}/locations/${REGION}/reasoningEngines" \
     | jq -r --arg pref "${GEAP_ENGINE_DISPLAY_NAME}" '
       ([.reasoningEngines[]? | select(.displayName == $pref) | .name] +
@@ -104,8 +113,7 @@ if [[ -z "${GEAP_AGENT_ENGINE_ID}" ]]; then
   echo "    Using GEAP_AGENT_ENGINE_ID=${GEAP_AGENT_ENGINE_ID}"
 fi
 
-RENDERED="$(mktemp)"
-trap 'rm -f "${RENDERED}"' EXIT
+RENDERED="${TMP_DIR}/service.yaml"
 
 export PROJECT_ID REGION SERVICE_NAME BRAIN_IMAGE HANDS_IMAGE HARNESS_MODEL \
   IAP_ENABLED IAP_VERIFY_JWT_AUDIENCE MIN_SCALE AGENT_REGISTRY_LOCATION \

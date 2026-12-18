@@ -13,10 +13,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-set -e
+set -euo pipefail
 
 # Provision Developer Connect + Cloud Build tag-triggered build triggers
-# for the MCP, Copilot agent, Reviewer agent, and frontend services.
+# for the advisory MCP, spending MCP, Copilot agent, Reviewer agent, and frontend services.
 #
 # Usage:
 #   ./setup_cloudbuild_triggers.sh [PROJECT_ID] [REGION]
@@ -41,16 +41,28 @@ set -e
 # (`make deploy-mcp`, `make deploy-copilot-agent`, `make deploy-reviewer-agent`,
 # `make deploy-frontend`).
 
-PROJECT_ID=${1:-$PROJECT_ID}
-REGION=${2:-${REGION:-us-central1}}
+PROJECT_ID="${1:-${PROJECT_ID:-}}"
+REGION="${2:-${REGION:-us-central1}}"
+OBO_ALLOWED_CLIENT_IDS="${OBO_ALLOWED_CLIENT_IDS:-}"
+SPENDING_OBO_ALLOWED_CLIENT_IDS="${SPENDING_OBO_ALLOWED_CLIENT_IDS:-${OBO_ALLOWED_CLIENT_IDS}}"
 
 if [ -z "$PROJECT_ID" ]; then
-  PROJECT_ID=$(gcloud config get-value project)
+  PROJECT_ID="$(gcloud config get-value project 2>/dev/null || true)"
 fi
 if [ -z "$PROJECT_ID" ]; then
-  echo "Error: PROJECT_ID is not set and could not be determined from gcloud config."
+  echo "Error: PROJECT_ID is not set and could not be determined from gcloud config." >&2
   exit 1
 fi
+if [[ -z "${OBO_ALLOWED_CLIENT_IDS//[,[:space:]]/}" ]]; then
+  echo "Error: OBO_ALLOWED_CLIENT_IDS is required (MCP servers fail closed on Cloud Run without it)." >&2
+  exit 1
+fi
+for val in "${OBO_ALLOWED_CLIENT_IDS}" "${SPENDING_OBO_ALLOWED_CLIENT_IDS}" "${REGION}"; do
+  if [[ "${val}" == *"|"* || "${val}" == *$'\n'* || "${val}" == *$'\r'* ]]; then
+    echo "Error: trigger substitution values must not contain '|' or newlines." >&2
+    exit 1
+  fi
+done
 
 GITHUB_OWNER=${GITHUB_OWNER:-srinandan}
 GITHUB_REPO=${GITHUB_REPO:-portfolio-copilot}
@@ -157,15 +169,25 @@ for ROLE in roles/run.admin roles/iam.serviceAccountUser roles/artifactregistry.
 done
 
 echo "--- 6. Create tag-triggered build triggers ---"
+SPENDING_SA="portfolio-copilot-spending-sa@${PROJECT_ID}.iam.gserviceaccount.com"
 declare -A SERVICES=(
-  ["mcp"]="deploy/cloudbuild.mcp.yaml"
+  ["advisory-mcp"]="deploy/cloudbuild.mcp.yaml"
+  ["spending-mcp"]="deploy/cloudbuild.mcp.yaml"
   ["copilot"]="deploy/cloudbuild.copilot.yaml"
   ["reviewer"]="deploy/cloudbuild.reviewer.yaml"
   ["frontend"]="frontend/cloudbuild.yaml"
 )
+declare -A SUBSTITUTIONS=(
+  ["advisory-mcp"]="^|^_REGION=${REGION}|_AR_REPO=${AR_REPO}|_COMMIT_SHA=\$SHORT_SHA|_MCP_MODE=advisory|_SERVICE=portfolio-copilot-advisory-mcp|_COMPONENT=advisory-mcp|_ALLOW_HEADLESS_IAM_CALLERS=true|_MOUNT_REVIEWER_SECRET=true|_OBO_ALLOWED_CLIENT_IDS=${OBO_ALLOWED_CLIENT_IDS}"
+  ["spending-mcp"]="^|^_REGION=${REGION}|_AR_REPO=${AR_REPO}|_COMMIT_SHA=\$SHORT_SHA|_MCP_MODE=spending|_SERVICE=portfolio-copilot-spending-mcp|_SERVICE_ACCOUNT=${SPENDING_SA}|_COMPONENT=spending-mcp|_ALLOW_HEADLESS_IAM_CALLERS=false|_MOUNT_REVIEWER_SECRET=false|_OBO_ALLOWED_CLIENT_IDS=${SPENDING_OBO_ALLOWED_CLIENT_IDS}"
+  ["copilot"]="_REGION=${REGION},_AR_REPO=${AR_REPO}"
+  ["reviewer"]="_REGION=${REGION},_AR_REPO=${AR_REPO}"
+  ["frontend"]="_REGION=${REGION},_AR_REPO=${AR_REPO}"
+)
 
-for SERVICE in "${!SERVICES[@]}"; do
+for SERVICE in advisory-mcp spending-mcp copilot reviewer frontend; do
   BUILD_CONFIG="${SERVICES[$SERVICE]}"
+  SUBS="${SUBSTITUTIONS[$SERVICE]}"
   TRIGGER_NAME="portfolio-copilot-${SERVICE}-tag"
 
   if gcloud builds triggers describe "$TRIGGER_NAME" \
@@ -180,10 +202,16 @@ for SERVICE in "${!SERVICES[@]}"; do
     --repository="$REPO_RESOURCE" \
     --tag-pattern="$TAG_PATTERN" \
     --build-config="$BUILD_CONFIG" \
-    --substitutions="_REGION=${REGION},_AR_REPO=${AR_REPO}" \
+    --substitutions="$SUBS" \
     --project="$PROJECT_ID" \
     --region="$REGION"
 done
+
+if gcloud builds triggers describe "portfolio-copilot-mcp-tag" \
+     --project="$PROJECT_ID" --region="$REGION" &>/dev/null; then
+  echo "WARNING: legacy trigger portfolio-copilot-mcp-tag still exists in ${REGION}. Delete it once replaced by advisory-mcp and spending-mcp triggers:" >&2
+  echo "  gcloud builds triggers delete portfolio-copilot-mcp-tag --project=${PROJECT_ID} --region=${REGION} --quiet" >&2
+fi
 
 echo ""
 echo "========================================"

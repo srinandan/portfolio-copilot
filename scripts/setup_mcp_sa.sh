@@ -19,6 +19,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/lib_gcp.sh
+source "${SCRIPT_DIR}/lib_gcp.sh"
 PROJECT_ID="${1:-${PROJECT_ID:-${GOOGLE_CLOUD_PROJECT:-$(gcloud config get-value project 2>/dev/null || true)}}}"
 GRANT_DATASET_ONLY="${2:-}"
 BIGQUERY_DATASET="${BIGQUERY_DATASET:-portfolio_copilot}"
@@ -39,7 +41,46 @@ SPENDING_SA_NAME="portfolio-copilot-spending-sa"
 SPENDING_SA_EMAIL="${SPENDING_SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
 BQ_JOB_ROLE="projects/${PROJECT_ID}/roles/portfolio_copilot_bq_job"
 BQ_META_ROLE="projects/${PROJECT_ID}/roles/portfolio_copilot_bq_meta"
+BQ_TABLE_READER_ROLE="projects/${PROJECT_ID}/roles/portfolio_copilot_bq_table_reader"
+BIGQUERY_TABLE="checking_transactions"
 TRACE_ROLE="projects/${PROJECT_ID}/roles/portfolio_copilot_trace_writer"
+
+verify_table_raps_exclude_spending_sa() {
+  local table_ref="${PROJECT_ID}:${BIGQUERY_DATASET}.${BIGQUERY_TABLE}"
+  local raps_json
+  raps_json="$(bq ls --row_access_policies --format=json "${table_ref}" 2>/dev/null || true)"
+  RAPS_JSON="${raps_json}" SPENDING_MEMBER="serviceAccount:${SPENDING_SA_EMAIL}" python3 - <<'PY'
+import json
+import os
+import sys
+
+raw = (os.environ.get("RAPS_JSON") or "").strip()
+if not raw:
+    print("ERROR: refusing to grant table reader role without at least one active row access policy.", file=sys.stderr)
+    sys.exit(1)
+try:
+    policies = json.loads(raw)
+except json.JSONDecodeError as exc:
+    print(f"ERROR: could not parse row access policies: {exc}", file=sys.stderr)
+    sys.exit(1)
+if not isinstance(policies, list) or len(policies) == 0:
+    print("ERROR: refusing to grant table reader role without at least one active row access policy.", file=sys.stderr)
+    sys.exit(1)
+
+forbidden = os.environ["SPENDING_MEMBER"].lower()
+for pol in policies:
+    ref = pol.get("rowAccessPolicyReference") or {}
+    pid = ref.get("policyId") or "<unknown>"
+    grantees = [g.lower() for g in (pol.get("grantees") or [])]
+    if forbidden in grantees:
+        print(
+            f"ERROR: row access policy {pid!r} directly grants access to {os.environ['SPENDING_MEMBER']}; "
+            "refusing to bind portfolio_copilot_bq_table_reader.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+PY
+}
 
 grant_spending_dataset_meta() {
   if ! gcloud iam service-accounts describe "${SPENDING_SA_EMAIL}" --project="${PROJECT_ID}" &>/dev/null; then
@@ -55,38 +96,23 @@ grant_spending_dataset_meta() {
     return 0
   fi
 
-  local tmp_file status=0
-  tmp_file="$(mktemp -t bq-dataset-acl-XXXXXX.json)"
-  local raw_json
-  raw_json="$(bq show --format=prettyjson --project_id="${PROJECT_ID}" "${PROJECT_ID}:${BIGQUERY_DATASET}")"
-  RAW_JSON="${raw_json}" ROLE="${BQ_META_ROLE}" MEMBER="${SPENDING_SA_EMAIL}" python3 - "${tmp_file}" <<'PY' || status=$?
-import json, os, sys
+  grant_bq_dataset_role "${PROJECT_ID}" "${BIGQUERY_DATASET}" "${BQ_META_ROLE}" "${SPENDING_SA_EMAIL}"
 
-doc = json.loads(os.environ["RAW_JSON"])
-role = os.environ["ROLE"]
-member = os.environ["MEMBER"].lower()
-access = doc.setdefault("access", [])
-
-for entry in access:
-    if entry.get("role") == role and (entry.get("userByEmail") or "").lower() == member:
-        sys.exit(2)
-
-# Preserve existing access entries and accessPolicyVersion untouched.
-access.append({"role": role, "userByEmail": os.environ["MEMBER"]})
-with open(sys.argv[1], "w", encoding="utf-8") as fh:
-    json.dump(doc, fh, indent=2)
-PY
-
-  if [[ "${status}" -eq 2 ]]; then
-    echo "    ${BQ_META_ROLE} already granted to ${SPENDING_SA_EMAIL} on dataset ${BIGQUERY_DATASET}"
-  elif [[ "${status}" -eq 0 ]]; then
-    echo "    Granting ${BQ_META_ROLE} to ${SPENDING_SA_EMAIL} on dataset ${BIGQUERY_DATASET}"
-    bq update --project_id="${PROJECT_ID}" --source "${tmp_file}" "${PROJECT_ID}:${BIGQUERY_DATASET}" >/dev/null
-  else
-    rm -f "${tmp_file}"
-    return "${status}"
+  local table_ref="${PROJECT_ID}:${BIGQUERY_DATASET}.${BIGQUERY_TABLE}"
+  if ! bq show --project_id="${PROJECT_ID}" "${BIGQUERY_DATASET}.${BIGQUERY_TABLE}" &>/dev/null; then
+    echo "    NOTE: BigQuery table ${table_ref} does not exist yet; run ./scripts/setup_bigquery.sh ${PROJECT_ID} to create it and grant table-level reader access."
+    return 0
   fi
-  rm -f "${tmp_file}"
+  if ! gcloud iam roles describe "portfolio_copilot_bq_table_reader" --project="${PROJECT_ID}" &>/dev/null; then
+    echo "    NOTE: custom role portfolio_copilot_bq_table_reader does not exist yet; run ./scripts/setup_iam_roles.sh ${PROJECT_ID}."
+    return 0
+  fi
+  verify_table_raps_exclude_spending_sa
+  echo "    Granting ${BQ_TABLE_READER_ROLE} to ${SPENDING_SA_EMAIL} on table ${BIGQUERY_DATASET}.${BIGQUERY_TABLE}"
+  bq add-iam-policy-binding \
+    --member="serviceAccount:${SPENDING_SA_EMAIL}" \
+    --role="${BQ_TABLE_READER_ROLE}" \
+    "${table_ref}" >/dev/null
 }
 
 if [[ "${GRANT_DATASET_ONLY}" == "--grant-dataset-only" ]]; then
@@ -129,20 +155,23 @@ gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
   --quiet >/dev/null
 
 # Remove superseded broad predefined roles after custom roles are in place.
-for OLD_ROLE in roles/datastore.viewer roles/cloudtrace.agent; do
+ADVISORY_LEGACY_ROLES=(roles/datastore.viewer roles/cloudtrace.agent)
+for OLD_ROLE in "${ADVISORY_LEGACY_ROLES[@]}"; do
   gcloud projects remove-iam-policy-binding "${PROJECT_ID}" \
     --member="serviceAccount:${SA_EMAIL}" \
     --role="${OLD_ROLE}" \
     --condition=None \
     --quiet >/dev/null 2>&1 || true
 done
+warn_conditional_legacy_roles "${PROJECT_ID}" "serviceAccount:${SA_EMAIL}" "${ADVISORY_LEGACY_ROLES[@]}"
 
 echo "==> ${SA_EMAIL} ready."
 
 # portfolio-copilot-spending-sa (29 chars, within GCP's 30-char SA ID limit).
 # Strictly least-privilege:
 # - portfolio_copilot_bq_job (project-level): bigquery.jobs.create for dryRun validation only.
-# - portfolio_copilot_bq_meta (dataset-level): dataset/table metadata + dryRun planning.
+# - portfolio_copilot_bq_meta (dataset-level): bigquery.datasets.get only.
+# - portfolio_copilot_bq_table_reader (table-level): checking_transactions dryRun planning.
 # - portfolio_copilot_trace_writer (project-level): export distributed trace spans.
 # Explicitly NO Firestore roles, NO REVIEWER_SCOPE_HMAC_KEY secret access, and
 # NO BigQuery Row Access Policy on checking_transactions (reads 0 rows).
@@ -164,12 +193,16 @@ for ROLE in "${BQ_JOB_ROLE}" "${TRACE_ROLE}"; do
     --quiet >/dev/null
 done
 
-# Remove superseded broad trace role after custom role is in place.
-gcloud projects remove-iam-policy-binding "${PROJECT_ID}" \
-  --member="serviceAccount:${SPENDING_SA_EMAIL}" \
-  --role="roles/cloudtrace.agent" \
-  --condition=None \
-  --quiet >/dev/null 2>&1 || true
+# Remove superseded broad roles after custom roles are in place.
+SPENDING_LEGACY_ROLES=(roles/cloudtrace.agent roles/bigquery.dataViewer roles/bigquery.jobUser)
+for OLD_ROLE in "${SPENDING_LEGACY_ROLES[@]}"; do
+  gcloud projects remove-iam-policy-binding "${PROJECT_ID}" \
+    --member="serviceAccount:${SPENDING_SA_EMAIL}" \
+    --role="${OLD_ROLE}" \
+    --condition=None \
+    --quiet >/dev/null 2>&1 || true
+done
+warn_conditional_legacy_roles "${PROJECT_ID}" "serviceAccount:${SPENDING_SA_EMAIL}" "${SPENDING_LEGACY_ROLES[@]}"
 
 grant_spending_dataset_meta
 

@@ -34,11 +34,7 @@ BQ_RW_ROLE = f"projects/{PROJECT_ID}/roles/portfolio_copilot_bq_rw"
 
 EXPECTED_ROLES: dict[str, set[str]] = {
     "portfolio_copilot_bq_job": {"bigquery.jobs.create"},
-    "portfolio_copilot_bq_meta": {
-        "bigquery.datasets.get",
-        "bigquery.tables.get",
-        "bigquery.tables.getData",
-    },
+    "portfolio_copilot_bq_meta": {"bigquery.datasets.get"},
     "portfolio_copilot_bq_table_reader": {
         "bigquery.tables.get",
         "bigquery.tables.getData",
@@ -98,6 +94,9 @@ if args[:3] == ["iam", "service-accounts", "describe"]:
     sys.exit(0 if os.environ["STUB_FRONTEND_SA_EXISTS"] == "1" else 1)
 if args[:3] == ["run", "services", "describe"]:
     sys.exit(0 if os.environ["STUB_FRONTEND_SVC_EXISTS"] == "1" else 1)
+if args[:2] == ["projects", "get-iam-policy"]:
+    sys.stdout.write(os.environ.get("STUB_IAM_POLICY_JSON", '{{"bindings": []}}'))
+    sys.exit(0)
 if args[:2] == ["projects", "describe"]:
     print("123456789012")
 if args[:3] == ["config", "get-value", "account"]:
@@ -112,6 +111,9 @@ with open(os.environ["STUB_LOG"], "a", encoding="utf-8") as f:
 cmd = args[0] if args else ""
 dataset_path = os.environ["STUB_DATASET_JSON"]
 if cmd == "show":
+    target = args[-1] if args else ""
+    if "." in target and os.environ.get("STUB_TABLE_EXISTS", "1") != "1":
+        sys.exit(1)
     if os.environ["STUB_DATASET_EXISTS"] != "1":
         sys.exit(1)
     if "--format=prettyjson" in args:
@@ -186,10 +188,16 @@ def run_script(
     dataset_path = tmp_dir / "dataset.json"
     if not dataset_path.exists():
         dataset_path.write_text(
-            json.dumps({"access": [{"role": "OWNER", "specialGroup": "projectOwners"}]}),
+            json.dumps({"etag": "etag-v1", "access": [{"role": "OWNER", "specialGroup": "projectOwners"}]}),
             encoding="utf-8",
         )
 
+    default_raps = json.dumps([
+        {
+            "rowAccessPolicyReference": {"policyId": "user_self_access"},
+            "grantees": ["allAuthenticatedUsers"],
+        }
+    ])
     env = {
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "HOME": str(tmp_dir),
@@ -198,7 +206,9 @@ def run_script(
         "STUB_ROLES_EXIST": "1" if roles_exist else "0",
         "STUB_FRONTEND_SA_EXISTS": "1" if frontend_sa_exists else "0",
         "STUB_DATASET_EXISTS": "1" if dataset_exists else "0",
+        "STUB_TABLE_EXISTS": "1" if dataset_exists else "0",
         "STUB_FRONTEND_SVC_EXISTS": "1" if frontend_svc_exists else "0",
+        "STUB_RAPS_JSON": default_raps,
         **(extra_env or {}),
     }
     res = subprocess.run(
@@ -311,11 +321,19 @@ class ServiceAccountBindingsTest(unittest.TestCase):
             removes = set(project_bindings(calls, "remove-iam-policy-binding", f"serviceAccount:{FRONTEND_SA}"))
             self.assertEqual(
                 removes,
-                {"roles/datastore.user", "roles/bigquery.dataEditor", "roles/bigquery.jobUser", "roles/cloudtrace.agent"},
+                {
+                    "roles/datastore.user",
+                    "roles/bigquery.dataEditor",
+                    "roles/bigquery.dataViewer",
+                    "roles/bigquery.jobUser",
+                    "roles/cloudtrace.agent",
+                },
             )
             dataset = json.loads(dataset_path.read_text(encoding="utf-8"))
             self.assertIn({"role": BQ_RW_ROLE, "userByEmail": FRONTEND_SA}, dataset["access"])
-            self.assertEqual(len([c for c in calls if c[:2] == ["bq", "update"]]), 1)
+            bq_updates = [c for c in calls if c[:2] == ["bq", "update"]]
+            self.assertEqual(len(bq_updates), 1)
+            self.assertIn("--etag=etag-v1", bq_updates[0])
             iap_members = {
                 flag_value(c, "--member=")
                 for c in calls
@@ -362,7 +380,71 @@ class ServiceAccountBindingsTest(unittest.TestCase):
                 },
             )
             spend_removes = set(project_bindings(calls, "remove-iam-policy-binding", f"serviceAccount:{SPENDING_SA}"))
-            self.assertEqual(spend_removes, {"roles/cloudtrace.agent"})
+            self.assertEqual(
+                spend_removes,
+                {"roles/cloudtrace.agent", "roles/bigquery.dataViewer", "roles/bigquery.jobUser"},
+            )
+
+    def test_mcp_sa_binds_table_reader_and_rejects_missing_or_spending_raps(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            res, calls, _ = run_script("setup_mcp_sa.sh", [PROJECT_ID], Path(tmp), roles_exist=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            table_bindings = [c for c in calls if c[:2] == ["bq", "add-iam-policy-binding"]]
+            self.assertEqual(len(table_bindings), 1)
+            self.assertEqual(flag_value(table_bindings[0], "--member="), f"serviceAccount:{SPENDING_SA}")
+            self.assertEqual(
+                flag_value(table_bindings[0], "--role="),
+                f"projects/{PROJECT_ID}/roles/portfolio_copilot_bq_table_reader",
+            )
+            self.assertEqual(table_bindings[0][-1], f"{PROJECT_ID}:portfolio_copilot.checking_transactions")
+            bq_updates = [c for c in calls if c[:2] == ["bq", "update"]]
+            self.assertTrue(bq_updates and all("--etag=etag-v1" in c for c in bq_updates))
+
+        for label, raps in (
+            ("empty list", "[]"),
+            ("empty output", ""),
+            (
+                "direct spending SA grant",
+                json.dumps([
+                    {
+                        "rowAccessPolicyReference": {"policyId": "bad_policy"},
+                        "grantees": [f"serviceAccount:{SPENDING_SA}"],
+                    }
+                ]),
+            ),
+        ):
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                res, calls, _ = run_script(
+                    "setup_mcp_sa.sh",
+                    [PROJECT_ID, "--grant-dataset-only"],
+                    Path(tmp),
+                    roles_exist=True,
+                    extra_env={"STUB_RAPS_JSON": raps},
+                )
+                self.assertNotEqual(res.returncode, 0, f"{label}: expected failure")
+                self.assertEqual([c for c in calls if c[:2] == ["bq", "add-iam-policy-binding"]], [])
+
+    def test_warns_when_conditional_legacy_role_remains(self) -> None:
+        policy = json.dumps({
+            "bindings": [
+                {
+                    "role": "roles/bigquery.dataViewer",
+                    "members": [f"serviceAccount:{FRONTEND_SA}"],
+                    "condition": {"title": "temp-reader", "expression": "true"},
+                }
+            ]
+        })
+        with tempfile.TemporaryDirectory() as tmp:
+            res, _, _ = run_script(
+                "setup_cloudrun.sh",
+                [PROJECT_ID, "us-central1"],
+                Path(tmp),
+                roles_exist=True,
+                extra_env={"STUB_IAM_POLICY_JSON": policy},
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertIn("conditional legacy binding remains", res.stderr)
+            self.assertIn("roles/bigquery.dataViewer", res.stderr)
 
 
 class BigQuerySetupTest(unittest.TestCase):
@@ -391,13 +473,15 @@ class BigQuerySetupTest(unittest.TestCase):
             self.assertIn(f"{PROJECT_ID}.custom_ds.checking_transactions", queries[user_idx])
             self.assertIn('GRANT TO ("group:users@example.com")', queries[user_idx])
             table_bindings = [c for c in calls if c[:2] == ["bq", "add-iam-policy-binding"]]
-            self.assertEqual(len(table_bindings), 1)
-            self.assertEqual(flag_value(table_bindings[0], "--member="), "group:users@example.com")
-            self.assertEqual(
-                flag_value(table_bindings[0], "--role="),
-                f"projects/{PROJECT_ID}/roles/portfolio_copilot_bq_table_reader",
-            )
-            self.assertEqual(table_bindings[0][-1], f"{PROJECT_ID}:custom_ds.checking_transactions")
+            self.assertEqual(len(table_bindings), 2)
+            members = {flag_value(c, "--member=") for c in table_bindings}
+            self.assertEqual(members, {"group:users@example.com", f"serviceAccount:{SPENDING_SA}"})
+            for binding in table_bindings:
+                self.assertEqual(
+                    flag_value(binding, "--role="),
+                    f"projects/{PROJECT_ID}/roles/portfolio_copilot_bq_table_reader",
+                )
+                self.assertEqual(binding[-1], f"{PROJECT_ID}:custom_ds.checking_transactions")
 
             dataset = json.loads(dataset_path.read_text(encoding="utf-8"))
             self.assertIn({"role": BQ_RW_ROLE, "userByEmail": FRONTEND_SA}, dataset["access"])
@@ -405,7 +489,9 @@ class BigQuerySetupTest(unittest.TestCase):
                 {"role": f"projects/{PROJECT_ID}/roles/portfolio_copilot_bq_meta", "userByEmail": SPENDING_SA},
                 dataset["access"],
             )
-            self.assertEqual(len([c for c in calls if c[:2] == ["bq", "update"] and "--source" in c]), 2)
+            bq_updates = [c for c in calls if c[:2] == ["bq", "update"] and "--source" in c]
+            self.assertEqual(len(bq_updates), 2)
+            self.assertTrue(all("--etag=etag-v1" in c for c in bq_updates))
 
             res2, calls2, _ = run_script("setup_bigquery.sh", [PROJECT_ID], Path(tmp), extra_env=env, roles_exist=True)
             self.assertEqual(res2.returncode, 0, res2.stderr)
@@ -461,6 +547,26 @@ class BigQuerySetupTest(unittest.TestCase):
                 )
                 self.assertNotEqual(res.returncode, 0)
                 self.assertEqual(calls, [])
+
+
+    def test_dataset_acl_helper_rejects_missing_etag_and_matches_case_insensitively(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ds_path = Path(tmp) / "dataset.json"
+            ds_path.write_text(json.dumps({"access": []}), encoding="utf-8")
+            res, calls, _ = run_script("setup_cloudrun.sh", [PROJECT_ID, "us-central1"], Path(tmp), roles_exist=True)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("missing etag", res.stderr)
+            self.assertEqual([c for c in calls if c[:2] == ["bq", "update"]], [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ds_path = Path(tmp) / "dataset.json"
+            ds_path.write_text(
+                json.dumps({"etag": "etag-v1", "access": [{"role": BQ_RW_ROLE, "userByEmail": FRONTEND_SA.upper()}]}),
+                encoding="utf-8",
+            )
+            res, calls, _ = run_script("setup_cloudrun.sh", [PROJECT_ID, "us-central1"], Path(tmp), roles_exist=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual([c for c in calls if c[:2] == ["bq", "update"]], [])
 
 
 if __name__ == "__main__":

@@ -52,15 +52,21 @@ import sys
 print('{{"labels": {{"app": "portfolio-copilot", "appid": "portfolio-copilot"}}}}')
 """
     curl_stub = f"""#!{sys.executable}
-import json, os, sys
+import json, os, stat, sys
 args = sys.argv[1:]
+cfg_mode = None
+cfg_has_bearer = False
+if "-K" in args:
+    cfg_path = args[args.index("-K") + 1]
+    st = os.stat(cfg_path)
+    cfg_mode = stat.S_IMODE(st.st_mode)
+    cfg_has_bearer = "Authorization: Bearer stub-token" in open(cfg_path, encoding="utf-8").read()
 with open(os.environ["STUB_LOG"], "a", encoding="utf-8") as f:
-    f.write(json.dumps(["curl", *args]) + "\\n")
+    f.write(json.dumps(["curl", *args, f"__cfg_mode={{cfg_mode}}", f"__cfg_bearer={{cfg_has_bearer}}"]) + "\\n")
 if "-o" in args:
     out_path = args[args.index("-o") + 1]
-    Path_ = open(out_path, "w", encoding="utf-8")
-    Path_.write(os.environ["STUB_CURL_BODY"])
-    Path_.close()
+    with open(out_path, "w", encoding="utf-8") as out_f:
+        out_f.write(os.environ["STUB_CURL_BODY"])
 sys.stdout.write("200")
 """
     for name, body in (("gcloud", gcloud_stub), ("bq", bq_stub), ("curl", curl_stub)):
@@ -78,7 +84,6 @@ class EnsureLabelsValidationTest(unittest.TestCase):
             ("bad project id", ["bad/project", "us-central1"], {}),
             ("bad engine id", [PROJECT_ID, "us-central1"], {"GEAP_AGENT_ENGINE_ID": "123?foo=bar"}),
             ("bad model armor id", [PROJECT_ID, "us-central1"], {"MODEL_ARMOR_TEMPLATE_ID": "../other"}),
-            ("bad auth provider path", [PROJECT_ID, "us-central1"], {"MCP_AUTH_PROVIDER": "projects/other/locations/us/authProviders/x"}),
         ]
         for label, args, extra_env in cases:
             with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp:
@@ -109,7 +114,6 @@ class EnsureLabelsValidationTest(unittest.TestCase):
                 "STUB_LOG": str(log_path),
                 "STUB_CURL_BODY": "<html>proxy error</html>",
                 "GEAP_AGENT_ENGINE_ID": "123456",
-                "MCP_AUTH_PROVIDER": "shared-google-3lo",
             }
             res = subprocess.run(
                 ["bash", str(SCRIPTS_DIR / "ensure_labels.sh"), PROJECT_ID, "us-central1"],
@@ -120,10 +124,24 @@ class EnsureLabelsValidationTest(unittest.TestCase):
             )
             self.assertNotEqual(res.returncode, 0)
             calls = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines() if line]
-            patches = [c for c in calls if c[0] == "curl" and "PATCH" in c]
+            curl_calls = [c for c in calls if c[0] == "curl"]
+            self.assertTrue(curl_calls)
+            for c in curl_calls:
+                self.assertIn("-K", c, "curl must pass auth via -K config file")
+                self.assertIn("__cfg_mode=384", c, "curl auth config must be mode 0600")
+                self.assertIn("__cfg_bearer=True", c)
+                self.assertFalse(any("stub-token" in arg for arg in c), f"token leaked in argv: {c}")
+            patches = [c for c in curl_calls if "PATCH" in c]
             self.assertEqual(patches, [], "must never PATCH when REST response is invalid JSON")
-            ap_updates = [c for c in calls if c[:4] == ["gcloud", "agent-identity", "auth-providers", "update"]]
-            self.assertEqual(ap_updates, [], "must not update AuthProvider lacking portfolio-copilot prefix")
+            ap_calls = [c for c in calls if c[:3] == ["gcloud", "agent-identity", "auth-providers"]]
+            self.assertEqual(ap_calls, [], "must exclude AuthProvider while labels are not persisted")
+            self.assertIn("Agent Identity auth providers", res.stdout)
+
+    def test_no_shell_script_passes_bearer_token_in_curl_header_arg(self) -> None:
+        pattern = re.compile(r"""-H\s+["']Authorization:\s*Bearer""")
+        for script in sorted(SCRIPTS_DIR.glob("*.sh")):
+            text = script.read_text(encoding="utf-8")
+            self.assertIsNone(pattern.search(text), f"{script.name} passes bearer token via curl -H argv")
 
 
 class CloudBuildMcpConfigTest(unittest.TestCase):
@@ -166,6 +184,33 @@ class DeployMcpScriptTest(unittest.TestCase):
                 self.assertNotEqual(res.returncode, 0)
                 self.assertIn("OBO_ALLOWED_CLIENT_IDS", res.stderr)
                 self.assertFalse(log_path.exists())
+
+
+class CloudBuildTriggersScriptTest(unittest.TestCase):
+    def test_requires_obo_allowed_client_ids_and_defines_split_mcp_triggers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir, log_path = make_stub_bin(Path(tmp))
+            env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "HOME": tmp, "STUB_LOG": str(log_path)}
+            res = subprocess.run(
+                ["bash", str(SCRIPTS_DIR / "setup_cloudbuild_triggers.sh"), PROJECT_ID, "us-central1"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("OBO_ALLOWED_CLIENT_IDS", res.stderr)
+            self.assertFalse(log_path.exists())
+
+        text = (SCRIPTS_DIR / "setup_cloudbuild_triggers.sh").read_text(encoding="utf-8")
+        self.assertIn('["advisory-mcp"]', text)
+        self.assertIn('["spending-mcp"]', text)
+        self.assertNotIn('["mcp"]', text)
+        self.assertIn("_COMMIT_SHA=\\$SHORT_SHA", text)
+        self.assertIn("_OBO_ALLOWED_CLIENT_IDS=${OBO_ALLOWED_CLIENT_IDS}", text)
+        self.assertIn("_OBO_ALLOWED_CLIENT_IDS=${SPENDING_OBO_ALLOWED_CLIENT_IDS}", text)
+        self.assertIn("_ALLOW_HEADLESS_IAM_CALLERS=false", text)
+        self.assertIn("_MOUNT_REVIEWER_SECRET=false", text)
 
 
 if __name__ == "__main__":

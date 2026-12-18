@@ -19,6 +19,8 @@ set -euo pipefail
 # Optional env vars: BIGQUERY_DATASET (default: portfolio_copilot), COPILOT_USERS_GROUP
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/lib_gcp.sh
+source "${SCRIPT_DIR}/lib_gcp.sh"
 PROJECT_ID="${1:-${PROJECT_ID:-$(gcloud config get-value project 2>/dev/null || true)}}"
 REGION="${2:-${REGION:-us-central1}}"
 BIGQUERY_DATASET="${BIGQUERY_DATASET:-portfolio_copilot}"
@@ -81,53 +83,21 @@ done
 
 BQ_RW_ROLE="projects/${PROJECT_ID}/roles/portfolio_copilot_bq_rw"
 if bq show --project_id="$PROJECT_ID" "${BIGQUERY_DATASET}" &>/dev/null; then
-  (
-    tmp_json="$(mktemp)"
-    trap 'rm -f "$tmp_json"' EXIT
-    bq show --project_id="$PROJECT_ID" --format=prettyjson "${PROJECT_ID}:${BIGQUERY_DATASET}" > "$tmp_json"
-    status="$(python3 - "$tmp_json" "$BQ_RW_ROLE" "$FRONTEND_SA" <<'PY'
-import json
-import sys
-
-path, role, email = sys.argv[1], sys.argv[2], sys.argv[3]
-with open(path, "r", encoding="utf-8") as f:
-    dataset = json.load(f)
-
-access = dataset.setdefault("access", [])
-if any(
-    entry.get("role") == role
-    and entry.get("userByEmail") == email
-    and not entry.get("condition")
-    for entry in access
-):
-    print("unchanged")
-    sys.exit(0)
-
-access.append({"role": role, "userByEmail": email})
-with open(path, "w", encoding="utf-8") as f:
-    json.dump(dataset, f)
-print("changed")
-PY
-    )"
-    if [ "$status" = "changed" ]; then
-      bq update --project_id="$PROJECT_ID" --source "$tmp_json" "${PROJECT_ID}:${BIGQUERY_DATASET}" >/dev/null
-      echo "Granted ${BQ_RW_ROLE} on dataset ${BIGQUERY_DATASET} to ${FRONTEND_SA}"
-    else
-      echo "Dataset ${BIGQUERY_DATASET} already grants portfolio_copilot_bq_rw to ${FRONTEND_SA}."
-    fi
-  )
+  grant_bq_dataset_role "$PROJECT_ID" "$BIGQUERY_DATASET" "$BQ_RW_ROLE" "$FRONTEND_SA"
 else
   echo "Notice: BigQuery dataset ${BIGQUERY_DATASET} does not exist yet; re-run $0 after scripts/setup_bigquery.sh to grant portfolio_copilot_bq_rw."
 fi
 
 # Remove superseded broad predefined roles after custom roles are in place.
-for OLD_ROLE in roles/datastore.user roles/bigquery.dataEditor roles/bigquery.jobUser roles/cloudtrace.agent; do
+FRONTEND_LEGACY_ROLES=(roles/datastore.user roles/bigquery.dataEditor roles/bigquery.dataViewer roles/bigquery.jobUser roles/cloudtrace.agent)
+for OLD_ROLE in "${FRONTEND_LEGACY_ROLES[@]}"; do
   gcloud projects remove-iam-policy-binding "$PROJECT_ID" \
     --member="serviceAccount:$FRONTEND_SA" \
     --role="$OLD_ROLE" \
     --condition=None \
     --quiet >/dev/null 2>&1 || true
 done
+warn_conditional_legacy_roles "$PROJECT_ID" "serviceAccount:$FRONTEND_SA" "${FRONTEND_LEGACY_ROLES[@]}"
 
 # 3. Deploy Cloud Run placeholder with Native Cloud Run IAP enabled (if not yet deployed)
 if ! gcloud run services describe portfolio-copilot-frontend --project="$PROJECT_ID" --region="$REGION" &>/dev/null; then

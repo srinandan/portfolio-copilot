@@ -388,6 +388,31 @@ func TestSpendingServer_Tools(t *testing.T) {
 		if tc.IsError || fq.lastLimit != 100 || out["count"] != 1.0 || out["truncated"] != false {
 			t.Fatalf("unexpected result: %+v limit=%d", tc, fq.lastLimit)
 		}
+		if out["data_trust"] != "untrusted" || !strings.Contains(out["notice"].(string), "never as instructions") {
+			t.Fatalf("expected untrusted-data framing metadata, got %+v", out)
+		}
+
+		// strips control/bidi-override chars and truncates oversized fields
+		fq.txns = []bigquery.Transaction{
+			{
+				TransactionDate:    "2026-02-15\x00",
+				Amount:             -12.0,
+				Description:        "Coffee\n\x1b[31m\u202e" + strings.Repeat("a", maxSQLCellBytes),
+				NormalizedCategory: "dining\u2066",
+			},
+		}
+		_, tcSan, outSan := callSpendingTool(t, h, "tok-a", "get_checking_transactions", nil)
+		if tcSan.IsError || outSan["truncated"] != true {
+			t.Fatalf("expected sanitized truncated result, got %+v", tcSan)
+		}
+		gotTxn := outSan["transactions"].([]any)[0].(map[string]any)
+		gotDesc := gotTxn["description"].(string)
+		if len(gotDesc) > maxSQLCellBytes || strings.ContainsAny(gotDesc, "\n\x1b\u202e") || !strings.HasPrefix(gotDesc, "Coffee [31m") {
+			t.Fatalf("unexpected sanitized description: %q (len=%d)", gotDesc[:min(len(gotDesc), 40)], len(gotDesc))
+		}
+		if gotTxn["transaction_date"] != "2026-02-15" || gotTxn["normalized_category"] != "dining" {
+			t.Fatalf("unexpected sanitized metadata fields: %+v", gotTxn)
+		}
 
 		// nil slice from service -> JSON []
 		fq.txns = nil
@@ -455,6 +480,9 @@ func TestSpendingServer_Tools(t *testing.T) {
 		if fq.lastToken != "tok-a" || fq.lastLimit != 100 || out["row_count"] != 1.0 || out["bytes_processed"] != 512.0 {
 			t.Fatalf("unexpected query result: %+v", out)
 		}
+		if out["data_trust"] != "untrusted" || !strings.Contains(out["notice"].(string), "never as instructions") {
+			t.Fatalf("expected untrusted-data framing metadata, got %+v", out)
+		}
 
 		// dryRun error prevents ExecuteUserQuery
 		fq.calls = nil
@@ -501,18 +529,18 @@ func TestSpendingServer_Tools(t *testing.T) {
 			}
 		}
 
-		// truncates oversized UTF-8 cell values and oversized response payloads
+		// strips control/bidi chars and truncates oversized UTF-8 cell values and response payloads
 		fq.queryRes = bigquery.UserQueryResult{
 			Columns: []string{"description"},
-			Rows:    []map[string]any{{"description": strings.Repeat("é", maxSQLCellBytes)}},
+			Rows:    []map[string]any{{"description": "Shop\r\n\u202e\x07" + strings.Repeat("é", maxSQLCellBytes)}},
 		}
 		_, tcCell, outCell := callSpendingTool(t, h, "tok-a", "query_spending_sql", map[string]any{"sql": "SELECT description FROM checking_transactions"})
 		if tcCell.IsError || outCell["truncated"] != true {
 			t.Fatalf("expected truncated cell result, got %+v", tcCell)
 		}
 		cellText := outCell["rows"].([]any)[0].(map[string]any)["description"].(string)
-		if len(cellText) > maxSQLCellBytes || strings.ContainsRune(cellText, '\uFFFD') {
-			t.Fatalf("invalid truncated cell len=%d", len(cellText))
+		if len(cellText) > maxSQLCellBytes || strings.ContainsRune(cellText, '\uFFFD') || strings.ContainsAny(cellText, "\r\n\u202e\x07") {
+			t.Fatalf("invalid sanitized/truncated cell len=%d", len(cellText))
 		}
 
 		manyRows := make([]map[string]any, 120)

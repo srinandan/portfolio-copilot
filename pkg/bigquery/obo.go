@@ -192,7 +192,9 @@ func newOBOClient(projectID, dataset, baseURL string, httpClient *http.Client, d
 // DryRunValidateSQL executes a BigQuery dryRun jobs.insert call using the service
 // account credential and fails closed unless the query is a single SELECT referencing
 // only checking_transactions in the configured project/dataset, calls zero routines,
-// and stays within MaxBytesBilled.
+// has row-level security applied, and (when reported) stays within MaxBytesBilled.
+// BigQuery omits totalBytesProcessed on RLS-protected dryRun jobs to avoid leaking
+// row-count side channels; ExecuteUserQuery still enforces maximumBytesBilled.
 func (c *OBOClient) DryRunValidateSQL(ctx context.Context, rawSQL string) (DryRunResult, error) {
 	ctx, span := tracer.Start(ctx, "bigquery.DryRunValidateSQL", trace.WithAttributes(
 		attribute.String("dataset", c.datasetName()),
@@ -276,14 +278,23 @@ func (c *OBOClient) DryRunValidateSQL(ctx context.Context, rawSQL string) (DryRu
 		return DryRunResult{}, fmt.Errorf("disallowed table reference: only %s is permitted", allowedTransactionsTable)
 	}
 
-	bytesProcessed, err := strconv.ParseInt(strings.TrimSpace(qStats.TotalBytesProcessed), 10, 64)
-	if err != nil {
-		recordSpanError(span, "invalid_bytes_processed", 0)
-		return DryRunResult{}, fmt.Errorf("invalid dryRun totalBytesProcessed")
+	if parsed.Statistics.RowLevelSecurityStatistics == nil || !parsed.Statistics.RowLevelSecurityStatistics.RowLevelSecurityApplied {
+		recordSpanError(span, "rls_not_applied", 0)
+		return DryRunResult{}, fmt.Errorf("disallowed SQL: row-level security is not applied")
 	}
-	if bytesProcessed < 0 || bytesProcessed > MaxBytesBilled {
-		recordSpanError(span, "bytes_limit_exceeded", 0)
-		return DryRunResult{}, fmt.Errorf("query bytes processed (%d) outside allowed ceiling (0..%d)", bytesProcessed, MaxBytesBilled)
+
+	var bytesProcessed int64
+	if rawBytes := strings.TrimSpace(qStats.TotalBytesProcessed); rawBytes != "" {
+		n, parseErr := strconv.ParseInt(rawBytes, 10, 64)
+		if parseErr != nil {
+			recordSpanError(span, "invalid_bytes_processed", 0)
+			return DryRunResult{}, fmt.Errorf("invalid dryRun totalBytesProcessed")
+		}
+		if n < 0 || n > MaxBytesBilled {
+			recordSpanError(span, "bytes_limit_exceeded", 0)
+			return DryRunResult{}, fmt.Errorf("query bytes processed (%d) outside allowed ceiling (0..%d)", n, MaxBytesBilled)
+		}
+		bytesProcessed = n
 	}
 
 	span.SetAttributes(attribute.Int64("bytes_processed", bytesProcessed))
@@ -834,6 +845,9 @@ type dryRunJobResponse struct {
 			ExternalServiceCosts     []json.RawMessage `json:"externalServiceCosts"`
 			TotalBytesProcessed      string            `json:"totalBytesProcessed"`
 		} `json:"query"`
+		RowLevelSecurityStatistics *struct {
+			RowLevelSecurityApplied bool `json:"rowLevelSecurityApplied"`
+		} `json:"rowLevelSecurityStatistics"`
 	} `json:"statistics"`
 }
 

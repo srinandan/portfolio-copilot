@@ -17,13 +17,16 @@
 # Portfolio Copilot, and optionally grants portfolio_copilot_bq_job to
 # group:${COPILOT_USERS_GROUP} for one-step user onboarding.
 #
-# Why bigquery.tables.getData is included in portfolio_copilot_bq_meta:
+# Why bigquery.tables.getData lives on portfolio_copilot_bq_table_reader (table-level):
 #   BigQuery's jobs.insert with dryRun=true checks bigquery.tables.getData on
-#   referenced tables during query planning. Because portfolio-copilot-spending-sa
-#   has NO Row Access Policy on checking_transactions (only user_self_access and
-#   bff_service_account_access exist), dryRun succeeds while the SA can read
-#   zero rows. Actual query execution runs under the end user's 3LO bearer token
-#   via jobs.query (bigquery.readonly), enforcing SESSION_USER() RLS.
+#   referenced tables during query planning. Keeping portfolio_copilot_bq_meta
+#   at bigquery.datasets.get only and binding portfolio_copilot_bq_table_reader
+#   strictly on checking_transactions ensures portfolio-copilot-spending-sa cannot
+#   read any other table in the dataset. Because it holds no Row Access Policy on
+#   checking_transactions (only user_self_access and bff_service_account_access
+#   exist), dryRun succeeds while the SA can read zero rows. Actual query execution
+#   runs under the end user's 3LO bearer token via jobs.query (bigquery.readonly),
+#   enforcing SESSION_USER() RLS.
 #
 # Usage: ./scripts/setup_iam_roles.sh [PROJECT_ID]
 set -euo pipefail
@@ -85,17 +88,16 @@ upsert_role \
   "Minimal role allowing creation of BigQuery query jobs." \
   "bigquery.jobs.create"
 
-# Spending SA has no BigQuery row-access policy (RAP), so it sees 0 rows directly.
 upsert_role \
   "portfolio_copilot_bq_meta" \
   "Portfolio Copilot BigQuery Metadata Reader" \
-  "Allows BigQuery dataset/table metadata inspection and dryRun planning (no Row Access Policy is granted to portfolio-copilot-spending-sa, so it reads 0 rows)." \
-  "bigquery.datasets.get,bigquery.tables.get,bigquery.tables.getData"
+  "Minimal dataset-level BigQuery metadata role (paired with table-level portfolio_copilot_bq_table_reader on checking_transactions for dryRun planning)." \
+  "bigquery.datasets.get"
 
 upsert_role \
   "portfolio_copilot_bq_table_reader" \
   "Portfolio Copilot BigQuery Table Reader" \
-  "Minimal table-level BigQuery read role paired with Row Access Policies for onboarded end users." \
+  "Minimal table-level BigQuery read role paired with Row Access Policies for onboarded end users and portfolio-copilot-spending-sa dryRun planning." \
   "bigquery.tables.get,bigquery.tables.getData"
 
 upsert_role \

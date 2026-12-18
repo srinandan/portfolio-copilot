@@ -20,6 +20,10 @@
 # Usage: ./scripts/ensure_labels.sh [--check] [PROJECT_ID] [REGION]
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/lib_gcp.sh
+source "${SCRIPT_DIR}/lib_gcp.sh"
+
 LABEL_APP="portfolio-copilot"
 LABEL_APPID="portfolio-copilot"
 CHECK_ONLY=0
@@ -82,7 +86,6 @@ KMS_KEY="${BROKER_KMS_KEY:-user-broker-credentials}"
 GEAP_ENGINE_DISPLAY_NAME="${GEAP_ENGINE_DISPLAY_NAME:-portfolio-copilot-state}"
 GEAP_AGENT_ENGINE_ID="${GEAP_AGENT_ENGINE_ID:-}"
 MODEL_ARMOR_TEMPLATE_ID="${MODEL_ARMOR_TEMPLATE_ID:-portfolio-copilot}"
-MCP_AUTH_PROVIDER="${MCP_AUTH_PROVIDER:-portfolio-copilot-google-3lo}"
 
 validate_id() {
   local label="$1" value="$2" pattern="$3"
@@ -96,13 +99,13 @@ validate_id() {
 validate_id "PROJECT_ID" "${PROJECT_ID}" '^[a-z][a-z0-9-]{4,28}[a-z0-9]$'
 validate_id "REGION" "${REGION}" '^[a-z]+-[a-z]+[0-9]+$'
 validate_id "MODEL_ARMOR_TEMPLATE_ID" "${MODEL_ARMOR_TEMPLATE_ID}" '^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$'
-validate_id "MCP_AUTH_PROVIDER" "${MCP_AUTH_PROVIDER}" '^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$'
 if [[ -n "${GEAP_AGENT_ENGINE_ID}" ]]; then
   validate_id "GEAP_AGENT_ENGINE_ID" "${GEAP_AGENT_ENGINE_ID}" '^[0-9]+$'
 fi
 
-TMP_DIR="$(mktemp -d)"
+TMP_DIR="$(umask 077 && mktemp -d)"
 trap 'rm -rf "${TMP_DIR}"' EXIT
+CURL_AUTH_CFG="${TMP_DIR}/curl-auth.cfg"
 
 OK_COUNT=0
 UPDATED_COUNT=0
@@ -218,13 +221,14 @@ ensure_token() {
   fi
   ADC_TOKEN="$(gcloud auth application-default print-access-token 2>/dev/null || true)"
   TOKEN="${ADC_TOKEN:-$(gcloud auth print-access-token 2>/dev/null || true)}"
-  [[ -n "${TOKEN}" ]]
+  [[ -n "${TOKEN}" ]] || return 1
+  write_curl_auth_config "${TOKEN}" "${CURL_AUTH_CFG}"
 }
 
 rest_get() {
   local url="$1" body_file="$2" err_file="$3"
   curl -sS -o "${body_file}" -w '%{http_code}' \
-    -H "Authorization: Bearer ${TOKEN}" \
+    -K "${CURL_AUTH_CFG}" \
     -H "x-goog-user-project: ${PROJECT_ID}" \
     "${url}" 2>"${err_file}" || true
 }
@@ -247,7 +251,7 @@ rest_patch_labels() {
     --arg appid "${LABEL_APPID}" \
     '{labels: ($existing + {app: $app, appid: $appid})}')"
   http_code="$(curl -sS -o "${body_file}" -w '%{http_code}' -X PATCH \
-    -H "Authorization: Bearer ${TOKEN}" \
+    -K "${CURL_AUTH_CFG}" \
     -H "x-goog-user-project: ${PROJECT_ID}" \
     -H "Content-Type: application/json" \
     "${url}?updateMask=labels" \
@@ -292,16 +296,6 @@ check_rest_resource() {
       fi
     fi
     rest_patch_labels "${kind}" "${name}" "${url}" "${labels_json}"
-  fi
-}
-
-run_agent_identity() {
-  if [[ -n "${CLOUDSDK_AUTH_ACCESS_TOKEN:-}" ]]; then
-    gcloud agent-identity "$@"
-  elif ensure_token && [[ -n "${ADC_TOKEN}" ]]; then
-    CLOUDSDK_AUTH_ACCESS_TOKEN="${ADC_TOKEN}" gcloud agent-identity "$@"
-  else
-    gcloud agent-identity "$@"
   fi
 }
 
@@ -431,20 +425,6 @@ check_reasoning_engine
 MODEL_ARMOR_URL="https://modelarmor.${REGION}.rep.googleapis.com/v1/projects/${PROJECT_ID}/locations/${REGION}/templates/${MODEL_ARMOR_TEMPLATE_ID}"
 check_rest_resource "Model Armor Template" "${MODEL_ARMOR_TEMPLATE_ID}" "${MODEL_ARMOR_URL}"
 
-if fetch_cli_labels "AuthProvider" "${MCP_AUTH_PROVIDER}" '.labels' \
-  run_agent_identity auth-providers describe "${MCP_AUTH_PROVIDER}" --project="${PROJECT_ID}" --location="${REGION}" --format=json; then
-  evaluate_labels "AuthProvider" "${MCP_AUTH_PROVIDER}" "${FETCHED_LABELS}"
-  if (( CHECK_ONLY == 0 && NEEDS_UPDATE == 1 )); then
-    if [[ "${MCP_AUTH_PROVIDER}" != portfolio-copilot* ]]; then
-      record_error "AuthProvider" "${MCP_AUTH_PROVIDER}" "refusing to update labels on provider without 'portfolio-copilot' prefix"
-    else
-      apply_command "AuthProvider" "${MCP_AUTH_PROVIDER}" "app=${LABEL_APP},appid=${LABEL_APPID}" \
-        run_agent_identity auth-providers update "${MCP_AUTH_PROVIDER}" --project="${PROJECT_ID}" --location="${REGION}" \
-          --update-labels="app=${LABEL_APP},appid=${LABEL_APPID}" --quiet
-    fi
-  fi
-fi
-
 if (( CHECK_ONLY == 1 )); then
   printf '\nSummary: %d OK, %d MISSING, %d NOT_FOUND, %d ERROR\n' \
     "${OK_COUNT}" "${MISSING_COUNT}" "${NOT_FOUND_COUNT}" "${ERROR_COUNT}"
@@ -455,8 +435,9 @@ fi
 
 cat <<'NOTE'
 
-Note: The following resource APIs do not currently expose labels and are excluded:
+Note: The following resource APIs do not currently expose or persist labels and are excluded:
   - Agent Registry services, bindings, and skills
+  - Agent Identity auth providers (update currently returns HTTP 200 without persisting labels)
   - Firestore databases
   - IAM custom roles and service accounts
   - Cloud KMS keyrings
