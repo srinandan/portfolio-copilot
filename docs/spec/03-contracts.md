@@ -95,8 +95,8 @@ Baseline deterministic checks (`pkg/finance.CheckAllRules`):
 
 Immutable Firestore record written for governance events: proposals drafted, reviews completed, approvals granted or rejected, orders executed or failed, and policy updates.
 
-- **Agent actions:** Carry `skill_name`, `skill_version`, `a2a_task_id`, `geap_session_id`, and `trace_id`.
-- **Reviewer and BFF gates:** Carry `reviewer_task_id` on `REVIEW_COMPLETED` and user identity on `APPROVAL_GRANTED`, `APPROVAL_REJECTED`, `ACTION_EXECUTED`, and `ACTION_FAILED`.
+- Agent actions: carry `skill_name`, `skill_version`, `a2a_task_id`, `geap_session_id`, and `trace_id`.
+- Reviewer and BFF gates: carry `reviewer_task_id` on `REVIEW_COMPLETED` and user identity on `APPROVAL_GRANTED`, `APPROVAL_REJECTED`, `ACTION_EXECUTED`, and `ACTION_FAILED`.
 
 Schema: [`audit-log-entry.schema.json`](../../schemas/audit-log-entry.schema.json).
 
@@ -134,9 +134,9 @@ Primary fields: `id` (`w2-{uuid}`), `user_id`, `tax_year`, `employer` (`name`, `
 
 Transient advisory structures defined in Go (`pkg/contracts/equity.go`) and mirrored in TypeScript (`frontend/src/types/`). They are computed on demand and not persisted in Firestore.
 
-- **`CompanyFundamentals`:** Normalized public financials (revenue, net income, free cash flow, debt, cash, shares) plus latest price and data source.
-- **`EquityAssessment`:** Standalone valuation containing DCF intrinsic value, upside percentage, quality ratios, multiples, `valuation_verdict` (`undervalued`, `fairly_valued`, `overvalued`, or `unknown`), confidence, drivers, risks, and disclaimers.
-- **`EquityRecommendation`:** Suitability-adjusted advisory lean (`buy`, `add`, `hold`, `trim`, or `avoid`), conviction, rationale, suitability factors, concentration metrics, risks, and disclaimers. Advisory only.
+- `CompanyFundamentals`: normalized public financials (revenue, net income, free cash flow, debt, cash, shares) plus latest price and data source.
+- `EquityAssessment`: standalone valuation containing DCF intrinsic value, upside percentage, quality ratios, multiples, `valuation_verdict` (`undervalued`, `fairly_valued`, `overvalued`, or `unknown`), confidence, drivers, risks, and disclaimers.
+- `EquityRecommendation`: suitability-adjusted advisory lean (`buy`, `add`, `hold`, `trim`, or `avoid`), conviction, rationale, suitability factors, concentration metrics, risks, and disclaimers. Advisory only.
 
 See [ADR-0028](../adr/0028-equity-research-and-suitability-advisory-analysis.md).
 

@@ -44,10 +44,10 @@ pkg/
 
 ## Design Invariants
 
-- **Deterministic financial math:** Models do not compute portfolio drift, order quantities, DCF intrinsic values, or IPS rule checks in prose. Both the Go BFF and the MCP server import the same `pkg/finance` functions.
-- **Read-only MCP boundary:** `pkg/mcpserver` accepts a narrow read-only store interface (`GetActiveIPS`, `GetHoldings`, `GetLiabilities`, `GetSpendingReport`, `GetDriftReport`) and holds no write or brokerage dependencies.
-- **Paper-trading guard:** `NewPaperExecutor` rejects any live Alpaca brokerage endpoint and attaches the action ID as the idempotency key on submitted orders.
-- **Schema synchronization:** CI verifies `/schemas` against `pkg/store/schemas` through [`scripts/sync-schemas.sh`](../scripts/sync-schemas.sh).
+- Deterministic financial math: models do not compute portfolio drift, order quantities, DCF intrinsic values, or IPS rule checks in prose. Both the Go BFF and the MCP server import the same `pkg/finance` functions.
+- Read-only MCP boundary: `pkg/mcpserver` accepts a narrow read-only store interface (`GetActiveIPS`, `GetHoldings`, `GetLiabilities`, `GetSpendingReport`, `GetDriftReport`) and holds no write or brokerage dependencies.
+- Paper-trading guard: `NewPaperExecutor` rejects live Alpaca brokerage endpoints and attaches the action ID as the idempotency key on submitted orders.
+- Schema synchronization: CI verifies `/schemas` against `pkg/store/schemas` through [`scripts/sync-schemas.sh`](../scripts/sync-schemas.sh).
 
 ## Testing
 

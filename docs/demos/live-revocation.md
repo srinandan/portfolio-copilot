@@ -28,5 +28,5 @@ Revoking a skill in Agent Registry removes it from `portfolio-copilot-agent`'s n
 
 ## Troubleshooting
 
-- **Skill missing before revocation:** Register skills with `make register-skills` and verify `gcloud agent-registry skills list --location=global`.
-- **Skill still appears after revocation:** Wait a few seconds for Agent Registry propagation and confirm `targetState` is `TARGET_STATE_DISABLED`.
+- Skill missing before revocation: register skills with `make register-skills` and verify `gcloud agent-registry skills list --location=global`.
+- Skill still appears after revocation: wait a few seconds for Agent Registry propagation and confirm `targetState` is `TARGET_STATE_DISABLED`.

@@ -16,8 +16,8 @@ That architecture turns governance into live runtime behavior: skill revocation,
 
 ## Demo Scenarios
 
-1. **Live skill revocation:** Revoke one of the copilot agent's authorized skills mid-session in Agent Registry. On the next turn, the agent routes around the disabled skill without errors or restarts.
-2. **Adversarial resilience:** When a tool result attempts to steer the agent toward an unauthorized trade, the independent reviewer agent and the fail-closed Go compliance engine block the proposal before you approve it.
+1. Live skill revocation: revoke one of the copilot agent's authorized skills mid-session in Agent Registry. On the next turn, the agent routes around the disabled skill without errors or restarts.
+2. Adversarial resilience: when a tool result attempts to steer the agent toward an unauthorized trade, the independent reviewer agent and the fail-closed Go compliance engine block the proposal before you approve it.
 
 ## Completion Criteria
 
@@ -26,7 +26,7 @@ That architecture turns governance into live runtime behavior: skill revocation,
 - The end-to-end flow connects goal input, dynamic skill discovery, read-only Go MCP tools, action drafting, independent review, human approval, and Go BFF Alpaca paper execution.
 - Revoking a skill changes the next turn without restarting services.
 - Firestore records an immutable audit trail linking each action to skill version, reviewer task ID, trace ID, and human decision.
-- Five core least-privilege Cloud Run services (`portfolio-copilot-frontend`, `portfolio-copilot-agent`, `portfolio-copilot-reviewer-agent`, `portfolio-copilot-advisory-mcp`, and `portfolio-copilot-spending-mcp`) — plus the optional `portfolio-copilot-gchat` companion adapter — run behind Native Cloud Run IAP and Agent Identity Auth Manager 3LO, while the legacy Agent Runtime stack remains archived on branch `agent-runtime`.
+- Five core least-privilege Cloud Run services (`portfolio-copilot-frontend`, `portfolio-copilot-agent`, `portfolio-copilot-reviewer-agent`, `portfolio-copilot-advisory-mcp`, and `portfolio-copilot-spending-mcp`), plus the optional `portfolio-copilot-gchat` companion adapter, run behind Native Cloud Run IAP and Agent Identity Auth Manager 3LO, while the legacy Agent Runtime stack remains archived on branch `agent-runtime`.
 
 ## Non-Goals
 

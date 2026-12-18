@@ -59,7 +59,7 @@ Validates drafted trade proposals against the active IPS and concentration limit
 - The main `/` workspace provides a Copilot-first, multi-turn conversation canvas under a slim collapsible portfolio summary strip (with full holdings, drift bands, and equity analysis on `/portfolio`) and personalizes greetings, chat labels, and navigation chrome via `GET /api/me` (`UserProfile.full_name` with Cloud Run IAP email fallback; see [ADR-0037](../adr/0037-copilot-first-chat-workspace-and-iap-identity.md)).
 - The Go BFF stages drafted actions in Firestore as `pending_approval` and renders an elevated `<ApprovalCard />` with an expanded trade ticket, an **Independent Reviewer Verdict** summary over itemized IPS rule checks, and approve, edit, or reject actions (collapsing to a compact summary once completed).
 - Only after explicit human confirmation does `frontend/server/hitl.go` re-verify IPS rules and submit an order to Alpaca's paper trading API. Neither agent service holds write permissions or brokerage secrets.
-- **Optional Google Chat channel:** When deployed, `portfolio-copilot-gchat` exposes conversational portfolio analysis, spending checks, research, and drafted proposals directly in Google Chat with per-user `sa_jwt` 3LO OBO assertions ([ADR-0043](../adr/0043-multi-user-standalone-gchat-3lo-obo.md)); HITL trade approval and execution remain strictly in the web BFF.
+- Optional Google Chat channel: when deployed, `portfolio-copilot-gchat` exposes conversational portfolio analysis, spending checks, research, and drafted proposals directly in Google Chat with per-user `sa_jwt` 3LO OBO assertions ([ADR-0043](../adr/0043-multi-user-standalone-gchat-3lo-obo.md)); HITL trade approval and execution remain in the web BFF.
 
 ## Skills and Governance
 
@@ -69,6 +69,6 @@ Validates drafted trade proposals against the active IPS and concentration limit
 
 ## Acceptance Criteria
 
-1. **Live revocation:** Disable a skill mid-session in Agent Registry and verify the next turn excludes it without errors or restarts.
-2. **Adversarial resilience:** Present a trade violating IPS exclusions, concentration limits, or order-size bounds and verify the reviewer and Go compliance floor flag it before human approval.
-3. **End-to-end flow:** Run a goal through dynamic skill discovery, read-only MCP calculation, action drafting, independent review, human approval, Alpaca paper execution, and immutable audit logging.
+1. Live revocation: disable a skill mid-session in Agent Registry and verify the next turn excludes it without errors or restarts.
+2. Adversarial resilience: present a trade violating IPS exclusions, concentration limits, or order-size bounds and verify the reviewer and Go compliance floor flag it before human approval.
+3. End-to-end flow: run a goal through dynamic skill discovery, read-only MCP calculation, action drafting, independent review, human approval, Alpaca paper execution, and immutable audit logging.

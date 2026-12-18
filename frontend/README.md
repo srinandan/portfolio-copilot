@@ -4,18 +4,22 @@ This directory contains the Vue 3 TypeScript web application and the Go BFF serv
 
 ## Responsibilities
 
-- **Unified web and API host:** Serves the compiled Vue 3 SPA and handles `/api/*` requests in-process for Firestore CRUD, BigQuery CSV ingestion, Document AI W-2 parsing, synchronous onboarding and equity analysis, A2A v1.0 streaming to both Cloud Run agents, OAuth 3LO callback finalization, and fail-closed HITL trade execution.
-- **HITL trade governance:** Renders elevated interactive approval cards (`<ApprovalCard />`) with an expanded trade ticket, an **Independent Reviewer Verdict** header over itemized IPS rule checks, inline quantity or rationale editing before you approve an order, and a compact collapsible completed state.
-- **OAuth 3LO auto-resume:** Renders an inline authorization card when a bound MCP server requires consent, finalizes credentials through `/auth/callback`, and resumes your pending prompt automatically on return.
-- **Fiduciary Editorial Desk design system:** Uses Newsreader for titles and hero figures, Geist with `tabular-nums` for body copy and tables, a slim collapsible portfolio summary bar, and a centered `max-w-4xl` multi-turn Copilot canvas. See [`DESIGN.md`](DESIGN.md) and [ADR-0037](../docs/adr/0037-copilot-first-chat-workspace-and-iap-identity.md).
-- **Display identity & per-user IAP isolation (`/api/me`, `auth.go`):** Enforces Cloud Run IAP tenant isolation (`REQUIRE_IAP=true` on Cloud Run), derives the canonical `user_id` from verified IAP `sub`, ignores client-supplied `user_id` parameters, and returns honest empty states on new accounts with direct links to GitHub `testdata/` sample files on `/documents`. See [ADR-0038](../docs/adr/0038-iap-per-user-isolation-obo-mcp-and-bq-rls.md).
-- **Application views:**
-  - **Dashboard (`/`):** Copilot-first multi-turn workspace with personalized empty state, collapsible top portfolio summary bar (`PortfolioSummaryBar`), live stage progress (`AnalysisProgress`), and elevated HITL approval cards.
-  - **Portfolio (`/portfolio`):** Holdings ledger, IPS drift bands (`DriftReportCard`), and synchronous single-ticker equity analysis (`POST /api/analysis/equity`).
-  - **Spending (`/spending`):** 30-day income, outflow, savings rate, reserve months, category breakdown, and anomaly alerts.
-  - **Documents (`/documents`):** Upload dropzone and ingestion log for bank transaction CSVs and JSON financial snapshots.
-  - **Profile and Policy Hub (`/profile`):** 7-tab settings hub updating user demographics, versioned IPS and liabilities records, Document AI parsed Form W-2 records with 1-click income sync, and optional per-user Alpaca Paper Trading API keys (Cloud KMS-encrypted in Firestore per [ADR-0040](../docs/adr/0040-byo-alpaca-paper-keys-and-optional-execution.md)).
-  - **Onboarding (`/onboarding`):** Guided wizard prefilled from the active IPS.
+- Unified web and API host: serves the compiled Vue 3 SPA and handles `/api/*` requests in-process for Firestore CRUD, BigQuery CSV ingestion, Document AI W-2 parsing, synchronous onboarding and equity analysis, A2A v1.0 streaming to both Cloud Run agents, OAuth 3LO callback finalization, and fail-closed HITL trade execution.
+- HITL trade governance: renders interactive approval cards (`<ApprovalCard />`) with an expanded trade ticket, an Independent Reviewer Verdict header over itemized IPS rule checks, inline quantity or rationale editing before approval, and a compact collapsible completed state.
+- OAuth 3LO auto-resume: renders an inline authorization card when a bound MCP server requires consent, finalizes credentials through `/auth/callback`, and resumes your pending prompt on return.
+- Fiduciary Editorial Desk design system: uses Newsreader for titles and hero figures, Geist with `tabular-nums` for body copy and tables, a slim collapsible portfolio summary bar, and a centered `max-w-4xl` multi-turn Copilot canvas. See [`DESIGN.md`](DESIGN.md) and [ADR-0037](../docs/adr/0037-copilot-first-chat-workspace-and-iap-identity.md).
+- Display identity and per-user IAP isolation (`/api/me`, `auth.go`): enforces Cloud Run IAP tenant isolation (`REQUIRE_IAP=true` on Cloud Run), derives the canonical `user_id` from verified IAP `sub`, ignores client-supplied `user_id` parameters, and returns empty states on new accounts with direct links to GitHub `testdata/` sample files on `/documents`. See [ADR-0038](../docs/adr/0038-iap-per-user-isolation-obo-mcp-and-bq-rls.md).
+
+### Application views
+
+| View | Route | Purpose |
+|---|---|---|
+| **Dashboard** | `/` | Copilot-first multi-turn workspace with personalized empty state, collapsible `PortfolioSummaryBar`, live `AnalysisProgress`, and HITL approval cards. |
+| **Portfolio** | `/portfolio` | Holdings ledger, IPS drift bands (`DriftReportCard`), and synchronous single-ticker equity analysis (`POST /api/analysis/equity`). |
+| **Spending** | `/spending` | 30-day income, outflow, savings rate, reserve months, category breakdown, and anomaly alerts. |
+| **Documents** | `/documents` | Upload dropzone and ingestion log for bank transaction CSVs and JSON financial snapshots. |
+| **Profile and Policy Hub** | `/profile` | 7-tab settings hub for user demographics, versioned IPS and liabilities records, Document AI parsed Form W-2 records with 1-click income sync, and optional per-user Alpaca Paper API keys (Cloud KMS-encrypted per [ADR-0040](../docs/adr/0040-byo-alpaca-paper-keys-and-optional-execution.md)). |
+| **Onboarding** | `/onboarding` | Guided wizard prefilled from the active IPS. |
 
 ## Project Structure
 

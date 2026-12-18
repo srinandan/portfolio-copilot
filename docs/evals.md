@@ -44,5 +44,5 @@ DOCUMENT_AI_PROCESSOR_ID=none make check
 
 ## Live Governance Verification
 
-- **Live skill revocation:** Follow [`docs/demos/live-revocation.md`](demos/live-revocation.md) to disable and restore a skill in Agent Registry without container restarts.
-- **Legacy ADK eval runner:** The historical Python `evals/` harness is preserved on archive branch `agent-runtime` (tag `v0.5-agent-runtime-archive`).
+- Live skill revocation: follow [`docs/demos/live-revocation.md`](demos/live-revocation.md) to disable and restore a skill in Agent Registry without container restarts.
+- Legacy ADK eval runner: the historical Python `evals/` harness is preserved on archive branch `agent-runtime` (tag `v0.5-agent-runtime-archive`).
