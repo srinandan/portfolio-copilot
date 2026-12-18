@@ -38,9 +38,9 @@ const (
 	ReviewerScopeTokenHeader = "X-Reviewer-Scope-Token"
 	// MinScopeTokenSecretLen is the minimum HMAC-SHA256 secret length in bytes (256 bits).
 	MinScopeTokenSecretLen = 32
-	// ScopeTokenAudience binds scope tokens exclusively to portfolio-copilot-mcp.
+	// ScopeTokenAudience binds scope tokens exclusively to portfolio-copilot-advisory-mcp.
 	//nolint:gosec // G101: JWT-style audience identifier, not a hardcoded credential.
-	ScopeTokenAudience = "portfolio-copilot-mcp"
+	ScopeTokenAudience = "portfolio-copilot-advisory-mcp"
 	// ScopeTokenType distinguishes reviewer scope tokens from other HMAC-signed tokens.
 	//nolint:gosec // G101: token type discriminator, not a hardcoded credential.
 	ScopeTokenType = "reviewer-scope"

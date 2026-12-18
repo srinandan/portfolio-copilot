@@ -31,7 +31,7 @@ RUN mkdir -p /out && \
       if [ "$(printf '%s' "${MCP_URL}" | LC_ALL=C tr -d '!-~' | wc -c)" -ne 0 ]; then \
         echo "ERROR: MCP_URL contains whitespace or control characters" >&2; exit 1; \
       fi; \
-      printf '[{"name":"portfolio_copilot_mcp","url":"%s/mcp","cloud_run_iam":true}]\n' "${MCP_URL%/}" > /out/mcp.json; \
+      printf '[{"name":"portfolio_copilot_advisory_mcp","url":"%s/mcp","cloud_run_iam":true}]\n' "${MCP_URL%/}" > /out/mcp.json; \
     else \
       printf '[]\n' > /out/mcp.json; \
     fi

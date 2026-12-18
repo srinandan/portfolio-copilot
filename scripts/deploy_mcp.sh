@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Builds and deploys portfolio-copilot-mcp to Cloud Run via Cloud Build.
+# Builds and deploys portfolio-copilot-advisory-mcp to Cloud Run via Cloud Build.
 # Usage: ./scripts/deploy_mcp.sh [PROJECT_ID] [REGION]
 set -euo pipefail
 
@@ -38,7 +38,7 @@ done
 echo "==> Ensuring dedicated read-only service account exists"
 ./scripts/setup_mcp_sa.sh "${PROJECT_ID}"
 
-echo "==> Submitting Cloud Build for portfolio-copilot-mcp (${PROJECT_ID} / ${REGION}, sha=${COMMIT_SHA})"
+echo "==> Submitting Cloud Build for portfolio-copilot-advisory-mcp (${PROJECT_ID} / ${REGION}, sha=${COMMIT_SHA})"
 # Use ^|^ as the gcloud --substitutions delimiter so comma-separated values
 # (such as OBO_ALLOWED_CLIENT_IDS) are preserved as a single substitution.
 gcloud builds submit \

@@ -22,7 +22,7 @@ set -euo pipefail
 PROJECT_ID="${1:-${GOOGLE_CLOUD_PROJECT:-$(gcloud config get-value project 2>/dev/null)}}"
 REGION="${2:-${GOOGLE_CLOUD_LOCATION:-us-central1}}"
 SERVICE_NAME="${REVIEWER_SERVICE_NAME:-portfolio-reviewer-agent}"
-MCP_SERVICE_NAME="${MCP_SERVICE_NAME:-portfolio-copilot-mcp}"
+MCP_SERVICE_NAME="${MCP_SERVICE_NAME:-portfolio-copilot-advisory-mcp}"
 FRONTEND_SA="${FRONTEND_SA:-portfolio-copilot-frontend-sa@${PROJECT_ID}.iam.gserviceaccount.com}"
 SMOKE_SA="${SMOKE_SA:-agent-harness-smoke@${PROJECT_ID}.iam.gserviceaccount.com}"
 
@@ -210,7 +210,7 @@ if [[ -n "${ACTIVE_ACCOUNT}" && "${ACTIVE_ACCOUNT}" != *".gserviceaccount.com" ]
 fi
 
 echo "==> Ensuring REVIEWER_SCOPE_HMAC_KEY secret access for frontend and MCP service accounts (ADR-0039)"
-MCP_SA="${MCP_SA:-portfolio-copilot-mcp-sa@${PROJECT_ID}.iam.gserviceaccount.com}"
+MCP_SA="${MCP_SA:-portfolio-copilot-advisory-sa@${PROJECT_ID}.iam.gserviceaccount.com}"
 if gcloud secrets describe REVIEWER_SCOPE_HMAC_KEY --project="${PROJECT_ID}" >/dev/null 2>&1; then
   for sa_email in "${FRONTEND_SA}" "${MCP_SA}"; do
     if gcloud iam service-accounts describe "${sa_email}" --project="${PROJECT_ID}" >/dev/null 2>&1; then

@@ -19,7 +19,7 @@ Read [`docs/spec/00-overview.md`](docs/spec/00-overview.md) and [ADR-0034](docs/
 
 ```text
 agents/            Declarative Markdown profiles and A2A v1.0 Agent Card templates for unmodified agent-harness
-cmd/mcp-server/    Read-only Go Cloud Run MCP server binary (portfolio-copilot-mcp)
+cmd/mcp-server/    Read-only Go Cloud Run MCP server binary (portfolio-copilot-advisory-mcp)
 deploy/            Thin Dockerfiles, Cloud Build configs, and Cloud Run Knative service templates
 docs/{spec,adr}/   Spec-driven design and ADRs (read 0034-0036 for current architecture)
 skills/            8 runtime skills registered in Agent Registry (global)
@@ -107,4 +107,4 @@ make load-testdata
 - Do not hardcode personal GCP project IDs, project numbers, or environment-specific Cloud Run URLs in Dockerfiles, Cloud Build configs, scripts, docs, or PR descriptions. Parameterize via `${PROJECT_ID}`, build args, or environment variables.
 - Do not commit secrets, tokens, or credentials; use Secret Manager or `0600` temporary `--flags-file` inputs.
 - Ensure each skill in `/skills` has valid YAML frontmatter, no `TODO` markers, and a valid `manifest.json` (`id` field) before registering in Agent Registry.
-- Keep all portfolio, HITL, and audit-log writes (Firestore `(default)` database) and brokerage calls (Alpaca paper trading) inside the trusted Go BFF (`frontend/server/`). Both agent services and `portfolio-copilot-mcp` remain read-only against `(default)`; `portfolio-copilot-agent` may persist ephemeral sandbox workspace files only in a dedicated named Firestore database (`agent-workspaces`) isolated via a database-scoped IAM Condition.
+- Keep all portfolio, HITL, and audit-log writes (Firestore `(default)` database) and brokerage calls (Alpaca paper trading) inside the trusted Go BFF (`frontend/server/`). Both agent services and `portfolio-copilot-advisory-mcp` remain read-only against `(default)`; `portfolio-copilot-agent` may persist ephemeral sandbox workspace files only in a dedicated named Firestore database (`agent-workspaces`) isolated via a database-scoped IAM Condition.

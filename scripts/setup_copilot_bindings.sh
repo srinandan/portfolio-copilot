@@ -22,7 +22,7 @@ set -euo pipefail
 PROJECT_ID="${1:-${GOOGLE_CLOUD_PROJECT:-$(gcloud config get-value project 2>/dev/null)}}"
 REGION="${2:-${GOOGLE_CLOUD_LOCATION:-us-central1}}"
 SERVICE_NAME="${COPILOT_SERVICE_NAME:-portfolio-copilot-agent}"
-MCP_SERVICE_NAME="${MCP_SERVICE_NAME:-portfolio-copilot-mcp}"
+MCP_SERVICE_NAME="${MCP_SERVICE_NAME:-portfolio-copilot-advisory-mcp}"
 FRONTEND_SA="${FRONTEND_SA:-portfolio-copilot-frontend-sa@${PROJECT_ID}.iam.gserviceaccount.com}"
 SMOKE_SA="${SMOKE_SA:-agent-harness-smoke@${PROJECT_ID}.iam.gserviceaccount.com}"
 BQ_AUTH_PROVIDER="${BQ_AUTH_PROVIDER:-}"
@@ -310,7 +310,7 @@ fi
 MCP_URN="$(gcloud agent-registry mcp-servers list \
   --project="${PROJECT_ID}" \
   --location="${REGION}" \
-  --filter="displayName=${MCP_SERVICE_NAME}" \
+  --filter="mcpServerId:services:${MCP_SERVICE_NAME}" \
   --format='value(mcpServerId)' \
   --limit=1)"
 if [[ -z "${MCP_URN}" ]]; then
@@ -322,7 +322,7 @@ MCP_AUTH_PROVIDER="${MCP_AUTH_PROVIDER:-}"
 # Use Google's canonical userinfo.email scope URL (not the shorthand "email")
 # so Auth Manager's granted-scope check matches Google OAuth's token response.
 MCP_AUTH_SCOPES="${MCP_AUTH_SCOPES:-openid,https://www.googleapis.com/auth/userinfo.email}"
-MCP_BINDING_ID="${SERVICE_NAME}-mcp"
+MCP_BINDING_ID="${SERVICE_NAME}-advisory"
 if [[ -n "${MCP_AUTH_PROVIDER}" ]]; then
   echo "==> Granting roles/agentidentity.user on ${MCP_AUTH_PROVIDER}"
   gcloud agent-identity auth-providers add-iam-policy-binding "${MCP_AUTH_PROVIDER}" \
@@ -338,7 +338,7 @@ if [[ -n "${MCP_AUTH_PROVIDER}" ]]; then
     gcloud agent-registry bindings create "${MCP_BINDING_ID}" \
       --project="${PROJECT_ID}" \
       --location="${REGION}" \
-      --display-name="Portfolio Copilot Agent to Portfolio Copilot MCP" \
+      --display-name="Portfolio Copilot Agent to Portfolio Copilot Advisory MCP" \
       --description="Binds ${SERVICE_NAME} to private Cloud Run MCP ${MCP_SERVICE_NAME} (X-Serverless-Authorization Cloud Run IAM + Auth Manager OBO)" \
       --source-identifier="${SOURCE_AGENT_URN}" \
       --target-identifier="${MCP_URN}" \

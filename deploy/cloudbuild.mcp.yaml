@@ -15,7 +15,7 @@
 substitutions:
   _COMMIT_SHA: latest
   _REGION: us-central1
-  _SERVICE: portfolio-copilot-mcp
+  _SERVICE: portfolio-copilot-advisory-mcp
   _AR_REPO: portfolio-copilot
   _SEC_EDGAR_USER_AGENT: ""
   _OBO_ALLOWED_CLIENT_IDS: ""
@@ -78,8 +78,8 @@ steps:
           run deploy "${_SERVICE}"
           --image="${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPO}/${_SERVICE}:${_COMMIT_SHA}"
           --region="${_REGION}"
-          --service-account="portfolio-copilot-mcp-sa@${PROJECT_ID}.iam.gserviceaccount.com"
-          --labels="app=portfolio-copilot,appid=portfolio-copilot,component=mcp,commit=${_COMMIT_SHA}"
+          --service-account="portfolio-copilot-advisory-sa@${PROJECT_ID}.iam.gserviceaccount.com"
+          --labels="app=portfolio-copilot,appid=portfolio-copilot,component=advisory-mcp,commit=${_COMMIT_SHA}"
           --no-allow-unauthenticated
           --min-instances=0
           --max=1

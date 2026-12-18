@@ -65,9 +65,9 @@ describe('DashboardView.vue', () => {
       onEvent({
         kind: 'auth_required',
         session_id: 'sess-oauth-1',
-        server_name: 'portfolio_copilot_mcp',
+        server_name: 'portfolio_copilot_advisory_mcp',
         consent_url: 'https://accounts.google.com/o/oauth2/v2/auth?state=xyz',
-        message: 'Authorization is required to access portfolio_copilot_mcp.'
+        message: 'Authorization is required to access portfolio_copilot_advisory_mcp.'
       });
     });
 
@@ -86,7 +86,7 @@ describe('DashboardView.vue', () => {
     expect(stored.user_id).toBe('demo_user');
     expect(stored.prompt).toBe('Analyze my portfolio drift');
     expect(stored.session_id).toBe('sess-oauth-1');
-    expect(stored.server_name).toBe('portfolio_copilot_mcp');
+    expect(stored.server_name).toBe('portfolio_copilot_advisory_mcp');
   });
 
   it('automatically resumes the saved prompt when returning with ?auth_finalized=1', async () => {
@@ -96,11 +96,11 @@ describe('DashboardView.vue', () => {
         user_id: 'demo_user',
         prompt: 'Analyze my portfolio drift',
         session_id: 'sess-oauth-1',
-        server_name: 'portfolio_copilot_mcp',
+        server_name: 'portfolio_copilot_advisory_mcp',
         expires_at: Date.now() + 60_000
       })
     );
-    window.history.replaceState({}, '', '/?auth_finalized=1&server=portfolio_copilot_mcp');
+    window.history.replaceState({}, '', '/?auth_finalized=1&server=portfolio_copilot_advisory_mcp');
 
     const streamPlanSpy = vi.spyOn(apiService, 'streamPlan').mockImplementation(async (_req, onEvent) => {
       onEvent({
@@ -141,11 +141,11 @@ describe('DashboardView.vue', () => {
         user_id: 'user_a',
         prompt: 'Secret prompt from user A',
         session_id: 'sess-user-a',
-        server_name: 'portfolio_copilot_mcp',
+        server_name: 'portfolio_copilot_advisory_mcp',
         expires_at: Date.now() + 60_000
       })
     );
-    window.history.replaceState({}, '', '/?auth_finalized=1&server=portfolio_copilot_mcp');
+    window.history.replaceState({}, '', '/?auth_finalized=1&server=portfolio_copilot_advisory_mcp');
 
     const streamPlanSpy = vi.spyOn(apiService, 'streamPlan').mockResolvedValue();
 
@@ -193,9 +193,9 @@ describe('DashboardView.vue', () => {
     vi.spyOn(apiService, 'consumeAuthResume').mockResolvedValue({
       prompt: 'Should I buy more AAPL?',
       session_id: 'sess-oauth-cross-origin',
-      server_name: 'portfolio_copilot_mcp'
+      server_name: 'portfolio_copilot_advisory_mcp'
     });
-    window.history.replaceState({}, '', '/?auth_finalized=1&server=portfolio_copilot_mcp');
+    window.history.replaceState({}, '', '/?auth_finalized=1&server=portfolio_copilot_advisory_mcp');
 
     const streamPlanSpy = vi.spyOn(apiService, 'streamPlan').mockImplementation(async (_req, onEvent) => {
       onEvent({

@@ -86,7 +86,7 @@ Transient (not persisted), like the Drift Report and Research Brief. Key fields:
 
 ## Tools / permissions required
 
-- **Agent Harness MCP execution (`portfolio_copilot_mcp`):**
+- **Agent Harness MCP execution (`portfolio_copilot_advisory_mcp`):**
   - Call `analyze_equity` with `ticker` to run the deterministic Go DCF, quality ratios, and trading multiples (`pkg/finance/equity.go` + `pkg/market`).
   - Narrate the returned `EquityAssessment` factually without altering numbers, and always include the advisory disclaimers.
 - **No** Firestore user-data reads/writes and **no** trade-execution tools.
