@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. Extends [ADR-0011](0011-least-privilege-identities.md), [ADR-0013](0013-authenticated-cloud-run.md), [ADR-0031](0031-storage-identity-and-cache-isolation.md), [ADR-0035](0035-readonly-mcp-and-oauth-3lo-bindings.md), [ADR-0036](0036-two-agent-a2a-streaming-and-go-hitl-gate.md), and [ADR-0037](0037-copilot-first-chat-workspace-and-iap-identity.md).
+Accepted. Amended by [ADR-0039](0039-adversarial-logged-in-user-hardening-and-reviewer-scope-tokens.md) (scoped headless reviewer tokens), [ADR-0042](0042-domain-scoped-mcp-servers-and-bq-obo.md) (replacing BigQuery OneMCP with `portfolio-copilot-spending-mcp` and splitting `advisory` MCP), and [ADR-0043](0043-multi-user-standalone-gchat-3lo-obo.md) (multi-user Google Chat `sa_jwt` assertions). Extends [ADR-0011](0011-least-privilege-identities.md), [ADR-0013](0013-authenticated-cloud-run.md), [ADR-0031](0031-storage-identity-and-cache-isolation.md), [ADR-0035](0035-readonly-mcp-and-oauth-3lo-bindings.md), [ADR-0036](0036-two-agent-a2a-streaming-and-go-hitl-gate.md), and [ADR-0037](0037-copilot-first-chat-workspace-and-iap-identity.md).
 
 ## Context
 

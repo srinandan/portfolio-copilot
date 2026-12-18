@@ -31,14 +31,16 @@ Each skill directory retains a `.evalset.json` dataset documenting golden prompt
 Because financial math, IPS rule enforcement, MCP tool handlers, A2A streaming, OAuth 3LO callbacks, and HITL execution live in Go and Vue, automated unit tests cover golden paths and adversarial failures without LLM nondeterminism:
 
 ```bash
-# Run schema sync check, go vet, all Go unit tests, and all Vue tests
+# Run schema sync check, go vet, Go tests, Vue tests, and Python script tests
 DOCUMENT_AI_PROCESSOR_ID=none make check
 ```
 
 - `pkg/finance/`: Covers drift calculation, order drafting, spending anomalies, DCF valuation, suitability scoring, and all 5 fail-closed IPS compliance rules (`CheckAllRules`).
-- `pkg/mcpserver/`: Verifies all 7 read-only MCP tools and flat Agent Registry tool-spec generation.
+- `pkg/mcpserver/`: Verifies all 10 read-only MCP tools across `advisory` (6) and `spending` (4) modes, 3LO OBO and reviewer scope-token auth, and flat Agent Registry tool-spec generation.
+- `pkg/bigquery/`: Verifies two-step SA `dryRun` validation, RLS `rowLevelSecurityApplied` enforcement, SQL precheck rules, error sanitization, and bounded `jobs.query` polling.
 - `frontend/server/`: Tests A2A streaming translation, fail-closed Reviewer verdict merging, CSRF-protected `/auth/callback` finalization, HITL approve/edit/reject guards, and Alpaca paper-only enforcement.
 - `frontend/src/tests/`: Verifies Vue components, progress stepper reactivity, authorization auto-resume, and HITL approval cards.
+- `scripts/test_*.py`: Stdlib `unittest` suites covering custom IAM roles, BigQuery RAP/ACL setup, label enforcement, Model Armor setup, and `deploy_copilot_agent.sh` / `deploy_gchat.sh` guardrails and rendering.
 
 ## Live Governance Verification
 

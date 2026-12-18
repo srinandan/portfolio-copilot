@@ -2,7 +2,7 @@
 
 ## Status
 
-**Accepted.** Extends [ADR-0002](0002-bigquery-plus-firestore-split.md), [ADR-0008](0008-python-for-orchestrator.md), [ADR-0016](0016-deterministic-primitives-in-orchestrator.md), [ADR-0024](0024-bigquery-mcp-orchestrator.md), and [ADR-0025](0025-model-armor-floor-settings.md).
+**Partially superseded by [ADR-0038](0038-iap-per-user-isolation-obo-mcp-and-bq-rls.md) and [ADR-0042](0042-domain-scoped-mcp-servers-and-bq-obo.md).** CTE-based row scoping in the archived Python orchestrator was replaced by native BigQuery Row Access Policies (`SESSION_USER()`) and the two-step SA `dryRun` SQL gate in `portfolio-copilot-spending-mcp`. Previously accepted; extended [ADR-0002](0002-bigquery-plus-firestore-split.md), [ADR-0008](0008-python-for-orchestrator.md), [ADR-0016](0016-deterministic-primitives-in-orchestrator.md), [ADR-0024](0024-bigquery-mcp-orchestrator.md), and [ADR-0025](0025-model-armor-floor-settings.md).
 
 ## Context
 

@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. Extends [ADR-0035](0035-readonly-mcp-and-oauth-3lo-bindings.md), [ADR-0036](0036-two-agent-a2a-streaming-and-go-hitl-gate.md), [ADR-0038](0038-iap-per-user-isolation-obo-mcp-and-bq-rls.md), and [ADR-0039](0039-adversarial-logged-in-user-hardening-and-reviewer-scope-tokens.md).
+Accepted. Amended by [ADR-0042](0042-domain-scoped-mcp-servers-and-bq-obo.md) (`portfolio-copilot-mcp-sa` and `portfolio-reviewer-agent` renamed to `portfolio-copilot-advisory-sa` and `portfolio-copilot-reviewer-agent`) and [ADR-0044](0044-minimal-custom-iam-roles-and-appid-labeling.md) (custom IAM roles). Extends [ADR-0035](0035-readonly-mcp-and-oauth-3lo-bindings.md), [ADR-0036](0036-two-agent-a2a-streaming-and-go-hitl-gate.md), [ADR-0038](0038-iap-per-user-isolation-obo-mcp-and-bq-rls.md), and [ADR-0039](0039-adversarial-logged-in-user-hardening-and-reviewer-scope-tokens.md).
 
 ## Context
 

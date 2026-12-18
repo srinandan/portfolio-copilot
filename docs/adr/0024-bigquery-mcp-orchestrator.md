@@ -1,7 +1,7 @@
 # ADR-0024: BigQuery Remote MCP Server in Python Agent Orchestrator
 
 ## Status
-**Accepted.** Extends [ADR-0002](0002-bigquery-plus-firestore-split.md), [ADR-0006](0006-agent-registry-api-alignment.md), [ADR-0008](0008-python-for-orchestrator.md), [ADR-0014](0014-managed-agents-subagent-execution-layer.md), [ADR-0016](0016-deterministic-primitives-in-orchestrator.md), and [ADR-0023](0023-firestore-mcp-orchestrator.md).
+**Superseded by [ADR-0035](0035-readonly-mcp-and-oauth-3lo-bindings.md) and [ADR-0042](0042-domain-scoped-mcp-servers-and-bq-obo.md).** Direct BigQuery Remote MCP (`https://bigquery.googleapis.com/mcp`) was replaced by the domain-scoped `portfolio-copilot-spending-mcp` Go service using two-step SA `dryRun` plus user 3LO OBO `jobs.query`. Previously accepted; extended [ADR-0002](0002-bigquery-plus-firestore-split.md), [ADR-0006](0006-agent-registry-api-alignment.md), [ADR-0008](0008-python-for-orchestrator.md), [ADR-0014](0014-managed-agents-subagent-execution-layer.md), [ADR-0016](0016-deterministic-primitives-in-orchestrator.md), and [ADR-0023](0023-firestore-mcp-orchestrator.md).
 
 ## Context
 Google Cloud provides an official managed **BigQuery Remote Model Context Protocol (MCP) Server** at `https://bigquery.googleapis.com/mcp` (see [Issue #282](https://github.com/srinandan/portfolio-copilot/issues/282)). The Remote MCP Server exposes standardized LLM tool capabilities (`list_datasets`, `list_tables`, `get_table_schema`, `execute_query`, `explain_query`) over Streamable HTTP / JSON-RPC.

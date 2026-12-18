@@ -2,7 +2,7 @@
 
 ## Status
 
-**Accepted.** Extends [ADR-0024](0024-bigquery-mcp-orchestrator.md) and [ADR-0029](0029-bigquery-sql-scoping-and-hardening.md).
+**Superseded by [ADR-0042](0042-domain-scoped-mcp-servers-and-bq-obo.md).** The BigQuery Remote MCP path was replaced by `portfolio-copilot-spending-mcp`, which sends typed `DATE` and `STRING` query parameters directly to BigQuery REST v2 `jobs.query`. Previously accepted; extended [ADR-0024](0024-bigquery-mcp-orchestrator.md) and [ADR-0029](0029-bigquery-sql-scoping-and-hardening.md).
 
 ## Context
 

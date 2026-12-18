@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. Extends [ADR-0011](0011-least-privilege-identities.md), [ADR-0013](0013-authenticated-cloud-run.md), [ADR-0017](0017-unified-gateway-and-frontend.md), [ADR-0018](0018-streaming-progress-events.md), and [ADR-0034](0034-agent-harness-cloud-run-and-go-core.md).
+Accepted. Amended by [ADR-0041](0041-agent-harness-v09-structured-outputs.md) (structured A2A `DataPart` outputs) and [ADR-0042](0042-domain-scoped-mcp-servers-and-bq-obo.md) (renaming the reviewer to `portfolio-copilot-reviewer-agent` and splitting the MCP server into `advisory` and `spending`). Extends [ADR-0011](0011-least-privilege-identities.md), [ADR-0013](0013-authenticated-cloud-run.md), [ADR-0017](0017-unified-gateway-and-frontend.md), [ADR-0018](0018-streaming-progress-events.md), and [ADR-0034](0034-agent-harness-cloud-run-and-go-core.md).
 
 ## Context
 

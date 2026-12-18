@@ -1,6 +1,6 @@
 # ADR-0041: Agent Harness v0.9.0 and JSON Schema Structured Outputs
 
-- **Status:** Accepted
+- **Status:** Accepted (amended by [ADR-0042](0042-domain-scoped-mcp-servers-and-bq-obo.md) for reviewer rename and [ADR-0043](0043-multi-user-standalone-gchat-3lo-obo.md) for `agent-harness` `v0.9.10`)
 - **Date:** 2026-12-13
 - **Related Issues:** `#440`, `srinandan/agent-harness#121`, `srinandan/agent-harness#122`, `srinandan/agent-harness#123`
 - **Related ADRs:** [ADR-0034](0034-agent-harness-cloud-run-and-go-core.md), [ADR-0036](0036-two-agent-a2a-streaming-and-go-hitl-gate.md), [ADR-0039](0039-adversarial-logged-in-user-hardening-and-reviewer-scope-tokens.md), `agent-harness/docs/adr/0020-configurable-structured-output-schemas.md`

@@ -1,6 +1,6 @@
 # Install and Deployment Guide
 
-This guide walks through deploying the five Cloud Run services (`portfolio-copilot-advisory-mcp`, `portfolio-copilot-spending-mcp`, `portfolio-copilot-agent`, `portfolio-copilot-reviewer-agent`, `portfolio-copilot-frontend`), registering skills and MCP tools in Agent Registry, configuring 3LO OAuth with Agent Identity Auth Manager, and running the stack locally.
+This guide walks through deploying the five core Cloud Run services (`portfolio-copilot-advisory-mcp`, `portfolio-copilot-spending-mcp`, `portfolio-copilot-agent`, `portfolio-copilot-reviewer-agent`, `portfolio-copilot-frontend`) plus the optional `portfolio-copilot-gchat` adapter, registering skills and MCP tools in Agent Registry, configuring 3LO OAuth with Agent Identity Auth Manager, and running the stack locally.
 
 ## Prerequisites
 
@@ -90,7 +90,7 @@ make deploy
 
 ### User Onboarding (COPILOT_USERS_GROUP)
 
-Set `COPILOT_USERS_GROUP` to a Google Group email to manage user access in one step. Once configured, adding or removing a member in that group grants or revokes all four user-level controls:
+Set `COPILOT_USERS_GROUP` to a Google Group email to manage user access in one step (see [ADR-0044](../docs/adr/0044-minimal-custom-iam-roles-and-appid-labeling.md)). Once configured, adding or removing a member in that group grants or revokes all four user-level controls:
 
 - BigQuery job creation (`projects/${PROJECT_ID}/roles/portfolio_copilot_bq_job`) via `scripts/setup_iam_roles.sh`.
 - Table-level BigQuery read access (`projects/${PROJECT_ID}/roles/portfolio_copilot_bq_table_reader` on `checking_transactions`, paired with the row-access policy) via `scripts/setup_bigquery.sh`.
@@ -198,7 +198,7 @@ On the first 3LO turn, the UI renders an inline authorization card. After you co
 
 ## 8. Optional: Google Chat Companion Adapter
 
-`srinandan/agent-harness` `v0.9.1+` ships an optional Google Chat companion adapter (`agent-harness-gchat`) that exposes `portfolio-copilot-agent` in Google Chat over A2A v1.0 without adding Chat dependencies to the agent or BFF containers.
+`srinandan/agent-harness` `v0.9.1+` ships an optional Google Chat companion adapter (`agent-harness-gchat`) that exposes `portfolio-copilot-agent` in Google Chat over A2A v1.0 without adding Chat dependencies to the agent or BFF containers (see [ADR-0043](../docs/adr/0043-multi-user-standalone-gchat-3lo-obo.md)).
 
 > **Trust-boundary note:** The generic Google Chat adapter speaks directly to `portfolio-copilot-agent` for conversational portfolio analysis, drift checks, equity research, and drafted trade proposals. Human-in-the-loop trade approval, independent Reviewer gating, Firestore writes, and optional Alpaca paper execution remain exclusively inside the trusted Go BFF (`portfolio-copilot-frontend`).
 >

@@ -4,7 +4,7 @@
 
 Portfolio Copilot is a personal finance and investment assistant that demonstrates registry-driven dynamic planning on GEAP. Rather than hardcoding agent capabilities in code, the copilot agent discovers and composes authorized skills from Agent Registry at runtime.
 
-This project is a single-user reference demo. It is not multi-tenant and is not intended for production brokerage execution.
+This project is a reference implementation with per-user IAP, 3LO OBO, and BigQuery Row-Level Access Policy isolation ([ADR-0038](../adr/0038-iap-per-user-isolation-obo-mcp-and-bq-rls.md)). It is not intended for production brokerage execution.
 
 ## Dynamic Planning
 
@@ -26,11 +26,10 @@ That architecture turns governance into live runtime behavior: skill revocation,
 - The end-to-end flow connects goal input, dynamic skill discovery, read-only Go MCP tools, action drafting, independent review, human approval, and Go BFF Alpaca paper execution.
 - Revoking a skill changes the next turn without restarting services.
 - Firestore records an immutable audit trail linking each action to skill version, reviewer task ID, trace ID, and human decision.
-- Four least-privilege Cloud Run services run behind Native Cloud Run IAP and Agent Identity Auth Manager 3LO, while the legacy Agent Runtime stack remains archived on branch `agent-runtime`.
+- Five core least-privilege Cloud Run services (`portfolio-copilot-frontend`, `portfolio-copilot-agent`, `portfolio-copilot-reviewer-agent`, `portfolio-copilot-advisory-mcp`, and `portfolio-copilot-spending-mcp`) — plus the optional `portfolio-copilot-gchat` companion adapter — run behind Native Cloud Run IAP and Agent Identity Auth Manager 3LO, while the legacy Agent Runtime stack remains archived on branch `agent-runtime`.
 
 ## Non-Goals
 
-- Multi-tenant user isolation
 - Live (non-paper) brokerage execution
 - Production SLAs
 - Feature parity with a commercial robo-advisor

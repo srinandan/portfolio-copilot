@@ -1,5 +1,7 @@
 # Design: Intent-driven skill planning
 
+> **Historical note:** This document describes the legacy Python orchestrator (`root_planner`) preserved on branch `agent-runtime` (tag `v0.5-agent-runtime-archive`). See [ADR-0034](../adr/0034-agent-harness-cloud-run-and-go-core.md) for the current Cloud Run architecture.
+
 Companion to [ADR-0022](../adr/0022-intent-driven-skill-planning.md). The ADR
 records *the decision*; this document records *how we build it* — the manifest
 schema, the planner contract, worked examples for the current six skills, and
