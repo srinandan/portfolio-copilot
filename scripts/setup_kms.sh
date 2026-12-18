@@ -66,7 +66,7 @@ else
 fi
 
 # Grant encrypt/decrypt permission strictly to portfolio-copilot-frontend-sa.
-# Neither portfolio-copilot-mcp-sa nor the LLM agent service accounts receive KMS access.
+# Neither portfolio-copilot-advisory-sa nor the LLM agent service accounts receive KMS access.
 FRONTEND_SA="portfolio-copilot-frontend-sa@${PROJECT_ID}.iam.gserviceaccount.com"
 if gcloud iam service-accounts describe "$FRONTEND_SA" --project="$PROJECT_ID" >/dev/null 2>&1; then
   gcloud kms keys add-iam-policy-binding "$CRYPTO_KEY" \

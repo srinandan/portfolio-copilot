@@ -63,7 +63,7 @@ doesn't fabricate a comparison.
 
 ## Tools / permissions required
 
-- **Agent Harness MCP execution (`portfolio_copilot_mcp`):**
+- **Agent Harness MCP execution (`portfolio_copilot_advisory_mcp`):**
   - Call `calculate_portfolio_drift` (with `user_id`) to obtain the authoritative `DriftReport` directly from Go (`pkg/finance/portfolio.go`).
   - Optionally call `get_portfolio_snapshot` if additional position or IPS context is needed to explain the drift narrative.
   - Never compute allocation percentages mentally and never write to Firestore.

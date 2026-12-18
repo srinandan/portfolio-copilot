@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Registers (or updates) the deployed portfolio-copilot-mcp Cloud Run service in
+# Registers (or updates) the deployed portfolio-copilot-advisory-mcp Cloud Run service in
 # Agent Registry using `gcloud agent-registry services create` with the live
 # `--mcp-server-spec-type=tool-spec` JSON generated directly from cmd/mcp-server.
 #
@@ -29,7 +29,7 @@ set -euo pipefail
 
 PROJECT_ID="${1:-${GOOGLE_CLOUD_PROJECT:-$(gcloud config get-value project 2>/dev/null)}}"
 REGION="${2:-${GOOGLE_CLOUD_LOCATION:-us-central1}}"
-SERVICE_NAME="${3:-portfolio-copilot-mcp}"
+SERVICE_NAME="${3:-portfolio-copilot-advisory-mcp}"
 
 if [[ -z "${PROJECT_ID}" ]]; then
   echo "Usage: $0 <PROJECT_ID> [REGION] [SERVICE_NAME]" >&2
@@ -57,7 +57,7 @@ echo "    Tool spec size: ${SPEC_BYTES} bytes (< 153600 limit)"
 echo "    MCP endpoint:   ${MCP_ENDPOINT}"
 
 INTERFACES="protocolBinding=jsonrpc,url=${MCP_ENDPOINT}"
-DISPLAY_NAME="Portfolio Copilot Read-Only MCP"
+DISPLAY_NAME="Portfolio Copilot Advisory MCP"
 DESCRIPTION="Read-only portfolio snapshot, drift calculation, compliant rebalance drafting, DCF equity valuation, IPS suitability, spending metrics, and IPS compliance rule checks."
 
 if gcloud agent-registry services describe "${SERVICE_NAME}" \

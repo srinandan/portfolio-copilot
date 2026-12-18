@@ -159,7 +159,7 @@ func main() {
 
 	errCh := make(chan error, 1)
 	go func() {
-		slog.Info("starting portfolio-copilot-mcp server", "addr", httpSrv.Addr, "read_only", true)
+		slog.Info("starting portfolio-copilot-advisory-mcp server", "addr", httpSrv.Addr, "read_only", true)
 		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
@@ -173,7 +173,7 @@ func main() {
 		slog.Error("server exited with error", "error", err)
 		os.Exit(1)
 	case sig := <-sigCh:
-		slog.Info("shutting down portfolio-copilot-mcp", "signal", sig.String())
+		slog.Info("shutting down portfolio-copilot-advisory-mcp", "signal", sig.String())
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if err := httpSrv.Shutdown(shutdownCtx); err != nil {

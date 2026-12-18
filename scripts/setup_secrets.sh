@@ -34,7 +34,7 @@ gcloud services enable secretmanager.googleapis.com --project="$PROJECT_ID"
 
 # Scoped headless Reviewer -> MCP HMAC signing key (ADR-0039).
 # Shared exclusively between portfolio-copilot-frontend (mints 5-minute user_id scope tokens)
-# and portfolio-copilot-mcp (verifies them); neither LLM agent has access to this secret.
+# and portfolio-copilot-advisory-mcp (verifies them); neither LLM agent has access to this secret.
 SCOPE_SECRET="REVIEWER_SCOPE_HMAC_KEY"
 if ! gcloud secrets describe "$SCOPE_SECRET" --project="$PROJECT_ID" &>/dev/null; then
   echo "Creating secret: $SCOPE_SECRET"
@@ -50,7 +50,7 @@ else
 fi
 
 # Grant secret-level secretAccessor on REVIEWER_SCOPE_HMAC_KEY strictly to the two trusted Go SAs.
-for SA_NAME in portfolio-copilot-frontend-sa portfolio-copilot-mcp-sa; do
+for SA_NAME in portfolio-copilot-frontend-sa portfolio-copilot-advisory-sa; do
   SA_EMAIL="${SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
   if gcloud iam service-accounts describe "$SA_EMAIL" --project="$PROJECT_ID" &>/dev/null; then
     gcloud secrets add-iam-policy-binding "$SCOPE_SECRET" \

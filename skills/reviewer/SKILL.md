@@ -118,7 +118,7 @@ a human regardless of policy compliance.
 ## Tools / permissions required
 
 - Independent Reviewer service (`portfolio-reviewer-agent` on Agent Harness):
-  calls `portfolio_copilot_mcp` (`evaluate_ips_rules`, `get_portfolio_snapshot`,
+  calls `portfolio_copilot_advisory_mcp` (`evaluate_ips_rules`, `get_portfolio_snapshot`,
   `calculate_portfolio_drift`) read-only over Cloud Run IAM
   (`X-Serverless-Authorization`) to independently verify the `ProposedAction`
   and emit a canonical `ReviewerVerdict` JSON payload via `emit_structured_output` on `hands` MCP (`reviewer_verdict` A2A `DataPart` artifact).

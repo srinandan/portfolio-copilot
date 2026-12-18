@@ -222,7 +222,7 @@ func (c *A2AClient) invokeReviewer(ctx context.Context, userID string, action *c
 		return nil, "", fmt.Errorf("marshal proposed action: %w", err)
 	}
 	prompt := fmt.Sprintf(
-		"Audit this drafted ProposedAction for user_id=%s against their active IPS and holdings using portfolio_copilot_mcp, then emit the canonical ReviewerVerdict using emit_structured_output:\n\n%s",
+		"Audit this drafted ProposedAction for user_id=%s against their active IPS and holdings using portfolio_copilot_advisory_mcp, then emit the canonical ReviewerVerdict using emit_structured_output:\n\n%s",
 		userID, string(actionJSON),
 	)
 

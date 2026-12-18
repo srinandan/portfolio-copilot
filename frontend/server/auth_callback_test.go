@@ -67,7 +67,7 @@ func TestAuthCallback_EndToEndFromA2AAuthRequired(t *testing.T) {
 			flusher := w.(http.Flusher)
 			frames := []string{
 				`{"jsonrpc":"2.0","id":"1","result":{"task":{"id":"task-auth-1","contextId":"sess-auth-1","status":{"state":"TASK_STATE_WORKING"}}}}`,
-				`{"jsonrpc":"2.0","id":"1","result":{"statusUpdate":{"taskId":"task-auth-1","contextId":"sess-auth-1","status":{"state":"TASK_STATE_AUTH_REQUIRED"},"metadata":{"auth_required":{"server_name":"portfolio-copilot-mcp","consent_url":"https://accounts.google.com/o/oauth2/v2/auth?state=abc","auth_provider_id":"projects/demo/locations/us-central1/authProviders/portfolio-copilot-google-3lo","consent_nonce":"nonce-secret-123","uid":"uid-999"}}}}}`,
+				`{"jsonrpc":"2.0","id":"1","result":{"statusUpdate":{"taskId":"task-auth-1","contextId":"sess-auth-1","status":{"state":"TASK_STATE_AUTH_REQUIRED"},"metadata":{"auth_required":{"server_name":"portfolio-copilot-advisory-mcp","consent_url":"https://accounts.google.com/o/oauth2/v2/auth?state=abc","auth_provider_id":"projects/demo/locations/us-central1/authProviders/portfolio-copilot-google-3lo","consent_nonce":"nonce-secret-123","uid":"uid-999"}}}}}`,
 			}
 			for _, f := range frames {
 				_, _ = fmt.Fprintf(w, "data: %s\n\n", f)
@@ -136,7 +136,7 @@ func TestAuthCallback_EndToEndFromA2AAuthRequired(t *testing.T) {
 	if strings.Contains(getW.Body.String(), "nonce-secret-123") {
 		t.Fatal("GET /auth/callback HTML must never leak consent_nonce to the browser")
 	}
-	if !strings.Contains(getW.Body.String(), "portfolio-copilot-mcp") {
+	if !strings.Contains(getW.Body.String(), "portfolio-copilot-advisory-mcp") {
 		t.Fatalf("expected target server name in confirmation HTML, got: %s", getW.Body.String())
 	}
 
@@ -185,8 +185,8 @@ func TestAuthCallback_EndToEndFromA2AAuthRequired(t *testing.T) {
 	if gotFinalizeReq.UUID != "uid-999" || gotFinalizeReq.UID != "uid-999" {
 		t.Errorf("UUID/UID = %q/%q, want uid-999", gotFinalizeReq.UUID, gotFinalizeReq.UID)
 	}
-	if loc := postW.Header().Get("Location"); loc != "/?auth_finalized=1&server=portfolio-copilot-mcp" {
-		t.Fatalf("Location = %q, want /?auth_finalized=1&server=portfolio-copilot-mcp", loc)
+	if loc := postW.Header().Get("Location"); loc != "/?auth_finalized=1&server=portfolio-copilot-advisory-mcp" {
+		t.Fatalf("Location = %q, want /?auth_finalized=1&server=portfolio-copilot-advisory-mcp", loc)
 	}
 
 	// Step 3b: Browser fetches GET /api/auth/resume with the short-lived HttpOnly cookie
@@ -217,7 +217,7 @@ func TestAuthCallback_EndToEndFromA2AAuthRequired(t *testing.T) {
 	if err := json.Unmarshal(resumeW.Body.Bytes(), &gotResume); err != nil {
 		t.Fatalf("decode /api/auth/resume response: %v", err)
 	}
-	if gotResume.Prompt != "Analyze my portfolio" || gotResume.SessionID != "sess-auth-1" || gotResume.ServerName != "portfolio-copilot-mcp" {
+	if gotResume.Prompt != "Analyze my portfolio" || gotResume.SessionID != "sess-auth-1" || gotResume.ServerName != "portfolio-copilot-advisory-mcp" {
 		t.Fatalf("unexpected resume payload: %+v", gotResume)
 	}
 	var clearedResume bool
@@ -390,7 +390,7 @@ func TestAuthCallback_CrossTenantIsolation(t *testing.T) {
 		UID:             "uid-user-a",
 		AuthProviderID:  "projects/p/locations/us-central1/authProviders/portfolio-copilot-google-3lo",
 		ConsentNonce:    "nonce-user-a",
-		ServerName:      "portfolio-copilot-mcp",
+		ServerName:      "portfolio-copilot-advisory-mcp",
 		Prompt:          "Secret prompt belonging to User A",
 	})
 
@@ -498,7 +498,7 @@ func TestHandleAuthResume_CookieSignatureAndOwnerValidation(t *testing.T) {
 		OwnerUserID: "111111111111111111111",
 		Prompt:      "Analyze my portfolio drift",
 		SessionID:   "sess-signed-1",
-		ServerName:  "portfolio-copilot-mcp",
+		ServerName:  "portfolio-copilot-advisory-mcp",
 		ExpiresAt:   futureExp,
 	})
 	emptyOwnerPayload := mustMarshal(authResumePayload{

@@ -92,9 +92,9 @@ persists the resulting SpendingReport.
 
 ## Tools / permissions required
 
-- **Agent Harness MCP execution (`bigquery` OneMCP + `portfolio_copilot_mcp`):**
+- **Agent Harness MCP execution (`bigquery` OneMCP + `portfolio_copilot_advisory_mcp`):**
   - Discover schema (`list_dataset_ids`, `list_table_ids`, `get_table_info`) and run user-scoped `execute_sql_readonly` aggregate queries against `checking_transactions` (always filter by `user_id` and apply a `LIMIT <= 500`; never run DDL/DML).
-  - Call `get_portfolio_snapshot` on `portfolio_copilot_mcp` to obtain current `cash_usd`, then call `calculate_spending_metrics` to compute authoritative `savings_rate`, `reserve_months`, and `is_anomalous` values.
+  - Call `get_portfolio_snapshot` on `portfolio_copilot_advisory_mcp` to obtain current `cash_usd`, then call `calculate_spending_metrics` to compute authoritative `savings_rate`, `reserve_months`, and `is_anomalous` values.
   - Optionally use the credential-less `hands` sandbox (`sandbox_exec` / `sandbox_write_file`) if the user requests a CSV export or multi-month table.
 - **No** write access to BigQuery or Firestore.
 

@@ -33,7 +33,7 @@ import (
 
 const (
 	// ServerName identifies this MCP server in MCP initialize and health responses.
-	ServerName = "portfolio-copilot-mcp"
+	ServerName = "portfolio-copilot-advisory-mcp"
 	// ServerVersion is reported in MCP initialize responses.
 	ServerVersion = "0.1.0"
 	// ProtocolVersion is the MCP Streamable HTTP protocol version supported.

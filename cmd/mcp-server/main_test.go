@@ -37,22 +37,22 @@ func TestValidateMCPAuthConfig(t *testing.T) {
 		},
 		{
 			name:    "Cloud Run with ENFORCE_OBO_AUTH unset fails",
-			env:     map[string]string{"K_SERVICE": "portfolio-copilot-mcp"},
+			env:     map[string]string{"K_SERVICE": "portfolio-copilot-advisory-mcp"},
 			wantErr: true,
 		},
 		{
 			name:    "Cloud Run with ENFORCE_OBO_AUTH=false fails",
-			env:     map[string]string{"K_SERVICE": "portfolio-copilot-mcp", "ENFORCE_OBO_AUTH": "false"},
+			env:     map[string]string{"K_SERVICE": "portfolio-copilot-advisory-mcp", "ENFORCE_OBO_AUTH": "false"},
 			wantErr: true,
 		},
 		{
 			name:    "Cloud Run with ENFORCE_OBO_AUTH=true passes",
-			env:     map[string]string{"K_SERVICE": "portfolio-copilot-mcp", "ENFORCE_OBO_AUTH": "true"},
+			env:     map[string]string{"K_SERVICE": "portfolio-copilot-advisory-mcp", "ENFORCE_OBO_AUTH": "true"},
 			wantErr: false,
 		},
 		{
 			name:    "Cloud Run with ENFORCE_OBO_AUTH=TRUE passes",
-			env:     map[string]string{"K_SERVICE": "portfolio-copilot-mcp", "ENFORCE_OBO_AUTH": "TRUE"},
+			env:     map[string]string{"K_SERVICE": "portfolio-copilot-advisory-mcp", "ENFORCE_OBO_AUTH": "TRUE"},
 			wantErr: false,
 		},
 	}
@@ -106,12 +106,12 @@ func TestAllowMCPMockFallback(t *testing.T) {
 		},
 		{
 			name: "Cloud Run K_SERVICE disables mock fallback even without ENFORCE_OBO_AUTH",
-			env:  map[string]string{"K_SERVICE": "portfolio-copilot-mcp"},
+			env:  map[string]string{"K_SERVICE": "portfolio-copilot-advisory-mcp"},
 			want: false,
 		},
 		{
 			name: "Cloud Run with ENFORCE_OBO_AUTH=true disables mock fallback",
-			env:  map[string]string{"K_SERVICE": "portfolio-copilot-mcp", "ENFORCE_OBO_AUTH": "true"},
+			env:  map[string]string{"K_SERVICE": "portfolio-copilot-advisory-mcp", "ENFORCE_OBO_AUTH": "true"},
 			want: false,
 		},
 	}

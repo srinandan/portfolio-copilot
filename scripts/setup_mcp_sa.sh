@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Creates the dedicated, strictly read-only Service Account for portfolio-copilot-mcp.
+# Creates the dedicated, strictly read-only Service Account for portfolio-copilot-advisory-mcp.
 # Usage: ./scripts/setup_mcp_sa.sh [PROJECT_ID]
 set -euo pipefail
 
@@ -23,14 +23,15 @@ if [[ -z "${PROJECT_ID}" ]]; then
   exit 1
 fi
 
-SA_NAME="portfolio-copilot-mcp-sa"
+# Omitting "-mcp" because GCP service account IDs are capped at 30 chars (this is 29).
+SA_NAME="portfolio-copilot-advisory-sa"
 SA_EMAIL="${SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
 
 echo "==> Provisioning dedicated read-only service account ${SA_EMAIL}"
 if ! gcloud iam service-accounts describe "${SA_EMAIL}" --project="${PROJECT_ID}" &>/dev/null; then
   gcloud iam service-accounts create "${SA_NAME}" \
     --project="${PROJECT_ID}" \
-    --display-name="Portfolio Copilot Read-Only MCP Server"
+    --display-name="Portfolio Copilot Advisory MCP Server"
 else
   echo "    Service account ${SA_EMAIL} already exists."
 fi
