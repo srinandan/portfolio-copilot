@@ -44,12 +44,15 @@ if "print-access-token" in args:
     print("stub-token")
     sys.exit(0)
 if "describe" in args:
-    print('{{"labels": {{}}}}')
+    print(os.environ.get("STUB_GCLOUD_DESCRIBE", '{{"labels": {{}}}}'))
     sys.exit(0)
 """
     bq_stub = f"""#!{sys.executable}
-import sys
-print('{{"labels": {{"app": "portfolio-copilot", "appid": "portfolio-copilot"}}}}')
+import json, os, sys
+args = sys.argv[1:]
+with open(os.environ["STUB_LOG"], "a", encoding="utf-8") as f:
+    f.write(json.dumps(["bq", *args]) + "\\n")
+print(os.environ.get("STUB_BQ_SHOW", '{{"labels": {{"appid": "portfolio-copilot"}}}}'))
 """
     curl_stub = f"""#!{sys.executable}
 import json, os, stat, sys
@@ -142,6 +145,56 @@ class EnsureLabelsValidationTest(unittest.TestCase):
         for script in sorted(SCRIPTS_DIR.glob("*.sh")):
             text = script.read_text(encoding="utf-8")
             self.assertIsNone(pattern.search(text), f"{script.name} passes bearer token via curl -H argv")
+
+    def test_flags_and_removes_legacy_app_label_while_keeping_appid(self) -> None:
+        legacy = json.dumps({"labels": {"app": "portfolio-copilot", "appid": "portfolio-copilot", "env": "prod"}, "metadata": {"labels": {"app": "portfolio-copilot", "appid": "portfolio-copilot"}}, "displayName": "portfolio-copilot-state"})
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir, log_path = make_stub_bin(Path(tmp))
+            env = {
+                "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                "HOME": tmp,
+                "STUB_LOG": str(log_path),
+                "STUB_GCLOUD_DESCRIBE": legacy,
+                "STUB_BQ_SHOW": legacy,
+                "STUB_CURL_BODY": legacy,
+                "GEAP_AGENT_ENGINE_ID": "123456",
+            }
+            chk = subprocess.run(
+                ["bash", str(SCRIPTS_DIR / "ensure_labels.sh"), "--check", PROJECT_ID, "us-central1"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(chk.returncode, 0, f"expected --check failure on legacy app label: {chk.stdout}")
+            self.assertIn("unexpected app", chk.stdout)
+
+            log_path.unlink(missing_ok=True)
+            app = subprocess.run(
+                ["bash", str(SCRIPTS_DIR / "ensure_labels.sh"), PROJECT_ID, "us-central1"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(app.returncode, 0, f"apply failed: {app.stdout}\n{app.stderr}")
+            calls = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines() if line]
+            gcloud_updates = [c for c in calls if c[0] == "gcloud" and "update" in c]
+            self.assertTrue(gcloud_updates)
+            for c in gcloud_updates:
+                self.assertIn("--remove-labels=app", c)
+                self.assertFalse(any("app=portfolio-copilot" in arg for arg in c), f"unexpected app= in {c}")
+            bq_updates = [c for c in calls if c[:2] == ["bq", "update"]]
+            self.assertEqual(len(bq_updates), 2)
+            for c in bq_updates:
+                self.assertIn("--clear_label=app", c)
+                self.assertIn("--set_label=appid:portfolio-copilot", c)
+                self.assertFalse(any("app:portfolio-copilot" in arg for arg in c), f"unexpected app: in {c}")
+            patches = [c for c in calls if c[0] == "curl" and "PATCH" in c]
+            self.assertEqual(len(patches), 2)
+            for c in patches:
+                body = json.loads(c[c.index("-d") + 1])
+                self.assertEqual(body["labels"], {"appid": "portfolio-copilot", "env": "prod"})
 
 
 class CloudBuildMcpConfigTest(unittest.TestCase):

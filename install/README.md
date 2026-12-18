@@ -150,7 +150,7 @@ CLOUDSDK_AUTH_ACCESS_TOKEN="$(gcloud auth application-default print-access-token
 gcloud agent-identity auth-providers create "${PROVIDER_ID}" \
   --project="${PROJECT_ID}" \
   --location="${REGION}" \
-  --labels="app=portfolio-copilot,appid=portfolio-copilot" \
+  --labels="appid=portfolio-copilot" \
   --description="Google 3LO OAuth 2.0 provider for Portfolio Copilot MCP" \
   --three-legged-oauth-client-id="${CLIENT_ID}" \
   --flags-file="${FLAGS_FILE}" \

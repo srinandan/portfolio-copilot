@@ -257,7 +257,7 @@ def create_or_update_template(
     payload = {
         "filterConfig": filter_config,
         "templateMetadata": copy.deepcopy(DEFAULT_TEMPLATE_METADATA),
-        "labels": {"app": "portfolio-copilot", "appid": "portfolio-copilot"},
+        "labels": {"appid": "portfolio-copilot"},
     }
 
     existing = get_template(project_id, location, template_id, timeout=timeout)

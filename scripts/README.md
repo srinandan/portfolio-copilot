@@ -19,7 +19,7 @@ Operational scripts for GCP provisioning, Cloud Run deployment, Agent Registry m
 | [`setup_processor.go`](setup_processor.go) | Go helper that resolves or creates the Form W-2 Document AI processor ID. | `go run ./scripts/setup_processor.go -project=<PROJECT_ID> -location=<LOCATION>` |
 | [`setup_model_armor.sh`](setup_model_armor.sh) | Configures project Model Armor floor settings and the self-contained regional `portfolio-copilot` template (backed by a Cloud DLP inspect template). | `./scripts/setup_model_armor.sh [PROJECT_ID] [ENABLE_MODEL_ARMOR] [ENFORCEMENT_MODE]` |
 | [`setup_cloudbuild_triggers.sh`](setup_cloudbuild_triggers.sh) | Configures Developer Connect GitHub tag triggers for `advisory-mcp`, `spending-mcp`, `copilot`, `reviewer`, and `frontend` Cloud Build pipelines (requires `OBO_ALLOWED_CLIENT_IDS`). | `OBO_ALLOWED_CLIENT_IDS=... ./scripts/setup_cloudbuild_triggers.sh <PROJECT_ID> <REGION>` |
-| [`ensure_labels.sh`](ensure_labels.sh) | Audits (`--check`) or idempotently backfills `app=portfolio-copilot,appid=portfolio-copilot` (plus `component` on Cloud Run services) across all label-capable GCP resources. | `make audit-labels` / `make ensure-labels` |
+| [`ensure_labels.sh`](ensure_labels.sh) | Audits (`--check`) or idempotently backfills `appid=portfolio-copilot` (removing legacy `app`, plus `component` on Cloud Run services) across all label-capable GCP resources. | `make audit-labels` / `make ensure-labels` |
 
 ## Deployments and Bindings
 

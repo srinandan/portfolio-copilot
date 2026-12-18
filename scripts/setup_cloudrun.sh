@@ -108,7 +108,7 @@ if ! gcloud run services describe portfolio-copilot-frontend --project="$PROJECT
     --image="$IMAGE" \
     --region="$REGION" \
     --service-account="$FRONTEND_SA" \
-    --labels="app=portfolio-copilot,appid=portfolio-copilot,component=frontend" \
+    --labels="appid=portfolio-copilot,component=frontend" \
     --no-allow-unauthenticated \
     --iap \
     --min-instances=0 \
@@ -122,7 +122,7 @@ else
     --region="$REGION" \
     --iap \
     --invoker-iam-check \
-    --update-labels="app=portfolio-copilot,appid=portfolio-copilot,component=frontend" \
+    --update-labels="appid=portfolio-copilot,component=frontend" \
     --max=1 \
     --quiet
 fi

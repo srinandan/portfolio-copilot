@@ -175,7 +175,7 @@ def seed_bigquery(
     except Exception:
         dataset = bigquery.Dataset(dataset_ref)
         dataset.location = location
-        dataset.labels = {"app": "portfolio-copilot", "appid": "portfolio-copilot"}
+        dataset.labels = {"appid": "portfolio-copilot"}
         dataset = client.create_dataset(dataset, exists_ok=True)
         ds_location = dataset.location
         print(f"  Created dataset {dataset_name}")

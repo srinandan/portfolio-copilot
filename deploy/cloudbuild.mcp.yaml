@@ -146,7 +146,7 @@ steps:
           --image="$${REGION}-docker.pkg.dev/$${PROJECT_ID}/$${AR_REPO}/$${SERVICE}:$${COMMIT_SHA}"
           --region="$${REGION}"
           --service-account="$${SERVICE_ACCOUNT}"
-          --labels="app=portfolio-copilot,appid=portfolio-copilot,component=$${COMPONENT},commit=$${COMMIT_SHA}"
+          --labels="appid=portfolio-copilot,component=$${COMPONENT},commit=$${COMMIT_SHA}"
           --no-allow-unauthenticated
           --min-instances=0
           --max-instances=1

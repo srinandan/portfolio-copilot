@@ -51,8 +51,8 @@ help:
 	@echo "  make setup-documentai         - Provision Document AI W-2 parser processor"
 	@echo "  make setup-model-armor        - Configure Google Cloud Model Armor floor settings & templates"
 	@echo "  make setup-all                - End-to-end infra & services setup (setup_all.sh)"
-	@echo "  make audit-labels             - Audit app/appid labels across label-capable GCP resources"
-	@echo "  make ensure-labels            - Idempotently backfill app/appid labels across GCP resources"
+	@echo "  make audit-labels             - Audit appid label across label-capable GCP resources"
+	@echo "  make ensure-labels            - Idempotently enforce appid label (removing legacy app) across GCP resources"
 	@echo "  make load-testdata            - Seed BigQuery and Firestore with canonical test data"
 
 install:

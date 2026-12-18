@@ -39,13 +39,13 @@ SCOPE_SECRET="REVIEWER_SCOPE_HMAC_KEY"
 if ! gcloud secrets describe "$SCOPE_SECRET" --project="$PROJECT_ID" &>/dev/null; then
   echo "Creating secret: $SCOPE_SECRET"
   gcloud secrets create "$SCOPE_SECRET" --replication-policy="automatic" \
-    --labels="app=portfolio-copilot,appid=portfolio-copilot" --project="$PROJECT_ID"
+    --labels="appid=portfolio-copilot" --project="$PROJECT_ID"
   python3 -c 'import secrets; print(secrets.token_hex(32), end="")' | \
     gcloud secrets versions add "$SCOPE_SECRET" --data-file=- --project="$PROJECT_ID"
   echo "Secret $SCOPE_SECRET created with generated 256-bit HMAC key."
 else
   echo "Secret $SCOPE_SECRET already exists. Preserving existing key and ensuring labels..."
-  gcloud secrets update "$SCOPE_SECRET" --update-labels="app=portfolio-copilot,appid=portfolio-copilot" \
+  gcloud secrets update "$SCOPE_SECRET" --update-labels="appid=portfolio-copilot" \
     --project="$PROJECT_ID" --quiet 2>/dev/null || true
 fi
 
