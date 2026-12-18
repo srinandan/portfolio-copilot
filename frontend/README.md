@@ -57,7 +57,7 @@ frontend/
 ## Prerequisites
 
 - Node.js 24+
-- Go 1.25+
+- Go 1.27.5+
 
 ## Local Development
 
@@ -85,7 +85,7 @@ make build
 
 ## Deployment
 
-The multi-stage `Dockerfile` builds static UI assets in `node:24-alpine`, compiles `./frontend/server` in Go, and ships both inside `gcr.io/distroless/static:nonroot` listening on port `8080`.
+The multi-stage `Dockerfile` builds static UI assets in `node:24-alpine`, compiles `./frontend/server` in Go, and ships both inside `gcr.io/distroless/static-debian13:nonroot` listening on port `8080`.
 
 ```bash
 make deploy

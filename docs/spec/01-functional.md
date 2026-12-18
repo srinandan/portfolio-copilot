@@ -8,7 +8,7 @@ When you submit a goal (for example, `"Analyze my portfolio drift"` or `"Suggest
 
 1. Queries Agent Registry at runtime for authorized skills.
 2. Builds a plan dynamically from the active skill set without a hardcoded roster or fixed call sequence.
-3. Calls read-only MCP tools to retrieve authoritative portfolio calculations and, when warranted, drafts a proposed trade inside a structured `hitl_proposal` block.
+3. Calls read-only MCP tools to retrieve authoritative portfolio calculations and, when warranted, drafts a proposed trade as a schema-validated `hitl_proposal` artifact ([ADR-0041](../adr/0041-agent-harness-v09-structured-outputs.md)).
 4. Hands the drafted proposal to the trusted Go BFF, which runs the deterministic IPS compliance engine and invokes the independent Cloud Run reviewer agent before surfacing the approval card.
 5. Leaves execution exclusively to the Go BFF after you approve the order.
 
@@ -24,7 +24,7 @@ Interviews you for risk tolerance, financial goals, time horizon, and constraint
 
 ### Profile and Policy Management
 
-Provides a 6-tab settings hub (`/profile`) covering Personal and Family, Goals and Timeline, Risk Calibration and Allocation, Liabilities and Debt, Policy Guardrails, and Income and Tax. Updates user demographics (`UserProfile`), debt obligations (`LiabilitiesSnapshot`), Document AI parsed tax forms (`W2Document`), and append-only versioned IPS records.
+Provides a 7-tab settings hub (`/profile`) covering Personal and Family, Goals and Timeline, Risk Calibration and Allocation, Liabilities and Debt, Policy Guardrails, Income and Tax, and Brokerage (optional per-user BYO Alpaca Paper API keys encrypted with Cloud KMS per [ADR-0040](../adr/0040-byo-alpaca-paper-keys-and-optional-execution.md)). Updates user demographics (`UserProfile`), debt obligations (`LiabilitiesSnapshot`), Document AI parsed tax forms (`W2Document`), and append-only versioned IPS records.
 
 ### Typed Document Ingestion
 
@@ -59,6 +59,7 @@ Validates drafted trade proposals against the active IPS and concentration limit
 - The main `/` workspace provides a Copilot-first, multi-turn conversation canvas under a slim collapsible portfolio summary strip (with full holdings, drift bands, and equity analysis on `/portfolio`) and personalizes greetings, chat labels, and navigation chrome via `GET /api/me` (`UserProfile.full_name` with Cloud Run IAP email fallback; see [ADR-0037](../adr/0037-copilot-first-chat-workspace-and-iap-identity.md)).
 - The Go BFF stages drafted actions in Firestore as `pending_approval` and renders an elevated `<ApprovalCard />` with an expanded trade ticket, an **Independent Reviewer Verdict** summary over itemized IPS rule checks, and approve, edit, or reject actions (collapsing to a compact summary once completed).
 - Only after explicit human confirmation does `frontend/server/hitl.go` re-verify IPS rules and submit an order to Alpaca's paper trading API. Neither agent service holds write permissions or brokerage secrets.
+- **Optional Google Chat channel:** When deployed, `portfolio-copilot-gchat` exposes conversational portfolio analysis, spending checks, research, and drafted proposals directly in Google Chat with per-user `sa_jwt` 3LO OBO assertions ([ADR-0043](../adr/0043-multi-user-standalone-gchat-3lo-obo.md)); HITL trade approval and execution remain strictly in the web BFF.
 
 ## Skills and Governance
 

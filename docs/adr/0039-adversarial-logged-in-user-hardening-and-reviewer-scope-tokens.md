@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. Extends [ADR-0035](0035-readonly-mcp-and-oauth-3lo-bindings.md), [ADR-0036](0036-two-agent-a2a-streaming-and-go-hitl-gate.md), and [ADR-0038](0038-iap-per-user-isolation-obo-mcp-and-bq-rls.md). Tracked in [Issue #409](https://github.com/srinandan/portfolio-copilot/issues/409) (PRs #410, #411, #412, #413).
+Accepted. Amended by [ADR-0042](0042-domain-scoped-mcp-servers-and-bq-obo.md) (out-of-band `X-Reviewer-Scope-Token` header-only delivery, `portfolio-copilot-advisory-mcp` / `portfolio-copilot-spending-mcp` split, and `bigquery.readonly` scoped to spending MCP). Extends [ADR-0035](0035-readonly-mcp-and-oauth-3lo-bindings.md), [ADR-0036](0036-two-agent-a2a-streaming-and-go-hitl-gate.md), and [ADR-0038](0038-iap-per-user-isolation-obo-mcp-and-bq-rls.md). Tracked in [Issue #409](https://github.com/srinandan/portfolio-copilot/issues/409) (PRs #410, #411, #412, #413).
 
 ## Context
 

@@ -17,7 +17,7 @@ Revoking a skill in Agent Registry removes it from `portfolio-copilot-agent`'s n
    ```
 3. Verify its state is disabled:
    ```bash
-   gcloud alpha agent-registry skills describe private-research \
+   gcloud agent-registry skills describe private-research \
      --project="${PROJECT_ID}" --location=global --format='value(targetState)'
    ```
 4. Submit the same prompt again. On the next turn, `portfolio-copilot-agent` queries Agent Registry, sees that `private-research` is no longer active, and routes around it without crashing or restarting.
@@ -28,5 +28,5 @@ Revoking a skill in Agent Registry removes it from `portfolio-copilot-agent`'s n
 
 ## Troubleshooting
 
-- **Skill missing before revocation:** Register skills with `make register-skills` and verify `gcloud alpha agent-registry skills list --location=global`.
+- **Skill missing before revocation:** Register skills with `make register-skills` and verify `gcloud agent-registry skills list --location=global`.
 - **Skill still appears after revocation:** Wait a few seconds for Agent Registry propagation and confirm `targetState` is `TARGET_STATE_DISABLED`.

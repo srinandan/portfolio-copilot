@@ -1,6 +1,6 @@
 # Architecture
 
-Portfolio Copilot runs as five least-privilege Cloud Run services backed by Agent Registry, Agent Identity Auth Manager, GEAP Sessions, Model Armor, Firestore, and BigQuery. See [ADR-0034](../adr/0034-agent-harness-cloud-run-and-go-core.md), [ADR-0035](../adr/0035-readonly-mcp-and-oauth-3lo-bindings.md), [ADR-0036](../adr/0036-two-agent-a2a-streaming-and-go-hitl-gate.md), [ADR-0037](../adr/0037-copilot-first-chat-workspace-and-iap-identity.md), [ADR-0038](../adr/0038-iap-per-user-isolation-obo-mcp-and-bq-rls.md), [ADR-0039](../adr/0039-adversarial-logged-in-user-hardening-and-reviewer-scope-tokens.md), and [ADR-0042](../adr/0042-domain-scoped-mcp-servers-and-bq-obo.md) for the governing design decisions. The historical Python ADK and Agent Runtime stack is archived on branch `agent-runtime` (tag `v0.5-agent-runtime-archive`).
+Portfolio Copilot runs as five core least-privilege Cloud Run services (plus an optional sixth service, `portfolio-copilot-gchat`) backed by Agent Registry, Agent Identity Auth Manager, GEAP Sessions, Model Armor, Firestore, and BigQuery. See [ADR-0034](../adr/0034-agent-harness-cloud-run-and-go-core.md), [ADR-0035](../adr/0035-readonly-mcp-and-oauth-3lo-bindings.md), [ADR-0036](../adr/0036-two-agent-a2a-streaming-and-go-hitl-gate.md), [ADR-0037](../adr/0037-copilot-first-chat-workspace-and-iap-identity.md), [ADR-0038](../adr/0038-iap-per-user-isolation-obo-mcp-and-bq-rls.md), [ADR-0039](../adr/0039-adversarial-logged-in-user-hardening-and-reviewer-scope-tokens.md), [ADR-0040](../adr/0040-byo-alpaca-paper-keys-and-optional-execution.md), [ADR-0041](../adr/0041-agent-harness-v09-structured-outputs.md), [ADR-0042](../adr/0042-domain-scoped-mcp-servers-and-bq-obo.md), [ADR-0043](../adr/0043-multi-user-standalone-gchat-3lo-obo.md), and [ADR-0044](../adr/0044-minimal-custom-iam-roles-and-appid-labeling.md) for the governing design decisions. The historical Python ADK and Agent Runtime stack is archived on branch `agent-runtime` (tag `v0.5-agent-runtime-archive`).
 
 ## Stack Summary
 
@@ -17,6 +17,7 @@ Portfolio Copilot runs as five least-privilege Cloud Run services backed by Agen
 | Session state and memory | Passive GEAP ReasoningEngine Sessions and Memory Bank with scoped `roles/aiplatform.agentContextEditor`. | [0034](../adr/0034-agent-harness-cloud-run-and-go-core.md), [0036](../adr/0036-two-agent-a2a-streaming-and-go-hitl-gate.md) |
 | Edge auth and OBO | Native Cloud Run IAP (`REQUIRE_IAP=true` + verified `IAP_JWT_AUDIENCE`, same-origin CSRF middleware, user-bound A2A sessions and `/auth/callback`), Auth Manager 3LO PKCE (`portfolio-copilot-google-3lo`), 3LO OBO + `REVIEWER_SCOPE_HMAC_KEY` scoped headless enforcement in `portfolio-copilot-advisory-mcp`, and `X-Serverless-Authorization` Cloud Run IAM. | [0013](../adr/0013-authenticated-cloud-run.md), [0035](../adr/0035-readonly-mcp-and-oauth-3lo-bindings.md), [0036](../adr/0036-two-agent-a2a-streaming-and-go-hitl-gate.md), [0038](../adr/0038-iap-per-user-isolation-obo-mcp-and-bq-rls.md), [0039](../adr/0039-adversarial-logged-in-user-hardening-and-reviewer-scope-tokens.md) |
 | Web host and BFF | Vue 3 TypeScript SPA hosted by the Go BFF (`frontend/server`) on Cloud Run. | [0003](../adr/0003-standalone-ui-not-agentspace.md), [0017](../adr/0017-unified-gateway-and-frontend.md) |
+| Google Chat adapter *(optional)* | Private `portfolio-copilot-gchat` (`agent-harness-gchat`) calling `portfolio-copilot-agent` over A2A v1.0 with per-user `sa_jwt` 3LO OBO assertions and OTel tracing. | [0043](../adr/0043-multi-user-standalone-gchat-3lo-obo.md) |
 | Paper execution | Go `pkg/alpaca` paper-only executor invoked exclusively by `frontend/server/hitl.go` after human sign-off. | [0034](../adr/0034-agent-harness-cloud-run-and-go-core.md), [0036](../adr/0036-two-agent-a2a-streaming-and-go-hitl-gate.md) |
 
 ## Data Layer
@@ -32,6 +33,7 @@ Portfolio Copilot runs as five least-privilege Cloud Run services backed by Agen
 flowchart TD
     UI["Vue 3 + TypeScript SPA"]
     BFF["portfolio-copilot-frontend (Go BFF on Cloud Run)"]
+    GChat["portfolio-copilot-gchat (Optional Chat Adapter)"]
     Copilot["portfolio-copilot-agent (Cloud Run, IAP)"]
     Reviewer["portfolio-copilot-reviewer-agent (Cloud Run, IAP)"]
     MCP["portfolio-copilot-advisory-mcp (Go MCP, Advisory RO)"]
@@ -46,6 +48,7 @@ flowchart TD
 
     UI <-->|"HTTP JSON and SSE"| BFF
     BFF <-->|"A2A v1.0 over IAP"| Copilot
+    GChat <-.->|"A2A v1.0 over IAP + sa_jwt"| Copilot
     BFF <-->|"A2A v1.0 over IAP"| Reviewer
     BFF <-->|"Read/Write CRUD and Audit"| Firestore
     BFF -->|"CSV Ingestion and Reports"| BigQuery
@@ -81,7 +84,7 @@ The Go BFF (`frontend/server/a2a.go`) invokes `portfolio-copilot-agent` over A2A
 
 - **Progress events (`kind: "progress"`):** Advisory stage updates rendered by `AnalysisProgress.vue` during tool execution. They carry no governance authority.
 - **3LO consent (`kind: "auth_required"`):** When Auth Manager requires user consent, `frontend/server/a2a.go` caches the pending consent metadata server-side and emits a structured authorization prompt. After Google sign-in redirects to `/auth/callback`, `frontend/server/auth_callback.go` confirms via a CSRF-protected form, calls `POST /v1/auth/finalize` as `portfolio-copilot-frontend-sa`, and redirects to `/?auth_finalized=1` so the UI automatically resumes the pending prompt.
-- **Distributed tracing:** `frontend/src/services/tracing.ts`, `otelhttp`, and the optional `portfolio-copilot-gchat` adapter propagate W3C `traceparent` headers across browser/Chat spans, `portfolio-copilot-frontend`, both Cloud Run agents, and `portfolio-copilot-advisory-mcp` into Cloud Trace.
+- **Distributed tracing:** `frontend/src/services/tracing.ts`, `otelhttp`, and the optional `portfolio-copilot-gchat` adapter propagate W3C `traceparent` headers across browser/Chat spans, `portfolio-copilot-frontend`, both Cloud Run agents, `portfolio-copilot-advisory-mcp`, and `portfolio-copilot-spending-mcp` into Cloud Trace.
 
 ## Governance Flow
 

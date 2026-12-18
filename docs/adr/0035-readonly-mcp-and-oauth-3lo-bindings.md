@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. Supersedes [ADR-0023](0023-firestore-mcp-orchestrator.md). Extends [ADR-0011](0011-least-privilege-identities.md) and [ADR-0024](0024-bigquery-mcp-orchestrator.md).
+Accepted. Partially superseded by [ADR-0039](0039-adversarial-logged-in-user-hardening-and-reviewer-scope-tokens.md), [ADR-0042](0042-domain-scoped-mcp-servers-and-bq-obo.md) (splitting `portfolio-copilot-mcp` into `portfolio-copilot-advisory-mcp` and `portfolio-copilot-spending-mcp`, removing BigQuery OneMCP), and [ADR-0044](0044-minimal-custom-iam-roles-and-appid-labeling.md) (custom IAM roles). Supersedes [ADR-0023](0023-firestore-mcp-orchestrator.md). Extends [ADR-0011](0011-least-privilege-identities.md) and [ADR-0024](0024-bigquery-mcp-orchestrator.md).
 
 ## Context
 

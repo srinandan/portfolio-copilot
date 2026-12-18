@@ -24,6 +24,8 @@ When you submit a goal, the copilot agent discovers authorized skills from Agent
 - **Delegated OAuth 3LO bindings & end-to-end tenant isolation:** The Go BFF binds every `/api/*` request to the caller's verified Cloud Run IAP identity (`REQUIRE_IAP=true`), `portfolio-copilot-advisory-mcp` and `portfolio-copilot-spending-mcp` verify 3LO OBO bearer tokens against requested `user_id` (`ENFORCE_OBO_AUTH=true`), and BigQuery enforces Row-Level Access Policies (`SESSION_USER()`) on `checking_transactions` so service-account seeded data and other users' data remain strictly invisible. See [ADR-0038](docs/adr/0038-iap-per-user-isolation-obo-mcp-and-bq-rls.md).
 - **Two-agent segregation of duties & optional BYO paper execution:** An independent read-only reviewer agent and a fail-closed Go IPS rule engine audit drafted trades before they reach the human approval card, surfaced in a Copilot-first multi-turn workspace with an explicit Independent Reviewer Verdict and a collapsible portfolio summary bar. Alpaca is purely optional and never required for analysis, review, or trade drafting; users who want to execute approved paper trades connect their own Alpaca paper API key in **Profile -> Brokerage**, encrypted per user via Cloud KMS (`user_id` AAD) and stored base64-encoded in Firestore by the trusted Go BFF ([ADR-0040](docs/adr/0040-byo-alpaca-paper-keys-and-optional-execution.md)).
 - **Document and data ingestion:** The backend streams bank transaction CSVs into BigQuery with deduplication, stores versioned IPS and portfolio snapshots in Firestore, and parses Form W-2 PDFs with Document AI using automatic SSN masking.
+- **Minimal custom IAM roles & group onboarding:** Seven resource-scoped GA custom IAM roles replace broad predefined Firestore, BigQuery, and Cloud Trace roles, with optional `COPILOT_USERS_GROUP` onboarding and a single `appid=portfolio-copilot` resource label enforced by `make audit-labels`. See [ADR-0044](docs/adr/0044-minimal-custom-iam-roles-and-appid-labeling.md).
+- **Optional multi-user Google Chat adapter:** Deploy unmodified `agent-harness-gchat` (`portfolio-copilot-gchat`) as a private Cloud Run service for conversational analysis in Google Chat (standalone or coexisting with the web UI) with per-user `sa_jwt` 3LO OBO assertions, callback-only IAP consent on `portfolio-copilot-agent`, and OpenTelemetry `traceparent` propagation. See [ADR-0043](docs/adr/0043-multi-user-standalone-gchat-3lo-obo.md).
 - **Advisory equity research:** A synchronous Go endpoint computes DCF valuations from SEC EDGAR fundamentals and evaluates suitability against the active IPS.
 
 ## System Architecture
@@ -64,6 +66,8 @@ When you submit a goal, the copilot agent discovers authorized skills from Agent
  │  Agent Identity Auth Manager (3LO PKCE), Model Armor, GEAP Sessions, Cloud Trace       │
  └────────────────────────────────────────────────────────────────────────────────────────┘
 ```
+
+An optional private `portfolio-copilot-gchat` Cloud Run service (`agent-harness-gchat`) can also call `portfolio-copilot-agent` directly over A2A v1.0 with per-user `sa_jwt` assertions for conversational queries, while HITL approval, Reviewer gating, and paper execution remain strictly in `portfolio-copilot-frontend` ([ADR-0043](docs/adr/0043-multi-user-standalone-gchat-3lo-obo.md)).
 
 Read the [Architecture Decision Records](docs/adr/) and [system specifications](docs/spec/) for detailed design contracts and tradeoff history.
 

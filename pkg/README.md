@@ -20,7 +20,7 @@ pkg/
 ├── finance/            # Deterministic financial math and IPS compliance engine
 │   ├── portfolio.go        # CalculateDrift (allocation bands, unclassified holdings)
 │   ├── action.go           # DraftRebalanceAction (deterministic order sizing)
-│   ├── spending.go         # CalculateSpendingMetrics and dual-condition anomaly checks
+│   ├── spending.go         # SummarizeSpending, CalculateSpendingMetrics, and anomaly checks
 │   ├── onboarding.go       # BuildIPSFromProfile and risk-tier allocation templates
 │   ├── equity.go           # CalculateDCFValuation and fundamental ratios
 │   ├── suitability.go      # AssessSuitability (buy/add/hold/trim/avoid vs IPS)
@@ -32,11 +32,14 @@ pkg/
 │   └── quote.go            # QuoteProvider (Alpaca paper quote and fallback)
 ├── alpaca/             # Paper-trading-only Alpaca REST order executor
 │   └── executor.go         # PaperExecutor (refuses live api.alpaca.markets endpoints)
-├── mcpserver/          # Read-only MCP tool server (modelcontextprotocol/go-sdk)
-│   └── server.go           # 7 read-only tools and flat ToolSpec export for Agent Registry
+├── mcpserver/          # Dual-mode read-only MCP tool server (modelcontextprotocol/go-sdk)
+│   ├── auth.go             # 3LO OBO bearer-token verification (tokeninfo + client-ID pinning)
+│   ├── scope_token.go      # HMAC-SHA256 headless Reviewer scope-token verification
+│   ├── server.go           # Advisory mode (6 tools), routing, and flat ToolSpec export
+│   └── spending.go         # Spending mode (4 tools), untrusted-data framing, and SQL audit logs
 ├── documentai/         # Form W-2 parsing via Document AI and offline mock
 ├── store/              # Firestore repository (transactional CRUD and audit log)
-└── bigquery/           # User-scoped BigQuery queries and CSV streaming inserter
+└── bigquery/           # CSV streaming inserter, user-scoped queries, and two-step OBO client (`obo.go`)
 ```
 
 ## Design Invariants
