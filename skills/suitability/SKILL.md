@@ -76,7 +76,7 @@ Transient (not persisted). Key fields: `direction`, `conviction`, `rationale`,
 
 ## Tools / permissions required
 
-- **Agent Harness MCP execution (`portfolio_copilot_mcp`):**
+- **Agent Harness MCP execution (`portfolio_copilot_advisory_mcp`):**
   - Call `assess_suitability` with `ticker` and `user_id` to obtain both the standalone `EquityAssessment` and the deterministic, policy-adjusted `EquityRecommendation` (`pkg/finance/suitability.go`).
   - Present the advisory direction (`buy`/`add`/`hold`/`trim`/`avoid`), conviction, suitability factors, risks, and disclaimers clearly. Never draft or execute a trade from this skill.
 

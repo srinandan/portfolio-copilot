@@ -1,6 +1,6 @@
 # Install and Deployment Guide
 
-This guide walks through deploying the four Cloud Run services (`portfolio-copilot-mcp`, `portfolio-copilot-agent`, `portfolio-reviewer-agent`, `portfolio-copilot-frontend`), registering skills and MCP tools in Agent Registry, configuring 3LO OAuth with Agent Identity Auth Manager, and running the stack locally.
+This guide walks through deploying the four Cloud Run services (`portfolio-copilot-advisory-mcp`, `portfolio-copilot-agent`, `portfolio-reviewer-agent`, `portfolio-copilot-frontend`), registering skills and MCP tools in Agent Registry, configuring 3LO OAuth with Agent Identity Auth Manager, and running the stack locally.
 
 ## Prerequisites
 
@@ -33,7 +33,7 @@ make load-testdata
 
 ## 2. Read-Only MCP Server
 
-`portfolio-copilot-mcp` runs under `portfolio-copilot-mcp-sa` (`roles/datastore.viewer`, `roles/cloudtrace.agent`, and `secretAccessor` on `REVIEWER_SCOPE_HMAC_KEY`) with `--no-allow-unauthenticated`:
+`portfolio-copilot-advisory-mcp` runs under `portfolio-copilot-advisory-sa` (`roles/datastore.viewer`, `roles/cloudtrace.agent`, and `secretAccessor` on `REVIEWER_SCOPE_HMAC_KEY`) with `--no-allow-unauthenticated`:
 
 ```bash
 # Deploy private Cloud Run MCP server (automatically mounts REVIEWER_SCOPE_HMAC_KEY when present)
@@ -135,7 +135,7 @@ rm -f "${FLAGS_FILE}"; trap - EXIT
 
 ## 6. IAM and Registry Bindings
 
-Run the binding scripts for both agents. They grant the 7 SPIFFE Agent Identity project roles, scoped `roles/aiplatform.agentContextEditor` on the passive GEAP engine, `roles/run.invoker` on `portfolio-copilot-mcp`, Native Cloud Run IAP `programmaticClients` access for `portfolio-copilot-frontend-sa`, Cloud KMS `roles/cloudkms.cryptoKeyEncrypterDecrypter` on `user-broker-credentials` strictly for `portfolio-copilot-frontend-sa`, `REVIEWER_SCOPE_HMAC_KEY` secret access on the trusted Go service accounts, and the Agent Registry MCP binding using canonical Google OAuth scopes (`openid,https://www.googleapis.com/auth/userinfo.email`; BigQuery OneMCP uses `bigquery.readonly`).
+Run the binding scripts for both agents. They grant the 7 SPIFFE Agent Identity project roles, scoped `roles/aiplatform.agentContextEditor` on the passive GEAP engine, `roles/run.invoker` on `portfolio-copilot-advisory-mcp`, Native Cloud Run IAP `programmaticClients` access for `portfolio-copilot-frontend-sa`, Cloud KMS `roles/cloudkms.cryptoKeyEncrypterDecrypter` on `user-broker-credentials` strictly for `portfolio-copilot-frontend-sa`, `REVIEWER_SCOPE_HMAC_KEY` secret access on the trusted Go service accounts, and the Agent Registry MCP binding using canonical Google OAuth scopes (`openid,https://www.googleapis.com/auth/userinfo.email`; BigQuery OneMCP uses `bigquery.readonly`).
 
 ```bash
 # Bind custom MCP (add BQ_AUTH_PROVIDER=portfolio-copilot-google-3lo if your org allows BigQuery OAuth)

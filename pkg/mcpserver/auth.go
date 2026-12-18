@@ -43,7 +43,7 @@ const (
 )
 
 // CallerPrincipal represents the verified end-user identity extracted from a
-// 3LO OAuth bearer token passed to portfolio-copilot-mcp.
+// 3LO OAuth bearer token passed to portfolio-copilot-advisory-mcp.
 type CallerPrincipal struct {
 	Sub   string
 	Email string

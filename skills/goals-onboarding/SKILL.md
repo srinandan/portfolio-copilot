@@ -166,7 +166,7 @@ than starting over, if practical.
 
 ## Tools / permissions required
 
-- **Agent Harness MCP execution (`portfolio_copilot_mcp` + `bigquery` OneMCP):**
+- **Agent Harness MCP execution (`portfolio_copilot_advisory_mcp` + `bigquery` OneMCP):**
   - Call `get_portfolio_snapshot` to inspect any existing active IPS, holdings, liabilities, and profile before interviewing the user.
   - Optionally query `checking_transactions` via `bigquery` OneMCP (`execute_sql_readonly`) and call `calculate_spending_metrics` to ground liquidity reserve recommendations.
   - Direct IPS persistence is owned by the trusted Go control plane (`POST /api/onboarding` in `frontend/server`) once the user confirms their policy.
