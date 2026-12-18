@@ -109,7 +109,8 @@ func ValidateQuoteTicker(raw string) (string, error) {
 	}
 	for i := 0; i < len(symbol); i++ {
 		c := symbol[i]
-		if !((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-') {
+		isValid := (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-'
+		if !isValid {
 			return "", fmt.Errorf("invalid ticker %q", formatSafeTicker(raw))
 		}
 	}
