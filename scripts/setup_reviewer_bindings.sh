@@ -14,14 +14,14 @@
 # limitations under the License.
 
 # Configures least-privilege Agent Identity IAM, read-only MCP invoker IAM,
-# and Native Cloud Run IAP access for portfolio-reviewer-agent (Phase 5).
+# and Native Cloud Run IAP access for portfolio-copilot-reviewer-agent (Phase 5).
 #
 # Usage: ./scripts/setup_reviewer_bindings.sh [PROJECT_ID] [REGION]
 set -euo pipefail
 
 PROJECT_ID="${1:-${GOOGLE_CLOUD_PROJECT:-$(gcloud config get-value project 2>/dev/null)}}"
 REGION="${2:-${GOOGLE_CLOUD_LOCATION:-us-central1}}"
-SERVICE_NAME="${REVIEWER_SERVICE_NAME:-portfolio-reviewer-agent}"
+SERVICE_NAME="${REVIEWER_SERVICE_NAME:-portfolio-copilot-reviewer-agent}"
 MCP_SERVICE_NAME="${MCP_SERVICE_NAME:-portfolio-copilot-advisory-mcp}"
 FRONTEND_SA="${FRONTEND_SA:-portfolio-copilot-frontend-sa@${PROJECT_ID}.iam.gserviceaccount.com}"
 SMOKE_SA="${SMOKE_SA:-agent-harness-smoke@${PROJECT_ID}.iam.gserviceaccount.com}"

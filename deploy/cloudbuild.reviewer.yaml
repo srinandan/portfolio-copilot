@@ -15,7 +15,7 @@
 substitutions:
   _COMMIT_SHA: latest
   _REGION: us-central1
-  _SERVICE: portfolio-reviewer-agent
+  _SERVICE: portfolio-copilot-reviewer-agent
   _AR_REPO: portfolio-copilot
   _HARNESS_AR_REPO: agent-harness
   _HARNESS_TAG: v0.9.8

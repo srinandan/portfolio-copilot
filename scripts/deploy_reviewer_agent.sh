@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Builds the thin independent portfolio-reviewer-agent image (FROM agent-harness-brain-base)
+# Builds the thin independent portfolio-copilot-reviewer-agent image (FROM agent-harness-brain-base)
 # and deploys it to Cloud Run using deploy/service-reviewer.yaml.tmpl.
 #
 # Usage: ./scripts/deploy_reviewer_agent.sh [PROJECT_ID] [REGION]
@@ -21,7 +21,7 @@ set -euo pipefail
 
 PROJECT_ID="${1:-${GOOGLE_CLOUD_PROJECT:-$(gcloud config get-value project 2>/dev/null)}}"
 REGION="${2:-${GOOGLE_CLOUD_LOCATION:-us-central1}}"
-SERVICE_NAME="${REVIEWER_SERVICE_NAME:-portfolio-reviewer-agent}"
+SERVICE_NAME="${REVIEWER_SERVICE_NAME:-portfolio-copilot-reviewer-agent}"
 AR_REPO="${AR_REPO:-portfolio-copilot}"
 HARNESS_AR_REPO="${HARNESS_AR_REPO:-agent-harness}"
 HARNESS_TAG="${HARNESS_TAG:-v0.9.8}"

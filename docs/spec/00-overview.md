@@ -22,7 +22,7 @@ That architecture turns governance into live runtime behavior: skill revocation,
 ## Completion Criteria
 
 - The Cloud Run copilot agent (`portfolio-copilot-agent`) discovers skills from Agent Registry dynamically without a hardcoded roster.
-- An independent read-only Cloud Run reviewer agent (`portfolio-reviewer-agent`) and the fail-closed Go IPS rule engine audit drafted trades before human approval.
+- An independent read-only Cloud Run reviewer agent (`portfolio-copilot-reviewer-agent`) and the fail-closed Go IPS rule engine audit drafted trades before human approval.
 - The end-to-end flow connects goal input, dynamic skill discovery, read-only Go MCP tools, action drafting, independent review, human approval, and Go BFF Alpaca paper execution.
 - Revoking a skill changes the next turn without restarting services.
 - Firestore records an immutable audit trail linking each action to skill version, reviewer task ID, trace ID, and human decision.

@@ -52,7 +52,7 @@ Answers single-stock questions (such as `"Is NVDA overvalued?"` or `"Should I bu
 
 ## Independent Reviewer
 
-Validates drafted trade proposals against the active IPS and concentration limits before they reach the human approval card. The Go BFF runs deterministic IPS rules (`pkg/finance.CheckAllRules`) locally and calls `portfolio-reviewer-agent` over A2A v1.0, merging both verdicts fail-closed.
+Validates drafted trade proposals against the active IPS and concentration limits before they reach the human approval card. The Go BFF runs deterministic IPS rules (`pkg/finance.CheckAllRules`) locally and calls `portfolio-copilot-reviewer-agent` over A2A v1.0, merging both verdicts fail-closed.
 
 ## Human Approval Gate
 

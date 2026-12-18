@@ -1,6 +1,6 @@
 # Install and Deployment Guide
 
-This guide walks through deploying the four Cloud Run services (`portfolio-copilot-advisory-mcp`, `portfolio-copilot-agent`, `portfolio-reviewer-agent`, `portfolio-copilot-frontend`), registering skills and MCP tools in Agent Registry, configuring 3LO OAuth with Agent Identity Auth Manager, and running the stack locally.
+This guide walks through deploying the four Cloud Run services (`portfolio-copilot-advisory-mcp`, `portfolio-copilot-agent`, `portfolio-copilot-reviewer-agent`, `portfolio-copilot-frontend`), registering skills and MCP tools in Agent Registry, configuring 3LO OAuth with Agent Identity Auth Manager, and running the stack locally.
 
 ## Prerequisites
 
@@ -123,6 +123,7 @@ CLOUDSDK_AUTH_ACCESS_TOKEN="$(gcloud auth application-default print-access-token
 gcloud agent-identity auth-providers create "${PROVIDER_ID}" \
   --project="${PROJECT_ID}" \
   --location="${REGION}" \
+  --labels="app=portfolio-copilot,appid=portfolio-copilot" \
   --description="Google 3LO OAuth 2.0 provider for Portfolio Copilot MCP" \
   --three-legged-oauth-client-id="${CLIENT_ID}" \
   --flags-file="${FLAGS_FILE}" \
