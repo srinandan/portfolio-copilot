@@ -91,7 +91,8 @@ func TestOBOClient_DryRunValidateSQL(t *testing.T) {
 							{"projectId": "test-project", "datasetId": "portfolio_copilot", "tableId": "checking_transactions"}
 						],
 						"totalBytesProcessed": "4096"
-					}
+					},
+					"rowLevelSecurityStatistics": {"rowLevelSecurityApplied": true}
 				}
 			}`))
 		})
@@ -121,11 +122,26 @@ func TestOBOClient_DryRunValidateSQL(t *testing.T) {
 
 	t.Run("accepts exact MaxBytesBilled boundary", func(t *testing.T) {
 		c, _ := newTestOBOClient(t, func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = w.Write([]byte(`{"statistics":{"query":{"statementType":"SELECT","referencedTables":[{"projectId":"test-project","datasetId":"portfolio_copilot","tableId":"checking_transactions"}],"totalBytesProcessed":"` + strconv.Itoa(MaxBytesBilled) + `"}}}`))
+			_, _ = w.Write([]byte(`{"statistics":{"query":{"statementType":"SELECT","referencedTables":[{"projectId":"test-project","datasetId":"portfolio_copilot","tableId":"checking_transactions"}],"totalBytesProcessed":"` + strconv.Itoa(MaxBytesBilled) + `"},"rowLevelSecurityStatistics":{"rowLevelSecurityApplied":true}}}`))
 		})
 		res, err := c.DryRunValidateSQL(t.Context(), "SELECT COUNT(*), SUM(amount * -1) FROM checking_transactions")
 		if err != nil || res.TotalBytesProcessed != MaxBytesBilled {
 			t.Fatalf("got res=%+v err=%v, want MaxBytesBilled", res, err)
+		}
+	})
+
+	t.Run("accepts omitted totalBytesProcessed when row-level security is applied", func(t *testing.T) {
+		for _, body := range []string{
+			`{"statistics":{"query":{"statementType":"SELECT","referencedTables":[{"projectId":"test-project","datasetId":"portfolio_copilot","tableId":"checking_transactions"}]},"rowLevelSecurityStatistics":{"rowLevelSecurityApplied":true}}}`,
+			`{"statistics":{"query":{"statementType":"SELECT","referencedTables":[{"projectId":"test-project","datasetId":"portfolio_copilot","tableId":"checking_transactions"}],"totalBytesProcessed":""},"rowLevelSecurityStatistics":{"rowLevelSecurityApplied":true}}}`,
+		} {
+			c, _ := newTestOBOClient(t, func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(body))
+			})
+			res, err := c.DryRunValidateSQL(t.Context(), "SELECT amount FROM checking_transactions")
+			if err != nil || res.StatementType != "SELECT" || res.TotalBytesProcessed != 0 {
+				t.Fatalf("got res=%+v err=%v, want SELECT with 0 bytes", res, err)
+			}
 		}
 	})
 
@@ -203,10 +219,11 @@ func TestOBOClient_DryRunValidateSQL(t *testing.T) {
 			{"mlStatistics populated", `{"statistics":{"query":{"statementType":"SELECT","referencedTables":` + validTable + `,"mlStatistics":{"modelType":"LINEAR_REGRESSION"},"totalBytesProcessed":"10"}}}`},
 			{"genAiStats populated", `{"statistics":{"query":{"statementType":"SELECT","referencedTables":` + validTable + `,"genAiStats":{"numRows":1},"totalBytesProcessed":"10"}}}`},
 			{"externalServiceCosts populated", `{"statistics":{"query":{"statementType":"SELECT","referencedTables":` + validTable + `,"externalServiceCosts":[{"externalService":"vertex"}],"totalBytesProcessed":"10"}}}`},
-			{"exceeds MaxBytesBilled", `{"statistics":{"query":{"statementType":"SELECT","referencedTables":` + validTable + `,"totalBytesProcessed":"` + overCeiling + `"}}}`},
-			{"negative bytes", `{"statistics":{"query":{"statementType":"SELECT","referencedTables":` + validTable + `,"totalBytesProcessed":"-1"}}}`},
-			{"non-numeric bytes", `{"statistics":{"query":{"statementType":"SELECT","referencedTables":` + validTable + `,"totalBytesProcessed":"abc"}}}`},
-			{"empty bytes", `{"statistics":{"query":{"statementType":"SELECT","referencedTables":` + validTable + `,"totalBytesProcessed":""}}}`},
+			{"missing rowLevelSecurityStatistics", `{"statistics":{"query":{"statementType":"SELECT","referencedTables":` + validTable + `,"totalBytesProcessed":"10"}}}`},
+			{"rowLevelSecurityApplied false", `{"statistics":{"query":{"statementType":"SELECT","referencedTables":` + validTable + `,"totalBytesProcessed":"10"},"rowLevelSecurityStatistics":{"rowLevelSecurityApplied":false}}}`},
+			{"exceeds MaxBytesBilled", `{"statistics":{"query":{"statementType":"SELECT","referencedTables":` + validTable + `,"totalBytesProcessed":"` + overCeiling + `"},"rowLevelSecurityStatistics":{"rowLevelSecurityApplied":true}}}`},
+			{"negative bytes", `{"statistics":{"query":{"statementType":"SELECT","referencedTables":` + validTable + `,"totalBytesProcessed":"-1"},"rowLevelSecurityStatistics":{"rowLevelSecurityApplied":true}}}`},
+			{"non-numeric bytes", `{"statistics":{"query":{"statementType":"SELECT","referencedTables":` + validTable + `,"totalBytesProcessed":"abc"},"rowLevelSecurityStatistics":{"rowLevelSecurityApplied":true}}}`},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {

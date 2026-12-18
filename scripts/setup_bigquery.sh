@@ -18,6 +18,10 @@ set -euo pipefail
 # Usage: ./setup_bigquery.sh [PROJECT_ID]
 # Optional env vars: BIGQUERY_DATASET (default: portfolio_copilot), COPILOT_USERS_GROUP
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/lib_gcp.sh
+source "${SCRIPT_DIR}/lib_gcp.sh"
+
 PROJECT_ID="${1:-${PROJECT_ID:-${GOOGLE_CLOUD_PROJECT:-$(gcloud config get-value project 2>/dev/null || true)}}}"
 if [ -z "$PROJECT_ID" ]; then
   echo "Usage: $0 <PROJECT_ID>" >&2
@@ -145,48 +149,13 @@ PY
   fi
 done
 
-DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
-if [ -f "${DIR}/setup_mcp_sa.sh" ]; then
-  BIGQUERY_DATASET="${DATASET_NAME}" bash "${DIR}/setup_mcp_sa.sh" "$PROJECT_ID" --grant-dataset-only
+if [ -f "${SCRIPT_DIR}/setup_mcp_sa.sh" ]; then
+  BIGQUERY_DATASET="${DATASET_NAME}" bash "${SCRIPT_DIR}/setup_mcp_sa.sh" "$PROJECT_ID" --grant-dataset-only
 fi
 
 BQ_RW_ROLE="projects/${PROJECT_ID}/roles/portfolio_copilot_bq_rw"
 if [ "$FRONTEND_SA_EXISTS" = "true" ] && gcloud iam roles describe portfolio_copilot_bq_rw --project="${PROJECT_ID}" &>/dev/null; then
-  (
-    tmp_json="$(mktemp)"
-    trap 'rm -f "$tmp_json"' EXIT
-    bq show --project_id="$PROJECT_ID" --format=prettyjson "${PROJECT_ID}:${DATASET_NAME}" > "$tmp_json"
-    status="$(python3 - "$tmp_json" "$BQ_RW_ROLE" "$FRONTEND_SA" <<'PY'
-import json
-import sys
-
-path, role, email = sys.argv[1], sys.argv[2], sys.argv[3]
-with open(path, "r", encoding="utf-8") as f:
-    dataset = json.load(f)
-
-access = dataset.setdefault("access", [])
-if any(
-    entry.get("role") == role
-    and (entry.get("userByEmail") or "").lower() == email.lower()
-    and not entry.get("condition")
-    for entry in access
-):
-    print("unchanged")
-    sys.exit(0)
-
-access.append({"role": role, "userByEmail": email})
-with open(path, "w", encoding="utf-8") as f:
-    json.dump(dataset, f)
-print("changed")
-PY
-    )"
-    if [ "$status" = "changed" ]; then
-      bq update --project_id="$PROJECT_ID" --source "$tmp_json" "${PROJECT_ID}:${DATASET_NAME}" >/dev/null
-      echo "Granted ${BQ_RW_ROLE} on dataset ${DATASET_NAME} to ${FRONTEND_SA}"
-    else
-      echo "Dataset ${DATASET_NAME} already grants portfolio_copilot_bq_rw to ${FRONTEND_SA}."
-    fi
-  )
+  grant_bq_dataset_role "$PROJECT_ID" "$DATASET_NAME" "$BQ_RW_ROLE" "$FRONTEND_SA"
 else
   echo "Notice: Skipping dataset-level portfolio_copilot_bq_rw grant (${FRONTEND_SA} or custom role does not exist yet; run scripts/setup_cloudrun.sh to grant it)."
 fi

@@ -19,6 +19,14 @@
 # Usage: ./scripts/setup_reviewer_bindings.sh [PROJECT_ID] [REGION]
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/lib_gcp.sh
+source "${SCRIPT_DIR}/lib_gcp.sh"
+
+TMP_DIR="$(umask 077 && mktemp -d)"
+trap 'rm -rf "${TMP_DIR}"' EXIT
+CURL_AUTH_CFG="${TMP_DIR}/curl-auth.cfg"
+
 PROJECT_ID="${1:-${GOOGLE_CLOUD_PROJECT:-$(gcloud config get-value project 2>/dev/null)}}"
 REGION="${2:-${GOOGLE_CLOUD_LOCATION:-us-central1}}"
 SERVICE_NAME="${REVIEWER_SERVICE_NAME:-portfolio-copilot-reviewer-agent}"
@@ -81,11 +89,12 @@ fi
 
 echo "==> Granting roles/aiplatform.agentContextEditor on passive GEAP ReasoningEngine"
 TOKEN="$(gcloud auth application-default print-access-token 2>/dev/null || gcloud auth print-access-token)"
+write_curl_auth_config "${TOKEN}" "${CURL_AUTH_CFG}"
 AIPLATFORM_BASE="https://${REGION}-aiplatform.googleapis.com/v1beta1/projects/${PROJECT_ID}/locations/${REGION}"
 GEAP_AGENT_ENGINE_ID="${GEAP_AGENT_ENGINE_ID:-}"
 GEAP_ENGINE_DISPLAY_NAME="${GEAP_ENGINE_DISPLAY_NAME:-portfolio-copilot-state}"
 if [[ -z "${GEAP_AGENT_ENGINE_ID}" ]]; then
-  GEAP_AGENT_ENGINE_ID="$(curl -fsS -H "Authorization: Bearer ${TOKEN}" -H "x-goog-user-project: ${PROJECT_ID}" \
+  GEAP_AGENT_ENGINE_ID="$(curl -fsS -K "${CURL_AUTH_CFG}" -H "x-goog-user-project: ${PROJECT_ID}" \
     "${AIPLATFORM_BASE}/reasoningEngines" \
     | jq -r --arg pref "${GEAP_ENGINE_DISPLAY_NAME}" '
       ([.reasoningEngines[]? | select(.displayName == $pref) | .name] +
@@ -97,7 +106,7 @@ fi
 if [[ -n "${GEAP_AGENT_ENGINE_ID}" ]]; then
   RE_IAM_BASE="${AIPLATFORM_BASE}/reasoningEngines/${GEAP_AGENT_ENGINE_ID}"
   RE_POLICY="$(curl -fsSL -X POST \
-    -H "Authorization: Bearer ${TOKEN}" \
+    -K "${CURL_AUTH_CFG}" \
     -H "x-goog-user-project: ${PROJECT_ID}" \
     -H "Content-Type: application/json" \
     "${RE_IAM_BASE}:getIamPolicy" \
@@ -120,7 +129,7 @@ print(json.dumps({"policy": policy}))
 PY
 )"
   curl -fsSL -X POST \
-    -H "Authorization: Bearer ${TOKEN}" \
+    -K "${CURL_AUTH_CFG}" \
     -H "x-goog-user-project: ${PROJECT_ID}" \
     -H "Content-Type: application/json" \
     "${RE_IAM_BASE}:setIamPolicy" \
@@ -173,8 +182,7 @@ if [[ "${#PROGRAMMATIC_CLIENT_IDS[@]}" -gt 0 ]]; then
     --region="${REGION}" \
     --service="${SERVICE_NAME}" \
     --format=json)"
-  IAP_SETTINGS_FILE="$(mktemp -t reviewer-iap-XXXXXX.json)"
-  trap 'rm -f "${IAP_SETTINGS_FILE}"' EXIT
+  IAP_SETTINGS_FILE="${TMP_DIR}/iap-settings.json"
   IAP_SETTINGS_JSON="${IAP_SETTINGS_JSON}" CLIENT_IDS="$(IFS=,; echo "${PROGRAMMATIC_CLIENT_IDS[*]}")" python3 - <<'PY' > "${IAP_SETTINGS_FILE}"
 import json, os
 doc = json.loads(os.environ["IAP_SETTINGS_JSON"])

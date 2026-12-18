@@ -19,6 +19,14 @@
 # Usage: ./scripts/setup_copilot_bindings.sh [PROJECT_ID] [REGION]
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/lib_gcp.sh
+source "${SCRIPT_DIR}/lib_gcp.sh"
+
+TMP_DIR="$(umask 077 && mktemp -d)"
+trap 'rm -rf "${TMP_DIR}"' EXIT
+CURL_AUTH_CFG="${TMP_DIR}/curl-auth.cfg"
+
 PROJECT_ID="${1:-${GOOGLE_CLOUD_PROJECT:-$(gcloud config get-value project 2>/dev/null)}}"
 REGION="${2:-${GOOGLE_CLOUD_LOCATION:-us-central1}}"
 SERVICE_NAME="${COPILOT_SERVICE_NAME:-portfolio-copilot-agent}"
@@ -120,11 +128,12 @@ done
 
 echo "==> Granting roles/aiplatform.agentContextEditor on passive GEAP ReasoningEngine"
 TOKEN="$(gcloud auth application-default print-access-token 2>/dev/null || gcloud auth print-access-token)"
+write_curl_auth_config "${TOKEN}" "${CURL_AUTH_CFG}"
 AIPLATFORM_BASE="https://${REGION}-aiplatform.googleapis.com/v1beta1/projects/${PROJECT_ID}/locations/${REGION}"
 GEAP_AGENT_ENGINE_ID="${GEAP_AGENT_ENGINE_ID:-}"
 GEAP_ENGINE_DISPLAY_NAME="${GEAP_ENGINE_DISPLAY_NAME:-portfolio-copilot-state}"
 if [[ -z "${GEAP_AGENT_ENGINE_ID}" ]]; then
-  GEAP_AGENT_ENGINE_ID="$(curl -fsS -H "Authorization: Bearer ${TOKEN}" -H "x-goog-user-project: ${PROJECT_ID}" \
+  GEAP_AGENT_ENGINE_ID="$(curl -fsS -K "${CURL_AUTH_CFG}" -H "x-goog-user-project: ${PROJECT_ID}" \
     "${AIPLATFORM_BASE}/reasoningEngines" \
     | jq -r --arg pref "${GEAP_ENGINE_DISPLAY_NAME}" '
       ([.reasoningEngines[]? | select(.displayName == $pref) | .name] +
@@ -136,7 +145,7 @@ fi
 if [[ -n "${GEAP_AGENT_ENGINE_ID}" ]]; then
   RE_IAM_BASE="${AIPLATFORM_BASE}/reasoningEngines/${GEAP_AGENT_ENGINE_ID}"
   RE_POLICY="$(curl -fsSL -X POST \
-    -H "Authorization: Bearer ${TOKEN}" \
+    -K "${CURL_AUTH_CFG}" \
     -H "x-goog-user-project: ${PROJECT_ID}" \
     -H "Content-Type: application/json" \
     "${RE_IAM_BASE}:getIamPolicy" \
@@ -159,17 +168,17 @@ print(json.dumps({"policy": policy}))
 PY
 )"
   curl -fsSL -X POST \
-    -H "Authorization: Bearer ${TOKEN}" \
+    -K "${CURL_AUTH_CFG}" \
     -H "x-goog-user-project: ${PROJECT_ID}" \
     -H "Content-Type: application/json" \
     "${RE_IAM_BASE}:setIamPolicy" \
     -d "${UPDATED_RE_POLICY}" >/dev/null
   echo "    granted roles/aiplatform.agentContextEditor on reasoningEngines/${GEAP_AGENT_ENGINE_ID}"
-  RE_DISPLAY_NAME="$(curl -fsS -H "Authorization: Bearer ${TOKEN}" -H "x-goog-user-project: ${PROJECT_ID}" \
+  RE_DISPLAY_NAME="$(curl -fsS -K "${CURL_AUTH_CFG}" -H "x-goog-user-project: ${PROJECT_ID}" \
     "${RE_IAM_BASE}" | jq -r '.displayName // empty' || true)"
   if [[ "${RE_DISPLAY_NAME}" == portfolio-copilot* ]]; then
     curl -fsSL -X PATCH \
-      -H "Authorization: Bearer ${TOKEN}" \
+      -K "${CURL_AUTH_CFG}" \
       -H "x-goog-user-project: ${PROJECT_ID}" \
       -H "Content-Type: application/json" \
       "${RE_IAM_BASE}?updateMask=labels" \
@@ -197,7 +206,7 @@ PY
 )"
     if (( TTL_SECS > 0 )); then
       curl -fsSL -X PATCH \
-        -H "Authorization: Bearer ${TOKEN}" \
+        -K "${CURL_AUTH_CFG}" \
         -H "x-goog-user-project: ${PROJECT_ID}" \
         -H "Content-Type: application/json" \
         "${RE_IAM_BASE}?updateMask=contextSpec.memoryBankConfig.ttlConfig.defaultTtl" \
@@ -269,8 +278,7 @@ if [[ "${#PROGRAMMATIC_CLIENT_IDS[@]}" -gt 0 ]]; then
     --region="${REGION}" \
     --service="${SERVICE_NAME}" \
     --format=json)"
-  IAP_SETTINGS_FILE="$(mktemp -t copilot-iap-XXXXXX.json)"
-  trap 'rm -f "${IAP_SETTINGS_FILE}"' EXIT
+  IAP_SETTINGS_FILE="${TMP_DIR}/iap-settings.json"
   IAP_SETTINGS_JSON="${IAP_SETTINGS_JSON}" CLIENT_IDS="$(IFS=,; echo "${PROGRAMMATIC_CLIENT_IDS[*]}")" python3 - <<'PY' > "${IAP_SETTINGS_FILE}"
 import json, os
 doc = json.loads(os.environ["IAP_SETTINGS_JSON"])
@@ -330,21 +338,8 @@ if [[ -z "${MCP_URN}" ]]; then
 fi
 echo "    MCP URN: ${MCP_URN}"
 
-ensure_auth_provider_labels() {
-  local provider_id="$1"
-  if [[ "${provider_id}" != portfolio-copilot* ]]; then
-    return 0
-  fi
-  if gcloud agent-identity auth-providers update "${provider_id}" \
-    --project="${PROJECT_ID}" \
-    --location="${REGION}" \
-    --update-labels="app=portfolio-copilot,appid=portfolio-copilot" \
-    --quiet >/dev/null 2>&1; then
-    echo "    ensured labels app=portfolio-copilot,appid=portfolio-copilot on authProviders/${provider_id}"
-  else
-    echo "    WARNING: could not update labels on authProviders/${provider_id}; run 'make ensure-labels' to verify." >&2
-  fi
-}
+# Agent Identity auth-providers update currently accepts --update-labels with HTTP 200
+# without persisting labels on describe, so labels are not reconciled here.
 
 MCP_AUTH_PROVIDER="${MCP_AUTH_PROVIDER:-}"
 # Use Google's canonical userinfo.email scope URL (not the shorthand "email")
@@ -359,7 +354,6 @@ if [[ -n "${MCP_AUTH_PROVIDER}" ]]; then
     --member="${AGENT_PRINCIPAL}" \
     --role="roles/agentidentity.user" \
     --quiet >/dev/null
-  ensure_auth_provider_labels "${MCP_AUTH_PROVIDER}"
   if gcloud agent-registry bindings describe "${MCP_BINDING_ID}" --project="${PROJECT_ID}" --location="${REGION}" >/dev/null 2>&1; then
     echo "==> Binding ${MCP_BINDING_ID} already exists"
   else
@@ -390,7 +384,6 @@ if [[ -n "${SPENDING_AUTH_PROVIDER}" ]]; then
       --member="${AGENT_PRINCIPAL}" \
       --role="roles/agentidentity.user" \
       --quiet >/dev/null
-    ensure_auth_provider_labels "${SPENDING_AUTH_PROVIDER}"
   fi
 
   SPENDING_MCP_URN="$(gcloud agent-registry mcp-servers list \
@@ -438,5 +431,12 @@ if gcloud kms keys describe "user-broker-credentials" \
 else
   echo "    NOTE: Cloud KMS key user-broker-credentials not found in ${REGION}; run ./scripts/setup_kms.sh ${PROJECT_ID} ${REGION} to enable optional per-user Alpaca paper execution."
 fi
+
+for LEGACY_BINDING in "${SERVICE_NAME}-bigquery" "${SERVICE_NAME}-mcp"; do
+  if gcloud agent-registry bindings describe "${LEGACY_BINDING}" --project="${PROJECT_ID}" --location="${REGION}" >/dev/null 2>&1; then
+    echo "    WARNING: legacy Agent Registry binding ${LEGACY_BINDING} still exists in ${REGION}. Once cutover is verified, delete it with:" >&2
+    echo "      gcloud agent-registry bindings delete ${LEGACY_BINDING} --project=${PROJECT_ID} --location=${REGION} --quiet" >&2
+  fi
+done
 
 echo "==> Bindings and IAM setup complete for ${SERVICE_NAME}"

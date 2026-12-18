@@ -15,6 +15,10 @@
 
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/lib_gcp.sh
+source "${SCRIPT_DIR}/lib_gcp.sh"
+
 # Usage: ./restore_skill.sh [SKILL_NAME] [PROJECT_ID] [REGION]
 #
 # Restores a skill by setting its targetState back to TARGET_STATE_ACTIVE.
@@ -48,8 +52,11 @@ if gcloud alpha agent-registry skills update --help >/dev/null 2>&1; then
     --quiet
 else
   TOKEN=$(gcloud auth print-access-token)
+  CURL_AUTH_CFG="$(umask 077 && mktemp)"
+  trap 'rm -f "${CURL_AUTH_CFG}"' EXIT
+  write_curl_auth_config "${TOKEN}" "${CURL_AUTH_CFG}"
   curl -fsS -X PATCH \
-    -H "Authorization: Bearer $TOKEN" \
+    -K "${CURL_AUTH_CFG}" \
     -H "x-goog-user-project: ${PROJECT_ID}" \
     -H "Content-Type: application/json" \
     "https://agentregistry.googleapis.com/v1/${FULL_PATH}?updateMask=targetState" \

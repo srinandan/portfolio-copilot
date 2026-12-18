@@ -5,7 +5,7 @@ This guide walks through deploying the five Cloud Run services (`portfolio-copil
 ## Prerequisites
 
 - Authenticated `gcloud` CLI targeting a GCP project inside a Google Cloud Organization (required for Cloud Run SPIFFE Agent Identity).
-- Go 1.25+ matching `go.mod`.
+- Go 1.27.5+ matching `go.mod`.
 - Node.js 24+ and `npm` for the Vue 3 SPA.
 - Local utilities: `jq`, `envsubst` (`gettext`), and `python3`.
 - Base agent runtime images published to Artifact Registry in your project from [`srinandan/agent-harness`](https://github.com/srinandan/agent-harness).
@@ -36,7 +36,7 @@ make load-testdata
 A single dual-mode Go binary (`cmd/mcp-server`) runs as two isolated private Cloud Run services (`--no-allow-unauthenticated`; see [ADR-0042](../docs/adr/0042-domain-scoped-mcp-servers-and-bq-obo.md)):
 
 - `portfolio-copilot-advisory-mcp` (`advisory` mode, 6 tools) runs under `portfolio-copilot-advisory-sa` (`portfolio_copilot_advisory_fs` conditioned on `(default)`, `portfolio_copilot_trace_writer`, and `secretAccessor` on `REVIEWER_SCOPE_HMAC_KEY`).
-- `portfolio-copilot-spending-mcp` (`spending` mode, 4 tools) runs under `portfolio-copilot-spending-sa` (`portfolio_copilot_bq_job` project-level, `portfolio_copilot_bq_meta` dataset-level, `portfolio_copilot_trace_writer`; zero Firestore roles, zero `REVIEWER_SCOPE_HMAC_KEY`, zero BigQuery Row Access Policy). It enforces strict 3LO OBO (`bigquery.readonly`) and rejects headless callers.
+- `portfolio-copilot-spending-mcp` (`spending` mode, 4 tools) runs under `portfolio-copilot-spending-sa` (`portfolio_copilot_bq_job` project-level, `portfolio_copilot_bq_meta` dataset-level, `portfolio_copilot_bq_table_reader` table-level on `checking_transactions`, `portfolio_copilot_trace_writer`; zero Firestore roles, zero `REVIEWER_SCOPE_HMAC_KEY`, zero BigQuery Row Access Policy). It enforces strict 3LO OBO (`bigquery.readonly`) and rejects headless callers.
 
 ```bash
 # Deploy both private Cloud Run MCP servers with OAuth client-ID pinning
@@ -160,6 +160,10 @@ gcloud agent-identity auth-providers create "${PROVIDER_ID}" \
   --three-legged-oauth-enable-pkce
 rm -f "${FLAGS_FILE}"; trap - EXIT
 ```
+
+> **Cross-org OAuth note:** If the GCP project belongs to a different organization than the end user's Workspace account, Workspace App Access Control may allow sign-in scopes (`openid`, `userinfo.email`) while blocking `https://www.googleapis.com/auth/bigquery.readonly` with `Error 400: access_not_configured`. In that case, create a second `AuthProvider` (`SPENDING_AUTH_PROVIDER`) backed by an internal OAuth 2.0 Web Client in the user's Workspace organization (or have the Workspace admin trust the existing client), ensure `bigquery.readonly` is listed under **Google Auth Platform -> Data Access**, and pass `SPENDING_OBO_ALLOWED_CLIENT_IDS` when deploying `portfolio-copilot-spending-mcp`.
+>
+> **Labels note:** The Agent Identity API currently accepts `--update-labels` on `authProviders` without persisting `labels` on `describe`, so `scripts/ensure_labels.sh` (`make audit-labels`) excludes them.
 
 ## 6. IAM and Registry Bindings
 
