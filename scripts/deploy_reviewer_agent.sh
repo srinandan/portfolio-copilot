@@ -31,7 +31,7 @@ REGION="${2:-${GOOGLE_CLOUD_LOCATION:-us-central1}}"
 SERVICE_NAME="${REVIEWER_SERVICE_NAME:-portfolio-copilot-reviewer-agent}"
 AR_REPO="${AR_REPO:-portfolio-copilot}"
 HARNESS_AR_REPO="${HARNESS_AR_REPO:-agent-harness}"
-HARNESS_TAG="${HARNESS_TAG:-v0.9.9}"
+HARNESS_TAG="${HARNESS_TAG:-v0.9.10}"
 COMMIT_SHA="${_COMMIT_SHA:-$(git rev-parse --short HEAD 2>/dev/null || echo local)}"
 
 HARNESS_MODEL="${HARNESS_MODEL:-gemini-4-hydrogen-medium}"

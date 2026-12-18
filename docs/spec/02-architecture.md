@@ -72,6 +72,7 @@ Each service runs under its own least-privilege identity ([ADR-0011](../adr/0011
 - **`portfolio-copilot-spending-sa`:** Holds only project-level custom role `portfolio_copilot_bq_job` (`bigquery.jobs.create`), dataset-scoped custom role `portfolio_copilot_bq_meta` (`bigquery.datasets.get`), table-scoped custom role `portfolio_copilot_bq_table_reader` (`bigquery.tables.get`, `bigquery.tables.getData` on `checking_transactions`), and custom role `portfolio_copilot_trace_writer` (`cloudtrace.traces.patch`). It has zero Firestore roles, zero `REVIEWER_SCOPE_HMAC_KEY` access, and no BigQuery Row Access Policy on `checking_transactions` (it sees 0 rows during `dryRun`).
 - **`portfolio-copilot-agent` SPIFFE Agent Identity:** Holds Agent Registry viewer, scoped GEAP context editor, Model Armor user, telemetry writer, `roles/run.invoker` on `portfolio-copilot-advisory-mcp` and `portfolio-copilot-spending-mcp`, and `roles/agentidentity.user` on `portfolio-copilot-google-3lo`.
 - **`portfolio-copilot-reviewer-agent` SPIFFE Agent Identity:** Holds Agent Registry viewer, scoped GEAP context editor, Model Armor user, telemetry writer, and `roles/run.invoker` on `portfolio-copilot-advisory-mcp`. It has no BigQuery, write, or brokerage access.
+- **`portfolio-copilot-gchat-sa` (optional):** Dedicated runtime identity for `portfolio-copilot-gchat`. Holds `roles/telemetry.writer`, `roles/logging.logWriter`, `roles/serviceusage.serviceUsageConsumer`, IAP `httpsResourceAccessor` (`programmaticClients`) on `portfolio-copilot-agent`, and (when `GCHAT_USER_ASSERTION_MODE=sa_jwt`) resource-level `roles/iam.serviceAccountTokenCreator` on itself to mint short-lived per-user assertions.
 - **`portfolio-copilot-seed-sa`:** Zero-privilege service account identity that owns seeded test fixtures in Firestore and BigQuery (`scripts/load_test_data.sh`), demonstrating that service-account-owned data remains invisible to human IAP callers.
 
 ## Streaming and OAuth Flow
@@ -80,7 +81,7 @@ The Go BFF (`frontend/server/a2a.go`) invokes `portfolio-copilot-agent` over A2A
 
 - **Progress events (`kind: "progress"`):** Advisory stage updates rendered by `AnalysisProgress.vue` during tool execution. They carry no governance authority.
 - **3LO consent (`kind: "auth_required"`):** When Auth Manager requires user consent, `frontend/server/a2a.go` caches the pending consent metadata server-side and emits a structured authorization prompt. After Google sign-in redirects to `/auth/callback`, `frontend/server/auth_callback.go` confirms via a CSRF-protected form, calls `POST /v1/auth/finalize` as `portfolio-copilot-frontend-sa`, and redirects to `/?auth_finalized=1` so the UI automatically resumes the pending prompt.
-- **Distributed tracing:** `frontend/src/services/tracing.ts` and `otelhttp` propagate W3C `traceparent` headers across browser spans, `portfolio-copilot-frontend`, both Cloud Run agents, and `portfolio-copilot-advisory-mcp` into Cloud Trace.
+- **Distributed tracing:** `frontend/src/services/tracing.ts`, `otelhttp`, and the optional `portfolio-copilot-gchat` adapter propagate W3C `traceparent` headers across browser/Chat spans, `portfolio-copilot-frontend`, both Cloud Run agents, and `portfolio-copilot-advisory-mcp` into Cloud Trace.
 
 ## Governance Flow
 
