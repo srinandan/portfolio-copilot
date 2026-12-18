@@ -23,9 +23,9 @@ PROJECT_ID="${1:-${GOOGLE_CLOUD_PROJECT:-$(gcloud config get-value project 2>/de
 REGION="${2:-${GOOGLE_CLOUD_LOCATION:-us-central1}}"
 SERVICE_NAME="${COPILOT_SERVICE_NAME:-portfolio-copilot-agent}"
 MCP_SERVICE_NAME="${MCP_SERVICE_NAME:-portfolio-copilot-advisory-mcp}"
+SPENDING_MCP_SERVICE_NAME="${SPENDING_MCP_SERVICE_NAME:-portfolio-copilot-spending-mcp}"
 FRONTEND_SA="${FRONTEND_SA:-portfolio-copilot-frontend-sa@${PROJECT_ID}.iam.gserviceaccount.com}"
 SMOKE_SA="${SMOKE_SA:-agent-harness-smoke@${PROJECT_ID}.iam.gserviceaccount.com}"
-BQ_AUTH_PROVIDER="${BQ_AUTH_PROVIDER:-}"
 WORKSPACE_PERSISTENCE_ENABLED="${WORKSPACE_PERSISTENCE_ENABLED:-true}"
 WORKSPACE_FIRESTORE_DATABASE="${WORKSPACE_FIRESTORE_DATABASE:-agent-workspaces}"
 MEMORY_BANK_TTL="${MEMORY_BANK_TTL:-1440h}"
@@ -219,6 +219,18 @@ gcloud run services add-iam-policy-binding "${MCP_SERVICE_NAME}" \
   --role="roles/run.invoker" \
   --quiet >/dev/null
 
+if gcloud run services describe "${SPENDING_MCP_SERVICE_NAME}" --project="${PROJECT_ID}" --region="${REGION}" >/dev/null 2>&1; then
+  echo "==> Granting roles/run.invoker on ${SPENDING_MCP_SERVICE_NAME} to ${SERVICE_NAME}"
+  gcloud run services add-iam-policy-binding "${SPENDING_MCP_SERVICE_NAME}" \
+    --project="${PROJECT_ID}" \
+    --region="${REGION}" \
+    --member="${AGENT_PRINCIPAL}" \
+    --role="roles/run.invoker" \
+    --quiet >/dev/null
+else
+  echo "    WARNING: Cloud Run service ${SPENDING_MCP_SERVICE_NAME} not found in ${REGION}; run 'make deploy-spending-mcp' and re-run this script to grant roles/run.invoker." >&2
+fi
+
 echo "==> Granting roles/run.invoker on ${SERVICE_NAME} to IAP service agent"
 IAP_SERVICE_AGENT="service-${PROJECT_NUMBER}@gcp-sa-iap.iam.gserviceaccount.com"
 gcloud beta services identity create --service=iap.googleapis.com --project="${PROJECT_ID}" >/dev/null 2>&1 || true
@@ -366,39 +378,48 @@ else
   echo "==> Skipping Agent Registry binding ${MCP_BINDING_ID} (Agent Registry CreateBinding requires --auth-provider-binding; set MCP_AUTH_PROVIDER=<provider-id> or configure STATIC_MCP_CONFIG with cloud_run_iam:true)"
 fi
 
-if [[ -n "${BQ_AUTH_PROVIDER}" ]]; then
-  echo "==> Granting roles/agentidentity.user on ${BQ_AUTH_PROVIDER} and binding BigQuery OneMCP"
-  gcloud agent-identity auth-providers add-iam-policy-binding "${BQ_AUTH_PROVIDER}" \
-    --project="${PROJECT_ID}" \
-    --location="${REGION}" \
-    --member="${AGENT_PRINCIPAL}" \
-    --role="roles/agentidentity.user" \
-    --quiet >/dev/null
-  if [[ "${BQ_AUTH_PROVIDER}" != "${MCP_AUTH_PROVIDER}" ]]; then
-    ensure_auth_provider_labels "${BQ_AUTH_PROVIDER}"
-  fi
-
-  BQ_URN="$(gcloud agent-registry mcp-servers list \
-    --project="${PROJECT_ID}" \
-    --location=global \
-    --filter='displayName="bigquery.googleapis.com"' \
-    --format='value(mcpServerId)' \
-    --limit=1)"
-  BQ_BINDING_ID="${SERVICE_NAME}-bigquery"
-  if gcloud agent-registry bindings describe "${BQ_BINDING_ID}" --project="${PROJECT_ID}" --location="${REGION}" >/dev/null 2>&1; then
-    echo "==> Binding ${BQ_BINDING_ID} already exists"
-  else
-    gcloud agent-registry bindings create "${BQ_BINDING_ID}" \
+SPENDING_AUTH_PROVIDER="${SPENDING_AUTH_PROVIDER:-${MCP_AUTH_PROVIDER}}"
+SPENDING_AUTH_SCOPES="${SPENDING_AUTH_SCOPES:-openid,https://www.googleapis.com/auth/userinfo.email,https://www.googleapis.com/auth/bigquery.readonly}"
+SPENDING_BINDING_ID="${SERVICE_NAME}-spending"
+if [[ -n "${SPENDING_AUTH_PROVIDER}" ]]; then
+  if [[ "${SPENDING_AUTH_PROVIDER}" != "${MCP_AUTH_PROVIDER}" ]]; then
+    echo "==> Granting roles/agentidentity.user on ${SPENDING_AUTH_PROVIDER}"
+    gcloud agent-identity auth-providers add-iam-policy-binding "${SPENDING_AUTH_PROVIDER}" \
       --project="${PROJECT_ID}" \
       --location="${REGION}" \
-      --display-name="Portfolio Copilot Agent to BigQuery OneMCP (3LO)" \
+      --member="${AGENT_PRINCIPAL}" \
+      --role="roles/agentidentity.user" \
+      --quiet >/dev/null
+    ensure_auth_provider_labels "${SPENDING_AUTH_PROVIDER}"
+  fi
+
+  SPENDING_MCP_URN="$(gcloud agent-registry mcp-servers list \
+    --project="${PROJECT_ID}" \
+    --location="${REGION}" \
+    --filter="mcpServerId:services:${SPENDING_MCP_SERVICE_NAME}" \
+    --format='value(mcpServerId)' \
+    --limit=1)"
+  if [[ -z "${SPENDING_MCP_URN}" ]]; then
+    SPENDING_MCP_URN="urn:mcp:projects-${PROJECT_NUMBER}:projects:${PROJECT_NUMBER}:locations:${REGION}:agentregistry:services:${SPENDING_MCP_SERVICE_NAME}"
+  fi
+  echo "    Spending MCP URN: ${SPENDING_MCP_URN}"
+
+  if gcloud agent-registry bindings describe "${SPENDING_BINDING_ID}" --project="${PROJECT_ID}" --location="${REGION}" >/dev/null 2>&1; then
+    echo "==> Binding ${SPENDING_BINDING_ID} already exists"
+  else
+    echo "==> Creating Agent Registry binding ${SPENDING_BINDING_ID}"
+    gcloud agent-registry bindings create "${SPENDING_BINDING_ID}" \
+      --project="${PROJECT_ID}" \
+      --location="${REGION}" \
+      --display-name="Portfolio Copilot Agent to Spending MCP (3LO OBO)" \
+      --description="Binds ${SERVICE_NAME} to private Cloud Run MCP ${SPENDING_MCP_SERVICE_NAME} (Cloud Run IAM + Auth Manager 3LO OBO with bigquery.readonly)" \
       --source-identifier="${SOURCE_AGENT_URN}" \
-      --target-identifier="${BQ_URN}" \
-      --auth-provider-binding="projects/${PROJECT_ID}/locations/${REGION}/authProviders/${BQ_AUTH_PROVIDER}" \
-      --auth-provider-binding-scopes="https://www.googleapis.com/auth/bigquery.readonly"
+      --target-identifier="${SPENDING_MCP_URN}" \
+      --auth-provider-binding="projects/${PROJECT_ID}/locations/${REGION}/authProviders/${SPENDING_AUTH_PROVIDER}" \
+      --auth-provider-binding-scopes="${SPENDING_AUTH_SCOPES}"
   fi
 else
-  echo "==> Skipping BigQuery OneMCP 3LO binding (set BQ_AUTH_PROVIDER=<provider-id> once OAuth 2.0 Web Client is configured)"
+  echo "==> Skipping Agent Registry binding ${SPENDING_BINDING_ID} (set SPENDING_AUTH_PROVIDER or MCP_AUTH_PROVIDER=<provider-id>)"
 fi
 
 echo "==> Granting Cloud KMS encrypt/decrypt access on user-broker-credentials to ${FRONTEND_SA}"

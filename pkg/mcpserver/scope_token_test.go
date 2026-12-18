@@ -320,7 +320,7 @@ func TestServer_ScopeTokenHeaderOnlyAndToolAllowlist(t *testing.T) {
 			args map[string]any
 		}{
 			{"analyze_equity", map[string]any{"ticker": "AAPL"}},
-			{"calculate_spending_metrics", map[string]any{"total_income_usd": 10000, "total_outflow_usd": 6000}},
+			{"assess_suitability", map[string]any{"user_id": "demo_user", "ticker": "AAPL"}},
 		} {
 			w := postRPC("tools/call", map[string]any{"name": tc.name, "arguments": tc.args}, map[string]string{
 				"Authorization": "Bearer obo-demo-user",

@@ -27,7 +27,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -348,33 +347,20 @@ func (s *Server) computeSpendingReportFromBQ(ctx context.Context, userID string)
 		return nil
 	}
 
-	var totalIncome, totalOutflow float64
-	catTotals := make(map[string]float64)
-	months := make(map[string]struct{})
-
+	txns := make([]finance.SpendingTransaction, 0, len(rows))
 	for _, row := range rows {
-		amt := toFloat64(row["amount"])
-		cat := strings.ToLower(strings.TrimSpace(fmt.Sprint(row["normalized_category"])))
-		if dateStr := fmt.Sprint(row["transaction_date"]); len(dateStr) >= 7 {
-			months[dateStr[:7]] = struct{}{}
+		var dateStr, cat string
+		if v := row["transaction_date"]; v != nil {
+			dateStr = fmt.Sprint(v)
 		}
-		if amt > 0 || cat == "income" {
-			if amt > 0 {
-				totalIncome += amt
-			}
-		} else if amt < 0 {
-			spend := -amt
-			totalOutflow += spend
-			if cat == "" || cat == "<nil>" {
-				cat = "other"
-			}
-			catTotals[cat] += spend
+		if v := row["normalized_category"]; v != nil {
+			cat = fmt.Sprint(v)
 		}
-	}
-
-	monthCount := float64(len(months))
-	if monthCount < 1 {
-		monthCount = 1
+		txns = append(txns, finance.SpendingTransaction{
+			TransactionDate:    dateStr,
+			Amount:             toFloat64(row["amount"]),
+			NormalizedCategory: cat,
+		})
 	}
 
 	var cashUSD float64
@@ -384,38 +370,20 @@ func (s *Server) computeSpendingReportFromBQ(ctx context.Context, userID string)
 		}
 	}
 
-	avgMonthlyExpense := totalOutflow / monthCount
-	breakdown := make([]contracts.CategorySpending, 0, len(catTotals))
-	for cat, amt := range catTotals {
-		pct := 0.0
-		if totalOutflow > 0 {
-			pct = (amt / totalOutflow) * 100
-		}
-		monthlyAvg := amt / monthCount
-		breakdown = append(breakdown, contracts.CategorySpending{
-			Category:          cat,
-			AmountUSD:         amt,
-			PercentOfTotal:    pct,
-			MonthlyAverageUSD: &monthlyAvg,
-		})
-	}
-	sort.Slice(breakdown, func(i, j int) bool {
-		return breakdown[i].AmountUSD > breakdown[j].AmountUSD
-	})
-
-	reserveMonths := finance.CalculateReserveMonths(cashUSD, avgMonthlyExpense)
-	if avgMonthlyExpense <= 0 {
-		reserveMonths = 0
+	summary := finance.SummarizeSpending(txns, &cashUSD)
+	reserveMonths := 0.0
+	if summary.ReserveMonths != nil {
+		reserveMonths = *summary.ReserveMonths
 	}
 
 	return &contracts.SpendingReport{
 		UserID:            userID,
-		TotalIncomeUSD:    totalIncome,
-		TotalOutflowUSD:   totalOutflow,
-		SavingsRate:       finance.CalculateSavingsRate(totalIncome, totalOutflow),
+		TotalIncomeUSD:    summary.TotalIncomeUSD,
+		TotalOutflowUSD:   summary.TotalOutflowUSD,
+		SavingsRate:       summary.SavingsRate,
 		ReserveMonths:     reserveMonths,
-		CategoryBreakdown: breakdown,
-		Anomalies:         []contracts.SpendingAnomaly{},
+		CategoryBreakdown: summary.CategoryBreakdown,
+		Anomalies:         summary.Anomalies,
 	}
 }
 

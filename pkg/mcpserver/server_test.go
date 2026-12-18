@@ -182,8 +182,8 @@ func callToolAndDecode(t *testing.T, handler http.Handler, name string, args map
 func TestToolSpec_CompactAndFlatForAgentRegistry(t *testing.T) {
 	srv := New(Dependencies{Store: newFakeReadStore()})
 	spec := srv.ToolSpec()
-	if len(spec.Tools) != 7 {
-		t.Fatalf("expected 7 read-only tools, got %d", len(spec.Tools))
+	if len(spec.Tools) != 6 {
+		t.Fatalf("expected 6 read-only advisory tools, got %d", len(spec.Tools))
 	}
 	b, err := json.Marshal(spec)
 	if err != nil {
@@ -204,7 +204,7 @@ func TestMCPProtocolLifecycleAndHealth(t *testing.T) {
 	// Health
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/health", nil))
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"read_only":true`) {
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"read_only":true`) || !strings.Contains(w.Body.String(), `"mode":"advisory"`) {
 		t.Fatalf("unexpected /health: %d %s", w.Code, w.Body.String())
 	}
 
@@ -285,17 +285,12 @@ func TestMCPReadOnlyTools(t *testing.T) {
 		}
 	})
 
-	t.Run("calculate_spending_metrics", func(t *testing.T) {
-		tc, out := callToolAndDecode(t, h, "calculate_spending_metrics", map[string]any{
-			"total_income_usd":             10000,
-			"total_outflow_usd":            6000,
-			"cash_usd":                     15000,
-			"average_monthly_expenses_usd": 3000,
-			"current_month_spend_usd":      500,
-			"trailing_3mo_avg_usd":         300,
+	t.Run("calculate_spending_metrics is not exposed in advisory mode", func(t *testing.T) {
+		tc, _ := callToolAndDecode(t, h, "calculate_spending_metrics", map[string]any{
+			"total_income_usd": 10000, "total_outflow_usd": 6000,
 		})
-		if tc.IsError || out["is_anomalous"] != true || out["savings_rate"] != 0.4 || out["reserve_months"] != 5.0 {
-			t.Fatalf("unexpected spending metrics: %+v", tc)
+		if !tc.IsError || !strings.Contains(tc.Content[0].Text, "unknown tool") {
+			t.Fatalf("expected unknown tool error in advisory mode, got %+v", tc)
 		}
 	})
 
@@ -355,14 +350,6 @@ func TestMCPReadOnlyTools(t *testing.T) {
 		})
 		if !tcSide.IsError {
 			t.Fatal("expected error for invalid side")
-		}
-
-		// zero expenses spending metrics (avoids +Inf JSON marshal failure)
-		tcInf, outInf := callToolAndDecode(t, h, "calculate_spending_metrics", map[string]any{
-			"cash_usd": 5000, "average_monthly_expenses_usd": 0,
-		})
-		if tcInf.IsError || outInf["reserve_months"] != nil {
-			t.Fatalf("expected nil reserve_months for zero expenses, got %+v", tcInf)
 		}
 
 		// invalid JSON body and invalid tools/call params

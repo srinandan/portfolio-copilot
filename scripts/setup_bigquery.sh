@@ -22,7 +22,7 @@ if [ -z "$PROJECT_ID" ]; then
   PROJECT_ID=$(gcloud config get-value project)
 fi
 
-DATASET_NAME="portfolio_copilot"
+DATASET_NAME="${BIGQUERY_DATASET:-portfolio_copilot}"
 TABLE_NAMES=("checking_transactions")
 
 echo "Setting up BigQuery in project $PROJECT_ID..."
@@ -69,6 +69,14 @@ for TABLE_NAME in "${TABLE_NAMES[@]}"; do
        GRANT TO (\"serviceAccount:${FRONTEND_SA}\")
        FILTER USING (TRUE);"
   fi
+  # Intentionally do NOT grant a Row Access Policy to portfolio-copilot-spending-sa:
+  # it uses dryRun only (0 rows visible), while real queries execute as the end user's
+  # 3LO OBO identity under user_self_access (SESSION_USER()).
 done
+
+DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
+if [ -f "${DIR}/setup_mcp_sa.sh" ]; then
+  BIGQUERY_DATASET="${DATASET_NAME}" bash "${DIR}/setup_mcp_sa.sh" "$PROJECT_ID" --grant-dataset-only
+fi
 
 echo "BigQuery setup complete."

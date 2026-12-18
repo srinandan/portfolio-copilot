@@ -24,12 +24,14 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
+	"portfolio-copilot/pkg/bigquery"
 	"portfolio-copilot/pkg/market"
 	"portfolio-copilot/pkg/mcpserver"
 	"portfolio-copilot/pkg/store"
@@ -37,10 +39,17 @@ import (
 
 func main() {
 	printToolSpec := flag.Bool("print-tool-spec", false, "Print the MCP tools/list JSON spec for Agent Registry registration and exit")
+	modeFlag := flag.String("mode", firstNonEmpty(os.Getenv("MCP_MODE"), string(mcpserver.ModeAdvisory)), "MCP server mode: advisory or spending")
 	flag.Parse()
 
+	mode, err := mcpserver.ParseMode(*modeFlag)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%v\n", err)
+		os.Exit(1)
+	}
+
 	if *printToolSpec {
-		srv := mcpserver.New(mcpserver.Dependencies{})
+		srv := mcpserver.New(mcpserver.Dependencies{Mode: mode})
 		b, err := json.Marshal(srv.ToolSpec())
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "marshal tool spec: %v\n", err)
@@ -53,8 +62,8 @@ func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(logger)
 
-	if err := validateMCPAuthConfig(os.Getenv); err != nil {
-		slog.Error("invalid MCP auth configuration", "error", err)
+	if err := validateMCPAuthConfig(os.Getenv, mode); err != nil {
+		slog.Error("invalid MCP auth configuration", "mode", mode, "error", err)
 		os.Exit(1)
 	}
 
@@ -68,22 +77,52 @@ func main() {
 	ctx := context.Background()
 	var readStore mcpserver.ReadStore
 	var closeStore func() error
+	var spendingService mcpserver.SpendingQuerier
+	var fundamentals market.FundamentalsProvider
+	var quotes market.QuoteProvider
 
-	projectID := firstNonEmpty(os.Getenv("FIRESTORE_PROJECT_ID"), os.Getenv("GOOGLE_CLOUD_PROJECT"), os.Getenv("PROJECT_ID"))
-	if projectID != "" {
-		if os.Getenv("PROJECT_ID") == "" {
-			_ = os.Setenv("PROJECT_ID", projectID)
-		}
-		client, err := store.NewClient(ctx)
-		if err != nil {
-			slog.Warn("failed to initialize Firestore client; store-backed tools will return errors", "error", err)
+	if mode == mcpserver.ModeAdvisory {
+		projectID := firstNonEmpty(os.Getenv("FIRESTORE_PROJECT_ID"), os.Getenv("GOOGLE_CLOUD_PROJECT"), os.Getenv("PROJECT_ID"))
+		if projectID != "" {
+			if os.Getenv("PROJECT_ID") == "" {
+				_ = os.Setenv("PROJECT_ID", projectID)
+			}
+			client, err := store.NewClient(ctx)
+			if err != nil {
+				slog.Warn("failed to initialize Firestore client; store-backed tools will return errors", "error", err)
+			} else {
+				readStore = client
+				closeStore = client.Close
+				slog.Info("connected to read-only Firestore store", "project_id", projectID)
+			}
 		} else {
-			readStore = client
-			closeStore = client.Close
-			slog.Info("connected to read-only Firestore store", "project_id", projectID)
+			slog.Warn("no PROJECT_ID configured; running without Firestore")
 		}
+
+		allowMockFallback := allowMCPMockFallback(os.Getenv)
+		if strings.TrimSpace(os.Getenv("SEC_EDGAR_USER_AGENT")) != "" {
+			edgar := market.NewEdgarFundamentalsProvider(market.NewSECEdgarClient(market.SECEdgarConfig{}))
+			fundamentals = market.NewCachedFundamentalsProvider(edgar, market.NewInMemoryTTLCache(market.DefaultCacheTTL, nil))
+			slog.Info("configured cached SEC EDGAR fundamentals provider")
+		} else {
+			fundamentals = market.NewMockFundamentalsProvider(nil)
+			slog.Info("no SEC_EDGAR_USER_AGENT set; using MockFundamentalsProvider")
+		}
+		quotes = market.NewAlpacaQuoteClient(market.AlpacaQuoteConfig{AllowMockFallback: allowMockFallback})
 	} else {
-		slog.Warn("no PROJECT_ID configured; running without Firestore")
+		bqProjectID := firstNonEmpty(os.Getenv("BIGQUERY_PROJECT_ID"), os.Getenv("GOOGLE_CLOUD_PROJECT"), os.Getenv("PROJECT_ID"))
+		bqDataset := firstNonEmpty(os.Getenv("BIGQUERY_DATASET"), bigquery.DefaultDataset)
+		if bqProjectID != "" {
+			oboClient, err := bigquery.NewOBOClient(ctx, bqProjectID, bqDataset)
+			if err != nil {
+				slog.Warn("failed to initialize BigQuery OBO client; spending tools will return errors", "error", err)
+			} else {
+				spendingService = oboClient
+				slog.Info("configured BigQuery OBO client", "project_id", bqProjectID, "dataset", bqDataset)
+			}
+		} else {
+			slog.Warn("no BIGQUERY_PROJECT_ID configured; running without BigQuery OBO client")
+		}
 	}
 	if closeStore != nil {
 		defer func() {
@@ -94,22 +133,13 @@ func main() {
 	}
 
 	enforceOBO := strings.EqualFold(strings.TrimSpace(os.Getenv("ENFORCE_OBO_AUTH")), "true")
-	allowMockFallback := allowMCPMockFallback(os.Getenv)
-
-	var fundamentals market.FundamentalsProvider
-	if strings.TrimSpace(os.Getenv("SEC_EDGAR_USER_AGENT")) != "" {
-		edgar := market.NewEdgarFundamentalsProvider(market.NewSECEdgarClient(market.SECEdgarConfig{}))
-		fundamentals = market.NewCachedFundamentalsProvider(edgar, market.NewInMemoryTTLCache(market.DefaultCacheTTL, nil))
-		slog.Info("configured cached SEC EDGAR fundamentals provider")
-	} else {
-		fundamentals = market.NewMockFundamentalsProvider(nil)
-		slog.Info("no SEC_EDGAR_USER_AGENT set; using MockFundamentalsProvider")
+	if mode == mcpserver.ModeSpending {
+		enforceOBO = true
 	}
-	quotes := market.NewAlpacaQuoteClient(market.AlpacaQuoteConfig{AllowMockFallback: allowMockFallback})
 
-	allowHeadless := !strings.EqualFold(strings.TrimSpace(os.Getenv("ALLOW_HEADLESS_IAM_CALLERS")), "false")
+	allowHeadless := mode == mcpserver.ModeAdvisory && !strings.EqualFold(strings.TrimSpace(os.Getenv("ALLOW_HEADLESS_IAM_CALLERS")), "false")
 	allowedClientIDs := parseCSVEnv(os.Getenv("OBO_ALLOWED_CLIENT_IDS"))
-	requiredScopes := parseCSVEnv(os.Getenv("OBO_REQUIRED_SCOPES"))
+	requiredScopes := resolveRequiredOBOScopes(os.Getenv, mode)
 	if enforceOBO && len(allowedClientIDs) == 0 && strings.TrimSpace(os.Getenv("K_SERVICE")) != "" {
 		slog.Warn("OBO_ALLOWED_CLIENT_IDS is unset on Cloud Run; aud/azp client pinning is disabled until configured")
 	}
@@ -120,22 +150,30 @@ func main() {
 			RequiredScopes:   requiredScopes,
 		})
 	}
-	scopeSecret := []byte(strings.TrimSpace(os.Getenv("REVIEWER_SCOPE_HMAC_KEY")))
-	allowedHeadless := parseCSVEnv(os.Getenv("ALLOWED_HEADLESS_IAM_SUBJECTS"))
+	var scopeSecret []byte
+	var allowedHeadless []string
 	var headlessVerifier mcpserver.HeadlessCallerVerifier
-	if len(allowedHeadless) > 0 {
-		headlessVerifier = mcpserver.NewGoogleOIDCVerifier(os.Getenv("MCP_OIDC_AUDIENCE"))
+	if mode == mcpserver.ModeAdvisory {
+		scopeSecret = []byte(strings.TrimSpace(os.Getenv("REVIEWER_SCOPE_HMAC_KEY")))
+		allowedHeadless = parseCSVEnv(os.Getenv("ALLOWED_HEADLESS_IAM_SUBJECTS"))
+		if len(allowedHeadless) > 0 {
+			headlessVerifier = mcpserver.NewGoogleOIDCVerifier(os.Getenv("MCP_OIDC_AUDIENCE"))
+		}
 	}
 	slog.Info("configured MCP OBO identity enforcement",
+		"mode", mode,
 		"enforce_obo_auth", enforceOBO,
 		"allow_headless_iam_callers", allowHeadless,
 		"reviewer_scope_enforced", len(scopeSecret) > 0,
 		"allowed_headless_subjects_count", len(allowedHeadless),
 		"obo_allowed_client_ids_count", len(allowedClientIDs),
+		"obo_required_scopes_count", len(requiredScopes),
 	)
 
 	srv := mcpserver.New(mcpserver.Dependencies{
+		Mode:                    mode,
 		Store:                   readStore,
+		SpendingService:         spendingService,
 		Fundamentals:            fundamentals,
 		Quotes:                  quotes,
 		EnforceOBOAuth:          enforceOBO,
@@ -159,7 +197,7 @@ func main() {
 
 	errCh := make(chan error, 1)
 	go func() {
-		slog.Info("starting portfolio-copilot-advisory-mcp server", "addr", httpSrv.Addr, "read_only", true)
+		slog.Info("starting MCP server", "mode", mode, "addr", httpSrv.Addr, "read_only", true)
 		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
@@ -173,7 +211,7 @@ func main() {
 		slog.Error("server exited with error", "error", err)
 		os.Exit(1)
 	case sig := <-sigCh:
-		slog.Info("shutting down portfolio-copilot-advisory-mcp", "signal", sig.String())
+		slog.Info("shutting down MCP server", "mode", mode, "signal", sig.String())
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if err := httpSrv.Shutdown(shutdownCtx); err != nil {
@@ -183,9 +221,29 @@ func main() {
 	}
 }
 
-func validateMCPAuthConfig(getenv func(string) string) error {
-	if strings.TrimSpace(getenv("K_SERVICE")) != "" && !strings.EqualFold(strings.TrimSpace(getenv("ENFORCE_OBO_AUTH")), "true") {
+func resolveRequiredOBOScopes(getenv func(string) string, mode mcpserver.Mode) []string {
+	scopes := parseCSVEnv(getenv("OBO_REQUIRED_SCOPES"))
+	if len(scopes) == 0 && mode == mcpserver.ModeSpending {
+		return mcpserver.DefaultRequiredSpendingOBOScopes()
+	}
+	return scopes
+}
+
+func validateMCPAuthConfig(getenv func(string) string, mode mcpserver.Mode) error {
+	if strings.TrimSpace(getenv("K_SERVICE")) == "" {
+		return nil
+	}
+	if !strings.EqualFold(strings.TrimSpace(getenv("ENFORCE_OBO_AUTH")), "true") {
 		return fmt.Errorf("refusing to start on Cloud Run: ENFORCE_OBO_AUTH must be set to true")
+	}
+	if mode == mcpserver.ModeSpending {
+		if strings.EqualFold(strings.TrimSpace(getenv("ALLOW_HEADLESS_IAM_CALLERS")), "true") {
+			return fmt.Errorf("refusing to start spending MCP on Cloud Run: ALLOW_HEADLESS_IAM_CALLERS must not be true")
+		}
+		scopes := resolveRequiredOBOScopes(getenv, mode)
+		if !slices.Contains(scopes, mcpserver.BigQueryReadOnlyScope) {
+			return fmt.Errorf("refusing to start spending MCP on Cloud Run: OBO_REQUIRED_SCOPES must include %s", mcpserver.BigQueryReadOnlyScope)
+		}
 	}
 	return nil
 }

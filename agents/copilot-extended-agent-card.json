@@ -16,7 +16,7 @@
     {
       "id": "spending-analysis",
       "name": "Spending Analysis",
-      "description": "Synthesizes spending categories, savings rate, and cash reserve estimates from user-scoped transaction facts using read-only deterministic tools and governed SQL analytics.",
+      "description": "Synthesizes spending categories, savings rate, and cash reserve estimates from user-scoped checking_transactions via portfolio-copilot-spending-mcp (BigQuery 3LO OBO with Row Access Policies, deterministic spending tools, and dryRun-validated GoogleSQL analytics).",
       "tags": ["finance", "spending", "budget", "cash-flow", "read-only"],
       "examples": [
         "Summarize my spending categories and savings rate for the last quarter."

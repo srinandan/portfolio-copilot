@@ -40,6 +40,9 @@ const (
 	maxTokenCacheEntries      = 1000
 	maxTokenInfoBodyBytes     = 16 * 1024
 	maxTokenInfoErrorBytes    = 512
+
+	// BigQueryReadOnlyScope is required on verified 3LO bearer tokens in ModeSpending.
+	BigQueryReadOnlyScope = "https://www.googleapis.com/auth/bigquery.readonly"
 )
 
 // CallerPrincipal represents the verified end-user identity extracted from a
@@ -56,6 +59,7 @@ type TokenVerifier interface {
 }
 
 type callerPrincipalContextKey struct{}
+type callerAccessTokenContextKey struct{}
 
 func withCallerPrincipal(ctx context.Context, p CallerPrincipal) context.Context {
 	return context.WithValue(ctx, callerPrincipalContextKey{}, p)
@@ -64,6 +68,15 @@ func withCallerPrincipal(ctx context.Context, p CallerPrincipal) context.Context
 func callerPrincipalFromContext(ctx context.Context) (CallerPrincipal, bool) {
 	p, ok := ctx.Value(callerPrincipalContextKey{}).(CallerPrincipal)
 	return p, ok && p.Sub != ""
+}
+
+func withCallerAccessToken(ctx context.Context, accessToken string) context.Context {
+	return context.WithValue(ctx, callerAccessTokenContextKey{}, strings.TrimSpace(accessToken))
+}
+
+func callerAccessTokenFromContext(ctx context.Context) (string, bool) {
+	tok, ok := ctx.Value(callerAccessTokenContextKey{}).(string)
+	return tok, ok && tok != ""
 }
 
 type cachedPrincipal struct {
@@ -75,6 +88,12 @@ type cachedPrincipal struct {
 // 3LO access tokens accepted by GoogleTokenInfoVerifier.
 func DefaultRequiredOBOScopes() []string {
 	return []string{"openid", "https://www.googleapis.com/auth/userinfo.email"}
+}
+
+// DefaultRequiredSpendingOBOScopes returns the default OAuth scopes required on
+// Google 3LO access tokens accepted by the spending MCP server.
+func DefaultRequiredSpendingOBOScopes() []string {
+	return append(DefaultRequiredOBOScopes(), BigQueryReadOnlyScope)
 }
 
 // TokenInfoVerifierConfig configures GoogleTokenInfoVerifier.

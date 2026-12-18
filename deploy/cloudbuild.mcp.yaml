@@ -17,8 +17,15 @@ substitutions:
   _REGION: us-central1
   _SERVICE: portfolio-copilot-advisory-mcp
   _AR_REPO: portfolio-copilot
+  _MCP_MODE: advisory
+  _SERVICE_ACCOUNT: ""
+  _ALLOW_HEADLESS_IAM_CALLERS: "true"
   _SEC_EDGAR_USER_AGENT: ""
   _OBO_ALLOWED_CLIENT_IDS: ""
+  _OBO_REQUIRED_SCOPES: ""
+  _MOUNT_REVIEWER_SECRET: "true"
+  _BIGQUERY_DATASET: portfolio_copilot
+  _COMPONENT: advisory-mcp
 
 steps:
   # 1. Pull previous image for layer caching
@@ -59,27 +66,44 @@ steps:
   - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
     entrypoint: 'bash'
     env:
+      - 'MCP_MODE=${_MCP_MODE}'
+      - 'SERVICE_ACCOUNT=${_SERVICE_ACCOUNT}'
+      - 'ALLOW_HEADLESS_IAM_CALLERS=${_ALLOW_HEADLESS_IAM_CALLERS}'
       - 'SEC_EDGAR_USER_AGENT=${_SEC_EDGAR_USER_AGENT}'
       - 'OBO_ALLOWED_CLIENT_IDS=${_OBO_ALLOWED_CLIENT_IDS}'
+      - 'OBO_REQUIRED_SCOPES=${_OBO_REQUIRED_SCOPES}'
+      - 'MOUNT_REVIEWER_SECRET=${_MOUNT_REVIEWER_SECRET}'
+      - 'BIGQUERY_DATASET=${_BIGQUERY_DATASET}'
     args:
       - '-c'
       - |
         set -euo pipefail
+        if [[ -z "$${SERVICE_ACCOUNT:-}" ]]; then
+          SERVICE_ACCOUNT="portfolio-copilot-advisory-sa@${PROJECT_ID}.iam.gserviceaccount.com"
+        fi
         # Use ^|^ as the gcloud --set-env-vars delimiter so comma-separated values
-        # (such as OBO_ALLOWED_CLIENT_IDS) are preserved as a single env var.
-        ENV_VARS="^|^PROJECT_ID=${PROJECT_ID}|FIRESTORE_PROJECT_ID=${PROJECT_ID}|GOOGLE_CLOUD_PROJECT=${PROJECT_ID}|OTEL_SERVICE_NAME=${_SERVICE}|ENFORCE_OBO_AUTH=true|ALLOW_HEADLESS_IAM_CALLERS=true"
+        # (such as OBO_ALLOWED_CLIENT_IDS and OBO_REQUIRED_SCOPES) stay a single env var.
+        ENV_VARS="^|^MCP_MODE=$${MCP_MODE}|PROJECT_ID=${PROJECT_ID}|GOOGLE_CLOUD_PROJECT=${PROJECT_ID}|OTEL_SERVICE_NAME=${_SERVICE}|ENFORCE_OBO_AUTH=true|ALLOW_HEADLESS_IAM_CALLERS=$${ALLOW_HEADLESS_IAM_CALLERS}"
+        if [[ "$${MCP_MODE}" == "spending" ]]; then
+          ENV_VARS="$${ENV_VARS}|BIGQUERY_PROJECT_ID=${PROJECT_ID}|BIGQUERY_DATASET=$${BIGQUERY_DATASET}"
+        else
+          ENV_VARS="$${ENV_VARS}|FIRESTORE_PROJECT_ID=${PROJECT_ID}"
+        fi
         if [[ -n "$${SEC_EDGAR_USER_AGENT:-}" ]]; then
           ENV_VARS="$${ENV_VARS}|SEC_EDGAR_USER_AGENT=$${SEC_EDGAR_USER_AGENT}"
         fi
         if [[ -n "$${OBO_ALLOWED_CLIENT_IDS:-}" ]]; then
           ENV_VARS="$${ENV_VARS}|OBO_ALLOWED_CLIENT_IDS=$${OBO_ALLOWED_CLIENT_IDS}"
         fi
+        if [[ -n "$${OBO_REQUIRED_SCOPES:-}" ]]; then
+          ENV_VARS="$${ENV_VARS}|OBO_REQUIRED_SCOPES=$${OBO_REQUIRED_SCOPES}"
+        fi
         DEPLOY_ARGS=(
           run deploy "${_SERVICE}"
           --image="${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_AR_REPO}/${_SERVICE}:${_COMMIT_SHA}"
           --region="${_REGION}"
-          --service-account="portfolio-copilot-advisory-sa@${PROJECT_ID}.iam.gserviceaccount.com"
-          --labels="app=portfolio-copilot,appid=portfolio-copilot,component=advisory-mcp,commit=${_COMMIT_SHA}"
+          --service-account="$${SERVICE_ACCOUNT}"
+          --labels="app=portfolio-copilot,appid=portfolio-copilot,component=${_COMPONENT},commit=${_COMMIT_SHA}"
           --no-allow-unauthenticated
           --min-instances=0
           --max=1
@@ -88,15 +112,19 @@ steps:
           --set-env-vars="$${ENV_VARS}"
           --quiet
         )
-        # Fail the build if REVIEWER_SCOPE_HMAC_KEY is missing: Cloud Run GFE strips
-        # X-Serverless-Authorization before reaching the container, so the BFF-signed
-        # HMAC scope_token is mandatory to scope headless Reviewer MCP calls (issue #421).
-        if ! gcloud secrets describe REVIEWER_SCOPE_HMAC_KEY --project="${PROJECT_ID}" >/dev/null 2>&1; then
-          echo "ERROR: REVIEWER_SCOPE_HMAC_KEY secret is required in Secret Manager; run ./scripts/setup_secrets.sh ${PROJECT_ID}" >&2
-          exit 1
+        if [[ "$${MOUNT_REVIEWER_SECRET}" == "true" ]]; then
+          # Fail the build if REVIEWER_SCOPE_HMAC_KEY is missing: Cloud Run GFE strips
+          # X-Serverless-Authorization before reaching the container, so the BFF-signed
+          # HMAC scope_token is mandatory to scope headless Reviewer MCP calls (issue #421).
+          if ! gcloud secrets describe REVIEWER_SCOPE_HMAC_KEY --project="${PROJECT_ID}" >/dev/null 2>&1; then
+            echo "ERROR: REVIEWER_SCOPE_HMAC_KEY secret is required in Secret Manager; run ./scripts/setup_secrets.sh ${PROJECT_ID}" >&2
+            exit 1
+          fi
+          echo "Mounting REVIEWER_SCOPE_HMAC_KEY from Secret Manager for scoped headless Reviewer calls"
+          DEPLOY_ARGS+=(--set-secrets="REVIEWER_SCOPE_HMAC_KEY=REVIEWER_SCOPE_HMAC_KEY:latest")
+        else
+          echo "Skipping REVIEWER_SCOPE_HMAC_KEY mount (_MOUNT_REVIEWER_SECRET=$${MOUNT_REVIEWER_SECRET})"
         fi
-        echo "Mounting REVIEWER_SCOPE_HMAC_KEY from Secret Manager for scoped headless Reviewer calls"
-        DEPLOY_ARGS+=(--set-secrets="REVIEWER_SCOPE_HMAC_KEY=REVIEWER_SCOPE_HMAC_KEY:latest")
         gcloud "$${DEPLOY_ARGS[@]}"
 
 images:
