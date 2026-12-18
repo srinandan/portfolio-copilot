@@ -1,6 +1,6 @@
 # Architecture
 
-Portfolio Copilot runs as four least-privilege Cloud Run services backed by Agent Registry, Agent Identity Auth Manager, GEAP Sessions, Model Armor, Firestore, and BigQuery. See [ADR-0034](../adr/0034-agent-harness-cloud-run-and-go-core.md), [ADR-0035](../adr/0035-readonly-mcp-and-oauth-3lo-bindings.md), [ADR-0036](../adr/0036-two-agent-a2a-streaming-and-go-hitl-gate.md), [ADR-0037](../adr/0037-copilot-first-chat-workspace-and-iap-identity.md), [ADR-0038](../adr/0038-iap-per-user-isolation-obo-mcp-and-bq-rls.md), and [ADR-0039](../adr/0039-adversarial-logged-in-user-hardening-and-reviewer-scope-tokens.md) for the governing design decisions. The historical Python ADK and Agent Runtime stack is archived on branch `agent-runtime` (tag `v0.5-agent-runtime-archive`).
+Portfolio Copilot runs as five least-privilege Cloud Run services backed by Agent Registry, Agent Identity Auth Manager, GEAP Sessions, Model Armor, Firestore, and BigQuery. See [ADR-0034](../adr/0034-agent-harness-cloud-run-and-go-core.md), [ADR-0035](../adr/0035-readonly-mcp-and-oauth-3lo-bindings.md), [ADR-0036](../adr/0036-two-agent-a2a-streaming-and-go-hitl-gate.md), [ADR-0037](../adr/0037-copilot-first-chat-workspace-and-iap-identity.md), [ADR-0038](../adr/0038-iap-per-user-isolation-obo-mcp-and-bq-rls.md), [ADR-0039](../adr/0039-adversarial-logged-in-user-hardening-and-reviewer-scope-tokens.md), and [ADR-0042](../adr/0042-domain-scoped-mcp-servers-and-bq-obo.md) for the governing design decisions. The historical Python ADK and Agent Runtime stack is archived on branch `agent-runtime` (tag `v0.5-agent-runtime-archive`).
 
 ## Stack Summary
 
@@ -10,8 +10,8 @@ Portfolio Copilot runs as four least-privilege Cloud Run services backed by Agen
 | Copilot agent | `portfolio-copilot-agent` (`agents/copilot.md`), dynamic Agent Registry skill discovery, and Agent Registry Bindings with Auth Manager 3LO. | [0004](../adr/0004-dynamic-planning-over-fixed-pipeline.md), [0034](../adr/0034-agent-harness-cloud-run-and-go-core.md), [0035](../adr/0035-readonly-mcp-and-oauth-3lo-bindings.md) |
 | Reviewer agent | `portfolio-copilot-reviewer-agent` (`agents/reviewer.md`), separate read-only Cloud Run A2A service with Cloud Run IAM plus BFF-signed short-lived `scope_token` access to `portfolio-copilot-advisory-mcp`. | [0036](../adr/0036-two-agent-a2a-streaming-and-go-hitl-gate.md), [0039](../adr/0039-adversarial-logged-in-user-hardening-and-reviewer-scope-tokens.md) |
 | Governance and HITL | Independent reviewer A2A plus fail-closed Go IPS rule engine (`pkg/finance.CheckAllRules`), server-side quote recomputation, persisted Reviewer verdict enforcement, transactional Go BFF HITL gate (`frontend/server/hitl.go`), Alpaca paper executor, and Model Armor guardrails. | [0025](../adr/0025-model-armor-floor-settings.md), [0036](../adr/0036-two-agent-a2a-streaming-and-go-hitl-gate.md), [0039](../adr/0039-adversarial-logged-in-user-hardening-and-reviewer-scope-tokens.md) |
-| Financial math and MCP | Shared Go packages (`pkg/finance`, `pkg/market`, `pkg/alpaca`), exposed read-only to agents via `portfolio-copilot-advisory-mcp`. | [0034](../adr/0034-agent-harness-cloud-run-and-go-core.md), [0035](../adr/0035-readonly-mcp-and-oauth-3lo-bindings.md) |
-| Analytical data | BigQuery (`portfolio_copilot.checking_transactions`) with `user_email` Row-Level Access Policies (`SESSION_USER()`), Go CSV streaming inserter (`pkg/bigquery`), and BigQuery OneMCP. | [0002](../adr/0002-bigquery-plus-firestore-split.md), [0029](../adr/0029-bigquery-sql-scoping-and-hardening.md), [0035](../adr/0035-readonly-mcp-and-oauth-3lo-bindings.md), [0038](../adr/0038-iap-per-user-isolation-obo-mcp-and-bq-rls.md) |
+| Financial math and MCP | Shared Go packages (`pkg/finance`, `pkg/market`, `pkg/alpaca`), exposed read-only via dual-mode `cmd/mcp-server`: advisory MCP (`portfolio-copilot-advisory-mcp`, 6 tools) and spending MCP (`portfolio-copilot-spending-mcp`, 4 tools). | [0034](../adr/0034-agent-harness-cloud-run-and-go-core.md), [0035](../adr/0035-readonly-mcp-and-oauth-3lo-bindings.md), [0042](../adr/0042-domain-scoped-mcp-servers-and-bq-obo.md) |
+| Analytical data | BigQuery (`portfolio_copilot.checking_transactions`) with `user_email` Row-Level Access Policies (`SESSION_USER()`), Go CSV streaming inserter (`pkg/bigquery`), and `portfolio-copilot-spending-mcp` (SA `dryRun` + user 3LO OBO `jobs.query`). | [0002](../adr/0002-bigquery-plus-firestore-split.md), [0029](../adr/0029-bigquery-sql-scoping-and-hardening.md), [0038](../adr/0038-iap-per-user-isolation-obo-mcp-and-bq-rls.md), [0042](../adr/0042-domain-scoped-mcp-servers-and-bq-obo.md) |
 | Transactional data | Firestore (IPS, holdings, liabilities, profiles, W-2s, proposed actions, audit log) via `pkg/store` (read/write in BFF, read-only in MCP). | [0002](../adr/0002-bigquery-plus-firestore-split.md), [0035](../adr/0035-readonly-mcp-and-oauth-3lo-bindings.md) |
 | Market fundamentals | Go `pkg/market` SEC EDGAR XBRL client, TTL cache, and Alpaca paper quote provider. | [0028](../adr/0028-equity-research-and-suitability-advisory-analysis.md), [0034](../adr/0034-agent-harness-cloud-run-and-go-core.md) |
 | Session state and memory | Passive GEAP ReasoningEngine Sessions and Memory Bank with scoped `roles/aiplatform.agentContextEditor`. | [0034](../adr/0034-agent-harness-cloud-run-and-go-core.md), [0036](../adr/0036-two-agent-a2a-streaming-and-go-hitl-gate.md) |
@@ -34,8 +34,8 @@ flowchart TD
     BFF["portfolio-copilot-frontend (Go BFF on Cloud Run)"]
     Copilot["portfolio-copilot-agent (Cloud Run, IAP)"]
     Reviewer["portfolio-copilot-reviewer-agent (Cloud Run, IAP)"]
-    MCP["portfolio-copilot-advisory-mcp (Go MCP, Read-Only)"]
-    BQOneMCP["BigQuery OneMCP (Optional 3LO)"]
+    MCP["portfolio-copilot-advisory-mcp (Go MCP, Advisory RO)"]
+    SpendingMCP["portfolio-copilot-spending-mcp (Go MCP, Spending RO)"]
     Registry[("Agent Registry (Skills and Bindings)")]
     AuthMgr[("Auth Manager (3LO PKCE)")]
     Firestore[("Cloud Firestore")]
@@ -55,11 +55,12 @@ flowchart TD
     Copilot <-->|"Dynamic Skill Discovery"| Registry
     Copilot <-->|"3LO Token Vault"| AuthMgr
     Copilot -->|"3LO OBO + Cloud Run IAM"| MCP
-    Copilot -.->|"3LO OBO"| BQOneMCP
+    Copilot -->|"3LO OBO (bigquery.readonly) + Cloud Run IAM"| SpendingMCP
     Reviewer -->|"Cloud Run IAM + Signed scope_token"| MCP
     Copilot <--> ModelArmor
     Reviewer <--> ModelArmor
     MCP -->|"Viewer-Only Reads"| Firestore
+    SpendingMCP -->|"SA dryRun + User 3LO jobs.query"| BigQuery
 ```
 
 ## Deployment Identities
@@ -68,7 +69,8 @@ Each service runs under its own least-privilege identity ([ADR-0011](../adr/0011
 
 - **`portfolio-copilot-frontend-sa`:** Holds Firestore read/write access, BigQuery reader/inserter access, Document AI user access, Secret Manager access to Alpaca paper keys and `REVIEWER_SCOPE_HMAC_KEY` (to mint 5-minute user-scoped Reviewer MCP tokens), and IAP `httpsResourceAccessor` (`programmaticClients`) to invoke both agent services.
 - **`portfolio-copilot-advisory-sa`:** Holds only `roles/datastore.viewer`, `roles/cloudtrace.agent`, and Secret Manager access to `REVIEWER_SCOPE_HMAC_KEY` (to verify BFF-minted headless Reviewer scope tokens). It has no write permissions, no BigQuery roles, and no Alpaca secrets.
-- **`portfolio-copilot-agent` SPIFFE Agent Identity:** Holds Agent Registry viewer, scoped GEAP context editor, Model Armor user, telemetry writer, `roles/run.invoker` on `portfolio-copilot-advisory-mcp`, and `roles/agentidentity.user` on `portfolio-copilot-google-3lo`.
+- **`portfolio-copilot-spending-sa`:** Holds only project-level custom role `portfolio_copilot_bq_job` (`bigquery.jobs.create`), dataset-scoped custom role `portfolio_copilot_bq_meta` (`bigquery.datasets.get`, `bigquery.tables.get`, `bigquery.tables.getData`), and `roles/cloudtrace.agent`. It has zero Firestore roles, zero `REVIEWER_SCOPE_HMAC_KEY` access, and no BigQuery Row Access Policy on `checking_transactions` (it sees 0 rows during `dryRun`).
+- **`portfolio-copilot-agent` SPIFFE Agent Identity:** Holds Agent Registry viewer, scoped GEAP context editor, Model Armor user, telemetry writer, `roles/run.invoker` on `portfolio-copilot-advisory-mcp` and `portfolio-copilot-spending-mcp`, and `roles/agentidentity.user` on `portfolio-copilot-google-3lo`.
 - **`portfolio-copilot-reviewer-agent` SPIFFE Agent Identity:** Holds Agent Registry viewer, scoped GEAP context editor, Model Armor user, telemetry writer, and `roles/run.invoker` on `portfolio-copilot-advisory-mcp`. It has no BigQuery, write, or brokerage access.
 - **`portfolio-copilot-seed-sa`:** Zero-privilege service account identity that owns seeded test fixtures in Firestore and BigQuery (`scripts/load_test_data.sh`), demonstrating that service-account-owned data remains invisible to human IAP callers.
 

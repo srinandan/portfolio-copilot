@@ -37,23 +37,23 @@ echo "========================================"
 
 DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 
-echo "--- 1. Setting up Secret Manager ---"
-bash "$DIR/setup_secrets.sh" "$PROJECT_ID"
-
-echo "--- 2. Setting up BigQuery ---"
-bash "$DIR/setup_bigquery.sh" "$PROJECT_ID"
-
-echo "--- 3. Setting up Firestore ---"
-bash "$DIR/setup_firestore.sh" "$PROJECT_ID" "$REGION"
-
-echo "--- 4. Setting up Cloud Run ---"
+echo "--- 1. Setting up Cloud Run (creates portfolio-copilot-frontend-sa) ---"
 bash "$DIR/setup_cloudrun.sh" "$PROJECT_ID" "$REGION"
 
-echo "--- 5. Setting up Cloud KMS (Optional BYO Alpaca Credential Encryption) ---"
-bash "$DIR/setup_kms.sh" "$PROJECT_ID" "$REGION"
-
-echo "--- 6. Setting up MCP Service Account ---"
+echo "--- 2. Setting up MCP Service Accounts & Custom IAM Roles ---"
 bash "$DIR/setup_mcp_sa.sh" "$PROJECT_ID"
+
+echo "--- 3. Setting up Secret Manager ---"
+bash "$DIR/setup_secrets.sh" "$PROJECT_ID"
+
+echo "--- 4. Setting up BigQuery ---"
+bash "$DIR/setup_bigquery.sh" "$PROJECT_ID"
+
+echo "--- 5. Setting up Firestore ---"
+bash "$DIR/setup_firestore.sh" "$PROJECT_ID" "$REGION"
+
+echo "--- 6. Setting up Cloud KMS (Optional BYO Alpaca Credential Encryption) ---"
+bash "$DIR/setup_kms.sh" "$PROJECT_ID" "$REGION"
 
 echo "--- 7. Setting up Document AI ---"
 bash "$DIR/setup_documentai.sh" "$PROJECT_ID" "${DOCUMENT_AI_LOCATION:-us}"

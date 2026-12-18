@@ -13,28 +13,43 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Registers (or updates) the deployed portfolio-copilot-advisory-mcp Cloud Run service in
+# Registers (or updates) a deployed Portfolio Copilot MCP Cloud Run service in
 # Agent Registry using `gcloud agent-registry services create` with the live
 # `--mcp-server-spec-type=tool-spec` JSON generated directly from cmd/mcp-server.
 #
 # Note:
 # - We intentionally do NOT use Cloud Run `--functional-type=MCP_SERVER`, because
 #   that model does not introspect Cloud Run to populate the MCP tool schema.
-# - BigQuery MCP (`https://bigquery.googleapis.com/mcp`) is already registered in
-#   Agent Registry via OneMCP and does not need manual registration here; go
-#   directly to Agent Identity Auth Manager + Agent Registry Bindings for BigQuery.
 #
-# Usage: ./scripts/register_mcp.sh [PROJECT_ID] [REGION] [SERVICE_NAME]
+# Usage: ./scripts/register_mcp.sh [PROJECT_ID] [REGION] [SERVICE_NAME] [MODE=advisory|spending]
 set -euo pipefail
 
 PROJECT_ID="${1:-${GOOGLE_CLOUD_PROJECT:-$(gcloud config get-value project 2>/dev/null)}}"
 REGION="${2:-${GOOGLE_CLOUD_LOCATION:-us-central1}}"
-SERVICE_NAME="${3:-portfolio-copilot-advisory-mcp}"
+SERVICE_NAME="${3:-}"
+MODE="${4:-advisory}"
 
 if [[ -z "${PROJECT_ID}" ]]; then
-  echo "Usage: $0 <PROJECT_ID> [REGION] [SERVICE_NAME]" >&2
+  echo "Usage: $0 <PROJECT_ID> [REGION] [SERVICE_NAME] [MODE=advisory|spending]" >&2
   exit 1
 fi
+
+case "${MODE}" in
+  advisory)
+    SERVICE_NAME="${SERVICE_NAME:-portfolio-copilot-advisory-mcp}"
+    DISPLAY_NAME="Portfolio Copilot Advisory MCP"
+    DESCRIPTION="Read-only portfolio snapshot, drift calculation, compliant rebalance drafting, DCF equity valuation, IPS suitability, and IPS compliance rule checks."
+    ;;
+  spending)
+    SERVICE_NAME="${SERVICE_NAME:-portfolio-copilot-spending-mcp}"
+    DISPLAY_NAME="Portfolio Copilot Spending MCP"
+    DESCRIPTION="Read-only spending summary, checking transactions, deterministic spending metrics, and dryRun-validated GoogleSQL analytics via BigQuery 3LO OBO and Row Access Policies."
+    ;;
+  *)
+    echo "ERROR: MODE must be 'advisory' or 'spending' (got '${MODE}')." >&2
+    exit 1
+    ;;
+esac
 
 MCP_BASE_URL="$(gcloud run services describe "${SERVICE_NAME}" \
   --project="${PROJECT_ID}" \
@@ -46,19 +61,17 @@ if [[ -z "${MCP_BASE_URL}" ]]; then
 fi
 MCP_ENDPOINT="${MCP_BASE_URL%/}/mcp"
 
-echo "==> Generating canonical MCP tool spec from cmd/mcp-server"
-TOOL_SPEC="$(go run ./cmd/mcp-server --print-tool-spec)"
+echo "==> Generating canonical MCP tool spec from cmd/mcp-server (--mode=${MODE})"
+TOOL_SPEC="$(go run ./cmd/mcp-server --mode="${MODE}" --print-tool-spec)"
 SPEC_BYTES="${#TOOL_SPEC}"
-if (( SPEC_BYTES >= 153600 )); then
-  echo "ERROR: Tool spec is ${SPEC_BYTES} bytes, exceeding Agent Registry's 150KB limit." >&2
+if (( SPEC_BYTES >= 10240 )); then
+  echo "ERROR: Tool spec is ${SPEC_BYTES} bytes, exceeding Agent Registry's 10KB (10240-byte) limit." >&2
   exit 1
 fi
-echo "    Tool spec size: ${SPEC_BYTES} bytes (< 153600 limit)"
+echo "    Tool spec size: ${SPEC_BYTES} bytes (< 10240 limit)"
 echo "    MCP endpoint:   ${MCP_ENDPOINT}"
 
 INTERFACES="protocolBinding=jsonrpc,url=${MCP_ENDPOINT}"
-DISPLAY_NAME="Portfolio Copilot Advisory MCP"
-DESCRIPTION="Read-only portfolio snapshot, drift calculation, compliant rebalance drafting, DCF equity valuation, IPS suitability, spending metrics, and IPS compliance rule checks."
 
 if gcloud agent-registry services describe "${SERVICE_NAME}" \
   --project="${PROJECT_ID}" \

@@ -8,7 +8,7 @@ Portfolio Copilot is a personal finance and investment governance reference impl
 
 > **Archive branch:** The legacy Python ADK, Agent Runtime, and Managed Agents implementation lives on branch `agent-runtime` (tag `v0.5-agent-runtime-archive`). Do not re-introduce Python orchestrator or Agent Runtime code on `main`.
 
-Read [`docs/spec/00-overview.md`](docs/spec/00-overview.md) and [ADR-0034](docs/adr/0034-agent-harness-cloud-run-and-go-core.md), [ADR-0035](docs/adr/0035-readonly-mcp-and-oauth-3lo-bindings.md), [ADR-0036](docs/adr/0036-two-agent-a2a-streaming-and-go-hitl-gate.md), [ADR-0038](docs/adr/0038-iap-per-user-isolation-obo-mcp-and-bq-rls.md), [ADR-0039](docs/adr/0039-adversarial-logged-in-user-hardening-and-reviewer-scope-tokens.md), [ADR-0040](docs/adr/0040-byo-alpaca-paper-keys-and-optional-execution.md), and [ADR-0041](docs/adr/0041-agent-harness-v09-structured-outputs.md) before making architectural changes.
+Read [`docs/spec/00-overview.md`](docs/spec/00-overview.md) and [ADR-0034](docs/adr/0034-agent-harness-cloud-run-and-go-core.md), [ADR-0035](docs/adr/0035-readonly-mcp-and-oauth-3lo-bindings.md), [ADR-0036](docs/adr/0036-two-agent-a2a-streaming-and-go-hitl-gate.md), [ADR-0038](docs/adr/0038-iap-per-user-isolation-obo-mcp-and-bq-rls.md), [ADR-0039](docs/adr/0039-adversarial-logged-in-user-hardening-and-reviewer-scope-tokens.md), [ADR-0040](docs/adr/0040-byo-alpaca-paper-keys-and-optional-execution.md), [ADR-0041](docs/adr/0041-agent-harness-v09-structured-outputs.md), and [ADR-0042](docs/adr/0042-domain-scoped-mcp-servers-and-bq-obo.md) before making architectural changes.
 
 ## Skills Directories
 
@@ -19,7 +19,7 @@ Read [`docs/spec/00-overview.md`](docs/spec/00-overview.md) and [ADR-0034](docs/
 
 ```text
 agents/            Declarative Markdown profiles and A2A v1.0 Agent Card templates for unmodified agent-harness
-cmd/mcp-server/    Read-only Go Cloud Run MCP server binary (portfolio-copilot-advisory-mcp)
+cmd/mcp-server/    Dual-mode read-only Go Cloud Run MCP server binary (advisory + spending)
 deploy/            Thin Dockerfiles, Cloud Build configs, and Cloud Run Knative service templates
 docs/{spec,adr}/   Spec-driven design and ADRs (read 0034-0036 for current architecture)
 skills/            8 runtime skills registered in Agent Registry (global)
@@ -79,11 +79,13 @@ cd frontend && npm run build
 Use root `Makefile` targets rather than ad-hoc `gcloud` commands:
 
 ```bash
-# Deploy full stack (MCP server, copilot agent, reviewer agent, frontend)
+# Deploy full stack (advisory & spending MCP servers, copilot agent, reviewer agent, frontend)
 make deploy
 
 # Individual services
 make deploy-mcp
+make deploy-advisory-mcp
+make deploy-spending-mcp
 make deploy-copilot-agent
 make deploy-reviewer-agent
 make deploy-gchat
@@ -92,6 +94,8 @@ make deploy-frontend
 
 # Agent Registry, IAM, IAP, and Auth Manager bindings
 make register-mcp
+make register-advisory-mcp
+make register-spending-mcp
 make register-skills
 make bind-copilot-agent
 make bind-reviewer-agent

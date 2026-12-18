@@ -166,9 +166,9 @@ than starting over, if practical.
 
 ## Tools / permissions required
 
-- **Agent Harness MCP execution (`portfolio_copilot_advisory_mcp` + `bigquery` OneMCP):**
-  - Call `get_portfolio_snapshot` to inspect any existing active IPS, holdings, liabilities, and profile before interviewing the user.
-  - Optionally query `checking_transactions` via `bigquery` OneMCP (`execute_sql_readonly`) and call `calculate_spending_metrics` to ground liquidity reserve recommendations.
+- **Agent Harness MCP execution (`portfolio_copilot_advisory_mcp` + `portfolio_copilot_spending_mcp`):**
+  - Call `get_portfolio_snapshot` on `portfolio_copilot_advisory_mcp` to inspect any existing active IPS, holdings (including `cash_usd`), liabilities, and profile before interviewing the user.
+  - Optionally call `get_spending_summary` (passing `cash_usd`) and `calculate_spending_metrics` on `portfolio_copilot_spending_mcp` to ground savings rate and liquidity reserve recommendations using the caller's 3LO OBO `checking_transactions` history.
   - Direct IPS persistence is owned by the trusted Go control plane (`POST /api/onboarding` in `frontend/server`) once the user confirms their policy.
 - **No** trade-execution tools, no Alpaca access, and no direct Firestore write access from the agent.
 

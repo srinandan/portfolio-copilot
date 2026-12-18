@@ -17,53 +17,102 @@ package main
 import (
 	"reflect"
 	"testing"
+
+	"portfolio-copilot/pkg/mcpserver"
 )
 
 func TestValidateMCPAuthConfig(t *testing.T) {
 	cases := []struct {
 		name    string
+		mode    mcpserver.Mode
 		env     map[string]string
 		wantErr bool
 	}{
 		{
 			name:    "local dev without ENFORCE_OBO_AUTH passes",
+			mode:    mcpserver.ModeAdvisory,
 			env:     map[string]string{},
 			wantErr: false,
 		},
 		{
 			name:    "local dev with ENFORCE_OBO_AUTH=false passes",
+			mode:    mcpserver.ModeAdvisory,
 			env:     map[string]string{"ENFORCE_OBO_AUTH": "false"},
 			wantErr: false,
 		},
 		{
 			name:    "Cloud Run with ENFORCE_OBO_AUTH unset fails",
+			mode:    mcpserver.ModeAdvisory,
 			env:     map[string]string{"K_SERVICE": "portfolio-copilot-advisory-mcp"},
 			wantErr: true,
 		},
 		{
 			name:    "Cloud Run with ENFORCE_OBO_AUTH=false fails",
+			mode:    mcpserver.ModeAdvisory,
 			env:     map[string]string{"K_SERVICE": "portfolio-copilot-advisory-mcp", "ENFORCE_OBO_AUTH": "false"},
 			wantErr: true,
 		},
 		{
 			name:    "Cloud Run with ENFORCE_OBO_AUTH=true passes",
+			mode:    mcpserver.ModeAdvisory,
 			env:     map[string]string{"K_SERVICE": "portfolio-copilot-advisory-mcp", "ENFORCE_OBO_AUTH": "true"},
 			wantErr: false,
 		},
 		{
 			name:    "Cloud Run with ENFORCE_OBO_AUTH=TRUE passes",
+			mode:    mcpserver.ModeAdvisory,
 			env:     map[string]string{"K_SERVICE": "portfolio-copilot-advisory-mcp", "ENFORCE_OBO_AUTH": "TRUE"},
 			wantErr: false,
+		},
+		{
+			name:    "spending Cloud Run with default scopes and headless false passes",
+			mode:    mcpserver.ModeSpending,
+			env:     map[string]string{"K_SERVICE": "portfolio-copilot-spending-mcp", "ENFORCE_OBO_AUTH": "true", "ALLOW_HEADLESS_IAM_CALLERS": "false"},
+			wantErr: false,
+		},
+		{
+			name:    "spending Cloud Run with ALLOW_HEADLESS_IAM_CALLERS=true fails",
+			mode:    mcpserver.ModeSpending,
+			env:     map[string]string{"K_SERVICE": "portfolio-copilot-spending-mcp", "ENFORCE_OBO_AUTH": "true", "ALLOW_HEADLESS_IAM_CALLERS": "true"},
+			wantErr: true,
+		},
+		{
+			name:    "spending Cloud Run with custom scopes missing bigquery.readonly fails",
+			mode:    mcpserver.ModeSpending,
+			env:     map[string]string{"K_SERVICE": "portfolio-copilot-spending-mcp", "ENFORCE_OBO_AUTH": "true", "OBO_REQUIRED_SCOPES": "openid,https://www.googleapis.com/auth/userinfo.email"},
+			wantErr: true,
+		},
+		{
+			name:    "spending Cloud Run with custom scopes including bigquery.readonly passes",
+			mode:    mcpserver.ModeSpending,
+			env:     map[string]string{"K_SERVICE": "portfolio-copilot-spending-mcp", "ENFORCE_OBO_AUTH": "true", "OBO_REQUIRED_SCOPES": "openid,https://www.googleapis.com/auth/userinfo.email,https://www.googleapis.com/auth/bigquery.readonly"},
+			wantErr: false,
+		},
+		{
+			name:    "spending Cloud Run without ENFORCE_OBO_AUTH fails",
+			mode:    mcpserver.ModeSpending,
+			env:     map[string]string{"K_SERVICE": "portfolio-copilot-spending-mcp"},
+			wantErr: true,
 		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := validateMCPAuthConfig(func(k string) string { return tc.env[k] })
+			err := validateMCPAuthConfig(func(k string) string { return tc.env[k] }, tc.mode)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("validateMCPAuthConfig() err = %v, wantErr = %v", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestResolveRequiredOBOScopes(t *testing.T) {
+	if got := resolveRequiredOBOScopes(func(string) string { return "" }, mcpserver.ModeAdvisory); got != nil {
+		t.Fatalf("advisory default scopes = %v, want nil", got)
+	}
+	wantSpending := mcpserver.DefaultRequiredSpendingOBOScopes()
+	if got := resolveRequiredOBOScopes(func(string) string { return "" }, mcpserver.ModeSpending); !reflect.DeepEqual(got, wantSpending) {
+		t.Fatalf("spending default scopes = %v, want %v", got, wantSpending)
 	}
 }
 

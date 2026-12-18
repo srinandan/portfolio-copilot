@@ -1,6 +1,6 @@
 # Install and Deployment Guide
 
-This guide walks through deploying the four Cloud Run services (`portfolio-copilot-advisory-mcp`, `portfolio-copilot-agent`, `portfolio-copilot-reviewer-agent`, `portfolio-copilot-frontend`), registering skills and MCP tools in Agent Registry, configuring 3LO OAuth with Agent Identity Auth Manager, and running the stack locally.
+This guide walks through deploying the five Cloud Run services (`portfolio-copilot-advisory-mcp`, `portfolio-copilot-spending-mcp`, `portfolio-copilot-agent`, `portfolio-copilot-reviewer-agent`, `portfolio-copilot-frontend`), registering skills and MCP tools in Agent Registry, configuring 3LO OAuth with Agent Identity Auth Manager, and running the stack locally.
 
 ## Prerequisites
 
@@ -31,20 +31,22 @@ make load-testdata
 
 > **Optional Alpaca Paper Trading:** Alpaca is **not** required to deploy or run Portfolio Copilot. Portfolio analysis, drift checks, spending insights, IPS review, and trade drafting work without any Alpaca configuration. Users who want to execute approved paper trades can optionally paste their own Alpaca Paper API key in **Profile -> Brokerage** (`/profile?tab=brokerage`), where the Go BFF verifies it against `paper-api.alpaca.markets/v2/account`, encrypts it with Cloud KMS (bound to `user_id` AAD), and stores the base64 ciphertext in Firestore. If no user connects an Alpaca key, Cloud KMS is never called.
 
-## 2. Read-Only MCP Server
+## 2. Read-Only MCP Servers
 
-`portfolio-copilot-advisory-mcp` runs under `portfolio-copilot-advisory-sa` (`roles/datastore.viewer`, `roles/cloudtrace.agent`, and `secretAccessor` on `REVIEWER_SCOPE_HMAC_KEY`) with `--no-allow-unauthenticated`:
+A single dual-mode Go binary (`cmd/mcp-server`) runs as two isolated private Cloud Run services (`--no-allow-unauthenticated`; see [ADR-0042](../docs/adr/0042-domain-scoped-mcp-servers-and-bq-obo.md)):
+
+- `portfolio-copilot-advisory-mcp` (`advisory` mode, 6 tools) runs under `portfolio-copilot-advisory-sa` (`roles/datastore.viewer`, `roles/cloudtrace.agent`, and `secretAccessor` on `REVIEWER_SCOPE_HMAC_KEY`).
+- `portfolio-copilot-spending-mcp` (`spending` mode, 4 tools) runs under `portfolio-copilot-spending-sa` (`portfolio_copilot_bq_job` project-level, `portfolio_copilot_bq_meta` dataset-level, `roles/cloudtrace.agent`; zero Firestore roles, zero `REVIEWER_SCOPE_HMAC_KEY`, zero BigQuery Row Access Policy). It enforces strict 3LO OBO (`bigquery.readonly`) and rejects headless callers.
 
 ```bash
-# Deploy private Cloud Run MCP server (automatically mounts REVIEWER_SCOPE_HMAC_KEY when present)
+# Deploy both private Cloud Run MCP servers (or deploy individually with
+# make deploy-advisory-mcp / make deploy-spending-mcp)
 DOCUMENT_AI_PROCESSOR_ID=none make deploy-mcp
 
-# Register in Agent Registry with explicit --mcp-server-spec-type=tool-spec
-# (re-run whenever tool schemas change, e.g. adding the scope_token parameter)
+# Register both in Agent Registry with explicit --mcp-server-spec-type=tool-spec
+# (or individually with make register-advisory-mcp / make register-spending-mcp)
 DOCUMENT_AI_PROCESSOR_ID=none make register-mcp
 ```
-
-BigQuery OneMCP (`https://bigquery.googleapis.com/mcp`) is already registered in Agent Registry (`location=global`) and does not require `register-mcp`.
 
 ## 3. Agent Services
 
@@ -78,7 +80,7 @@ gcloud beta iap web add-iam-policy-binding \
   --role="roles/iap.httpsResourceAccessor"
 ```
 
-To redeploy all four services in sequence after initial setup:
+To redeploy all five services in sequence after initial setup:
 
 ```bash
 make deploy
@@ -136,10 +138,10 @@ rm -f "${FLAGS_FILE}"; trap - EXIT
 
 ## 6. IAM and Registry Bindings
 
-Run the binding scripts for both agents. They grant the 7 SPIFFE Agent Identity project roles, scoped `roles/aiplatform.agentContextEditor` on the passive GEAP engine, `roles/run.invoker` on `portfolio-copilot-advisory-mcp`, Native Cloud Run IAP `programmaticClients` access for `portfolio-copilot-frontend-sa`, Cloud KMS `roles/cloudkms.cryptoKeyEncrypterDecrypter` on `user-broker-credentials` strictly for `portfolio-copilot-frontend-sa`, `REVIEWER_SCOPE_HMAC_KEY` secret access on the trusted Go service accounts, and the Agent Registry MCP binding using canonical Google OAuth scopes (`openid,https://www.googleapis.com/auth/userinfo.email`; BigQuery OneMCP uses `bigquery.readonly`).
+Run the binding scripts for both agents. They grant the 7 SPIFFE Agent Identity project roles, scoped `roles/aiplatform.agentContextEditor` on the passive GEAP engine, `roles/run.invoker` on `portfolio-copilot-advisory-mcp` and `portfolio-copilot-spending-mcp` (copilot only), Native Cloud Run IAP `programmaticClients` access for `portfolio-copilot-frontend-sa`, Cloud KMS `roles/cloudkms.cryptoKeyEncrypterDecrypter` on `user-broker-credentials` strictly for `portfolio-copilot-frontend-sa`, `REVIEWER_SCOPE_HMAC_KEY` secret access on the trusted Go service accounts, and the two Agent Registry MCP bindings using canonical Google OAuth scopes (`openid,https://www.googleapis.com/auth/userinfo.email` for advisory; adding `https://www.googleapis.com/auth/bigquery.readonly` for spending via `SPENDING_AUTH_PROVIDER`, which defaults to `MCP_AUTH_PROVIDER`).
 
 ```bash
-# Bind custom MCP (add BQ_AUTH_PROVIDER=portfolio-copilot-google-3lo if your org allows BigQuery OAuth)
+# Bind both advisory and spending MCP servers (reuses MCP_AUTH_PROVIDER for spending by default)
 MCP_AUTH_PROVIDER=portfolio-copilot-google-3lo \
 DOCUMENT_AI_PROCESSOR_ID=none \
   make bind-copilot-agent

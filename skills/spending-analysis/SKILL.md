@@ -1,12 +1,13 @@
 ---
 name: spending-analysis
 description: >-
-  Synthesizes spending insights, savings rate, and reserve estimates from
-  preloaded account transaction facts (e.g. checking_transactions). Use when
-  the user asks about spending patterns, budget categories, or when Goals &
-  Onboarding needs a savings rate or reserve estimate.
+  Synthesizes spending insights, savings rate, and cash reserve estimates from
+  the authenticated user's checking_transactions via portfolio_copilot_spending_mcp.
+  Use when the user asks about spending patterns, budget categories, recent
+  checking transactions, or when Goals & Onboarding needs a savings rate or
+  reserve estimate.
 metadata:
-  version: "0.2.0"
+  version: "0.3.0"
   status: draft
 ---
 
@@ -14,92 +15,105 @@ metadata:
 
 ## Purpose
 
-Analyzes bank transaction data (from `checking_transactions`): categorizes spend
-into a fixed taxonomy, flags anomalies against trailing history, and synthesizes
-natural language budgeting insights, savings rate metrics, and reserve months estimates.
+Analyzes the caller's bank transaction history (`checking_transactions`) using
+the read-only `portfolio_copilot_spending_mcp` server. Produces concise,
+grounded natural-language budgeting insights, category totals, savings rate
+metrics, anomaly checks, and cash reserve estimates.
 
-Produces typed narrative fields for the orchestrator to merge into the
-final SpendingReport.
+All BigQuery reads execute on behalf of the authenticated user via 3LO OBO
+(`bigquery.readonly`), so Row Access Policies enforce per-user isolation
+automatically.
 
 ## When this skill runs
 
-- User asks a direct spending question ("how much did I spend on dining
-  last month", "why did X category jump")
-- Goals & Onboarding invokes it during interview to estimate savings rate
-  and inform the liquidity-needs discussion
-- Root planner invokes it ad hoc when a proposed action's rationale would
-  benefit from spending context (rare; most paths don't need this)
-
-## Inputs
-
-| Field | Source | Required |
-|---|---|---|
-| `user_id` | Orchestrator | Yes |
-| `query_intent` | Orchestrator — either a specific NL question, or a mode (`categorize`, `anomaly_check`, `savings_rate`) | Yes |
-| `preloaded` | Orchestrator — pre-computed BigQuery facts, category totals, savings rate, reserve months, and anomaly checks | Yes |
+- The user asks a direct spending question ("how much did I spend on dining
+  last month?", "show my recent transactions", "why did travel jump?").
+- Goals & Onboarding needs a savings rate or reserve estimate to ground
+  liquidity planning.
+- The copilot needs spending context to explain a proposed portfolio action's
+  rationale.
 
 ## Category taxonomy
 
-Transaction category strings from statements are normalized into a fixed internal
-taxonomy:
+Transaction categories in `checking_transactions.normalized_category` use this
+fixed taxonomy:
 
 `housing`, `utilities`, `groceries`, `dining`, `transportation`,
 `entertainment`, `subscriptions`, `healthcare`, `travel`, `shopping`,
 `income`, `transfers`, `fees`, `other`
 
-Unmapped raw categories fall into `other`.
+Blank or unmapped categories roll into `other`.
 
-## Deterministic calculations (orchestrator-precomputed)
+## Deterministic formulas
 
-The orchestrator deterministically computes math and aggregates before
-dispatching to the Managed Agent:
+Always rely on the MCP tools rather than mental arithmetic:
 
-1. **Anomaly detection rule:**
-   ```
+1. **Anomaly detection rule** (`calculate_spending_metrics`):
+   ```text
    current_month_spend > (trailing_3_month_average * 1.4)
      AND
    current_month_spend > (trailing_3_month_average + 100)
    ```
 2. **Savings rate:**
-   `savings_rate = (total_income - total_outflow) / total_income` over trailing 3 months
+   `savings_rate = (total_income - total_outflow) / total_income` (or `0` when
+   income is non-positive).
 3. **Reserve months:**
-   `reserve_months = HoldingsSnapshot.cash_usd / average_monthly_expenses`
+   `reserve_months = cash_usd / average_monthly_expenses` (`null` when cash is
+   omitted or when expenses are non-positive with positive cash).
 
-## Output
+## Tools and execution workflow
 
-Return **only** the natural-language synthesis fields:
+Use `portfolio_copilot_spending_mcp` directly. Do **not** run dataset or table
+discovery calls or pass a `projectId` or dataset name; the server pins the
+project, dataset, and `checking_transactions` table automatically.
 
-- `narrative_summary` — 2–5 sentences. Directly answer the user's
-  `query_intent` using the preloaded numeric facts. If anomalies were
-  flagged by the preloader, name them and give a plausible cause. If
-  reserve_months is under 3 or savings_rate is under 0 (spending more
-  than earning), call it out. Do not invent numbers; every figure you
-  cite must appear in `input.preloaded`. If `input.preloaded` contains
-  zero income/outflow and empty categories, state clearly that no transaction
-  history is available.
-- `anomaly_commentary` — optional list, at most one entry per anomaly
-  in `input.preloaded.anomalies`, in the same order. Each string
-  replaces the preloader's canned "surged from average" description
-  with a more specific explanation (e.g. "one-time medical bill",
-  "annual insurance premium"). Leave empty if you have no better
-  explanation — the preloader's description is a valid default.
+1. **Optional cash balance for reserve months:** Call `get_portfolio_snapshot`
+   on `portfolio_copilot_advisory_mcp` to obtain `holdings.cash_usd` when the
+   user asks about cash reserves or emergency runway.
+2. **Summary and category breakdown (default):** Call `get_spending_summary` on
+   `portfolio_copilot_spending_mcp` with optional `start_date`, `end_date`
+   (`YYYY-MM-DD`), `cash_usd`, and `limit` (1–500, default 500).
+3. **Transaction list:** Call `get_checking_transactions` on
+   `portfolio_copilot_spending_mcp` with optional `start_date`, `end_date`, and
+   `limit` (1–500, default 100) when the user asks to inspect individual rows.
+4. **Standalone formula checks:** Call `calculate_spending_metrics` on
+   `portfolio_copilot_spending_mcp` when checking a specific anomaly or
+   computing savings rate / reserve months from supplied figures.
+5. **Ad-hoc read-only SQL (only when fixed tools cannot answer):** Call
+   `query_spending_sql` on `portfolio_copilot_spending_mcp` with a single
+   GoogleSQL `SELECT` statement referencing `checking_transactions` (unqualified
+   table name is resolved against the server's pinned dataset) and an optional
+   `limit` (1–500, default 100). Never include semicolons, DDL, DML, routines,
+   UDFs, or `EXTERNAL_QUERY`.
+6. **Optional export:** Use the credential-less `hands` sandbox
+   (`sandbox_exec` / `sandbox_write_file`) only if the user asks for a CSV
+   export or formatted table artifact.
 
-Do NOT restate `total_income_usd`, `total_outflow_usd`, `savings_rate`,
-`reserve_months`, `category_breakdown`, or the numeric fields of any
-anomaly. Those come from `input.preloaded` and are authoritative. The
-orchestrator merges your two fields onto the preloaded facts and
-persists the resulting SpendingReport.
+## Response guidelines
 
-## Tools / permissions required
+- Answer directly in 2–5 sentences of plain Markdown prose (plus a short table
+  only when listing multiple categories or transactions).
+- Cite only numbers returned by the MCP tools or provided by the user. Never
+  invent figures.
+- If `get_spending_summary` returns zero transactions, state clearly that no
+  checking transaction history is available yet.
+- If `truncated` is `true`, note that the result hit the row limit and offer to
+  narrow the date range.
+- Call out when `reserve_months` is below 3 or `savings_rate` is negative.
+- Refuse any request to insert, update, delete, or drop transactions; this
+  skill is strictly read-only.
+- If the request is ambiguous (no timeframe or category), ask one focused
+  clarifying question.
 
-- **Agent Harness MCP execution (`bigquery` OneMCP + `portfolio_copilot_advisory_mcp`):**
-  - Discover schema (`list_dataset_ids`, `list_table_ids`, `get_table_info`) and run user-scoped `execute_sql_readonly` aggregate queries against `checking_transactions` (always filter by `user_id` and apply a `LIMIT <= 500`; never run DDL/DML).
-  - Call `get_portfolio_snapshot` on `portfolio_copilot_advisory_mcp` to obtain current `cash_usd`, then call `calculate_spending_metrics` to compute authoritative `savings_rate`, `reserve_months`, and `is_anomalous` values.
-  - Optionally use the credential-less `hands` sandbox (`sandbox_exec` / `sandbox_write_file`) if the user requests a CSV export or multi-month table.
-- **No** write access to BigQuery or Firestore.
+## Permissions and boundaries
+
+- Strictly read-only: **no** write access to BigQuery or Firestore.
+- Requires an interactive user 3LO OAuth session (`bigquery.readonly`). If the
+  MCP server requests authorization, pause cleanly so the UI can prompt the
+  user for consent.
 
 ## Registry metadata
 
 - Registered as: `projects/{project}/locations/{location}/skills/private-spending-analysis`
-- Skill revision: 0.2.0 (draft — not yet registered)
+- Skill revision: 0.3.0
 - Approval scope: `read:spending,read:holdings`

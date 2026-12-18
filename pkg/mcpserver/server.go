@@ -25,15 +25,26 @@ import (
 
 	"github.com/google/uuid"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"portfolio-copilot/pkg/bigquery"
 	"portfolio-copilot/pkg/contracts"
 	"portfolio-copilot/pkg/finance"
 	"portfolio-copilot/pkg/market"
 	"portfolio-copilot/pkg/store"
 )
 
+// Mode selects which domain tool catalog and authentication posture the MCP server runs.
+type Mode string
+
 const (
-	// ServerName identifies this MCP server in MCP initialize and health responses.
+	// ModeAdvisory exposes the 6 Firestore/market advisory tools.
+	ModeAdvisory Mode = "advisory"
+	// ModeSpending exposes the 4 BigQuery OBO spending tools (strict 3LO only).
+	ModeSpending Mode = "spending"
+
+	// ServerName identifies the advisory MCP server in MCP initialize and health responses.
 	ServerName = "portfolio-copilot-advisory-mcp"
+	// SpendingServerName identifies the spending MCP server in MCP initialize and health responses.
+	SpendingServerName = "portfolio-copilot-spending-mcp"
 	// ServerVersion is reported in MCP initialize responses.
 	ServerVersion = "0.1.0"
 	// ProtocolVersion is the MCP Streamable HTTP protocol version supported.
@@ -43,6 +54,25 @@ const (
 	// MaxAgentRegistrySpecBytes is Agent Registry's 10KB --mcp-server-spec-content limit.
 	MaxAgentRegistrySpecBytes = 10 * 1024
 )
+
+// ParseMode validates and normalizes an MCP server mode string ("advisory" or "spending").
+func ParseMode(raw string) (Mode, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", string(ModeAdvisory):
+		return ModeAdvisory, nil
+	case string(ModeSpending):
+		return ModeSpending, nil
+	default:
+		return "", fmt.Errorf("unknown MCP mode %q: expected %q or %q", raw, ModeAdvisory, ModeSpending)
+	}
+}
+
+// SpendingQuerier is the strictly read-only BigQuery OBO interface used in ModeSpending.
+type SpendingQuerier interface {
+	QueryUserTransactionsOBO(ctx context.Context, userBearerToken, userID, startDate, endDate string, limit int) ([]bigquery.Transaction, bool, error)
+	DryRunValidateSQL(ctx context.Context, sql string) (bigquery.DryRunResult, error)
+	ExecuteUserQuery(ctx context.Context, userBearerToken string, req bigquery.UserQueryRequest) (bigquery.UserQueryResult, error)
+}
 
 // ReadStore is the strictly read-only subset of store.Store used by the MCP server.
 // Keeping this interface read-only guarantees at compile time that no MCP tool can write to Firestore.
@@ -68,7 +98,9 @@ type ToolSpec struct {
 
 // Dependencies holds the read-only data and market providers for the MCP server.
 type Dependencies struct {
+	Mode                    Mode
 	Store                   ReadStore
+	SpendingService         SpendingQuerier
 	Fundamentals            market.FundamentalsProvider
 	Quotes                  market.QuoteProvider
 	Now                     func() time.Time
@@ -82,7 +114,9 @@ type Dependencies struct {
 
 // Server serves Portfolio Copilot's read-only domain tools over MCP Streamable HTTP (JSON-RPC 2.0).
 type Server struct {
+	mode                    Mode
 	store                   ReadStore
+	spendingService         SpendingQuerier
 	fundamentals            market.FundamentalsProvider
 	quotes                  market.QuoteProvider
 	nowFn                   func() time.Time
@@ -97,49 +131,84 @@ type Server struct {
 
 // New constructs a read-only MCP Server.
 func New(deps Dependencies) *Server {
-	fundamentals := deps.Fundamentals
-	if fundamentals == nil {
-		fundamentals = market.NewMockFundamentalsProvider(nil)
+	mode := deps.Mode
+	if mode == "" {
+		mode = ModeAdvisory
 	}
-	quotes := deps.Quotes
-	if quotes == nil {
-		quotes = market.NewAlpacaQuoteClient(market.AlpacaQuoteConfig{AllowMockFallback: true})
+	var fundamentals market.FundamentalsProvider
+	var quotes market.QuoteProvider
+	if mode == ModeAdvisory {
+		fundamentals = deps.Fundamentals
+		if fundamentals == nil {
+			fundamentals = market.NewMockFundamentalsProvider(nil)
+		}
+		quotes = deps.Quotes
+		if quotes == nil {
+			quotes = market.NewAlpacaQuoteClient(market.AlpacaQuoteConfig{AllowMockFallback: true})
+		}
 	}
 	nowFn := deps.Now
 	if nowFn == nil {
 		nowFn = func() time.Time { return time.Now().UTC() }
 	}
-	verifier := deps.TokenVerifier
-	if deps.EnforceOBOAuth && verifier == nil {
-		verifier = NewGoogleUserInfoVerifier(nil)
+	enforceOBO := deps.EnforceOBOAuth
+	allowHeadless := deps.AllowHeadlessIAMCallers
+	if mode == ModeSpending {
+		// Fail closed: ModeSpending strictly requires verified 3LO bearer tokens
+		// and never accepts headless IAM or reviewer scope-token callers.
+		enforceOBO = true
+		allowHeadless = false
 	}
-	allowedSubjects := make(map[string]struct{}, len(deps.AllowedHeadlessSubjects))
-	for _, s := range deps.AllowedHeadlessSubjects {
-		if norm := strings.ToLower(strings.TrimSpace(s)); norm != "" {
-			allowedSubjects[norm] = struct{}{}
+	verifier := deps.TokenVerifier
+	if enforceOBO && verifier == nil {
+		if mode == ModeSpending {
+			verifier = NewGoogleTokenInfoVerifier(TokenInfoVerifierConfig{
+				RequiredScopes: DefaultRequiredSpendingOBOScopes(),
+			})
+		} else {
+			verifier = NewGoogleUserInfoVerifier(nil)
 		}
 	}
-	headlessVerifier := deps.HeadlessVerifier
-	if len(allowedSubjects) > 0 && headlessVerifier == nil {
-		headlessVerifier = NewGoogleOIDCVerifier("")
-	}
+	var allowedSubjects map[string]struct{}
+	var headlessVerifier HeadlessCallerVerifier
 	var scopeSecret []byte
-	if len(deps.ReviewerScopeSecret) > 0 {
-		scopeSecret = append([]byte(nil), deps.ReviewerScopeSecret...)
+	if mode == ModeAdvisory {
+		allowedSubjects = make(map[string]struct{}, len(deps.AllowedHeadlessSubjects))
+		for _, s := range deps.AllowedHeadlessSubjects {
+			if norm := strings.ToLower(strings.TrimSpace(s)); norm != "" {
+				allowedSubjects[norm] = struct{}{}
+			}
+		}
+		headlessVerifier = deps.HeadlessVerifier
+		if len(allowedSubjects) > 0 && headlessVerifier == nil {
+			headlessVerifier = NewGoogleOIDCVerifier("")
+		}
+		if len(deps.ReviewerScopeSecret) > 0 {
+			scopeSecret = append([]byte(nil), deps.ReviewerScopeSecret...)
+		}
 	}
 	return &Server{
+		mode:                    mode,
 		store:                   deps.Store,
+		spendingService:         deps.SpendingService,
 		fundamentals:            fundamentals,
 		quotes:                  quotes,
 		nowFn:                   nowFn,
-		tools:                   buildToolDefinitions(),
-		enforceOBOAuth:          deps.EnforceOBOAuth,
-		allowHeadlessIAMCallers: deps.AllowHeadlessIAMCallers,
+		tools:                   buildToolDefinitions(mode),
+		enforceOBOAuth:          enforceOBO,
+		allowHeadlessIAMCallers: allowHeadless,
 		tokenVerifier:           verifier,
 		reviewerScopeSecret:     scopeSecret,
 		allowedHeadlessSubjects: allowedSubjects,
 		headlessVerifier:        headlessVerifier,
 	}
+}
+
+func (s *Server) serverName() string {
+	if s.mode == ModeSpending {
+		return SpendingServerName
+	}
+	return ServerName
 }
 
 // ToolSpec returns the server's tool catalog matching the MCP tools/list response shape.
@@ -154,14 +223,15 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", s.handleHealth)
 	mux.HandleFunc("POST /mcp", s.handleRPC)
-	return otelhttp.NewHandler(mux, ServerName)
+	return otelhttp.NewHandler(mux, s.serverName())
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"status":    "ok",
-		"service":   ServerName,
+		"service":   s.serverName(),
+		"mode":      string(s.mode),
 		"version":   ServerVersion,
 		"read_only": true,
 		"tools":     len(s.tools),
@@ -216,30 +286,25 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
-	if s.enforceOBOAuth && req.Method == "tools/call" {
+	if (s.enforceOBOAuth || s.mode == ModeSpending) && req.Method == "tools/call" {
 		token := extractBearerToken(r)
 		if token != "" {
+			if s.tokenVerifier == nil {
+				writeUnauthorizedRPC(w, req.ID, "unauthorized: bearer token verifier is not configured")
+				return
+			}
 			principal, err := s.tokenVerifier.VerifyAccessToken(ctx, token)
 			if err != nil {
 				slog.WarnContext(ctx, "MCP 3LO OBO token verification failed", "error", err)
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusUnauthorized)
-				_ = json.NewEncoder(w).Encode(rpcResponse{
-					JSONRPC: "2.0",
-					ID:      req.ID,
-					Error:   &rpcError{Code: -32001, Message: "unauthorized: invalid 3LO bearer token"},
-				})
+				writeUnauthorizedRPC(w, req.ID, "unauthorized: invalid 3LO bearer token")
 				return
 			}
 			ctx = withCallerPrincipal(ctx, principal)
-		} else if !s.allowHeadlessIAMCallers {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusUnauthorized)
-			_ = json.NewEncoder(w).Encode(rpcResponse{
-				JSONRPC: "2.0",
-				ID:      req.ID,
-				Error:   &rpcError{Code: -32001, Message: "unauthorized: bearer token required"},
-			})
+			if s.mode == ModeSpending {
+				ctx = withCallerAccessToken(ctx, token)
+			}
+		} else if !s.allowHeadlessIAMCallers || s.mode == ModeSpending {
+			writeUnauthorizedRPC(w, req.ID, "unauthorized: bearer token required")
 			return
 		} else {
 			if len(s.allowedHeadlessSubjects) > 0 {
@@ -321,7 +386,7 @@ func (s *Server) dispatch(ctx context.Context, req rpcRequest) rpcResponse {
 			Result: map[string]any{
 				"protocolVersion": ProtocolVersion,
 				"capabilities":    map[string]any{"tools": map[string]any{}},
-				"serverInfo":      map[string]any{"name": ServerName, "version": ServerVersion},
+				"serverInfo":      map[string]any{"name": s.serverName(), "version": ServerVersion},
 			},
 		}
 	case "ping":
@@ -370,6 +435,9 @@ func errToolResult(err error) toolCallResult {
 }
 
 func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMessage) toolCallResult {
+	if s.mode == ModeSpending {
+		return s.callSpendingTool(ctx, name, rawArgs)
+	}
 	switch name {
 	case "get_portfolio_snapshot":
 		return s.toolGetPortfolioSnapshot(ctx, rawArgs)
@@ -381,8 +449,6 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		return s.toolAnalyzeEquity(ctx, rawArgs)
 	case "assess_suitability":
 		return s.toolAssessSuitability(ctx, rawArgs)
-	case "calculate_spending_metrics":
-		return s.toolCalculateSpendingMetrics(rawArgs)
 	case "evaluate_ips_rules":
 		return s.toolEvaluateIPSRules(ctx, rawArgs)
 	default:
@@ -648,30 +714,6 @@ func (s *Server) toolAssessSuitability(ctx context.Context, rawArgs json.RawMess
 	})
 }
 
-func (s *Server) toolCalculateSpendingMetrics(rawArgs json.RawMessage) toolCallResult {
-	var args struct {
-		TotalIncomeUSD         float64 `json:"total_income_usd"`
-		TotalOutflowUSD        float64 `json:"total_outflow_usd"`
-		CashUSD                float64 `json:"cash_usd"`
-		AverageMonthlyExpenses float64 `json:"average_monthly_expenses_usd"`
-		CurrentMonthSpend      float64 `json:"current_month_spend_usd"`
-		Trailing3MoAvg         float64 `json:"trailing_3mo_avg_usd"`
-	}
-	if err := json.Unmarshal(rawArgs, &args); err != nil {
-		return errToolResult(fmt.Errorf("invalid arguments: %w", err))
-	}
-	reserveMonths := finance.CalculateReserveMonths(args.CashUSD, args.AverageMonthlyExpenses)
-	var reserveOut any = reserveMonths
-	if args.AverageMonthlyExpenses <= 0 && args.CashUSD > 0 {
-		reserveOut = nil // JSON does not encode +Inf
-	}
-	return okJSONResult(map[string]any{
-		"savings_rate":   finance.CalculateSavingsRate(args.TotalIncomeUSD, args.TotalOutflowUSD),
-		"reserve_months": reserveOut,
-		"is_anomalous":   finance.IsAnomalous(args.CurrentMonthSpend, args.Trailing3MoAvg),
-	})
-}
-
 func (s *Server) toolEvaluateIPSRules(ctx context.Context, rawArgs json.RawMessage) toolCallResult {
 	var args struct {
 		UserID            string  `json:"user_id"`
@@ -745,18 +787,29 @@ func (s *Server) toolEvaluateIPSRules(ctx context.Context, rawArgs json.RawMessa
 	})
 }
 
+func strProp(desc string) map[string]any {
+	return map[string]any{"type": "string", "description": desc}
+}
+func numProp(desc string) map[string]any {
+	return map[string]any{"type": "number", "description": desc}
+}
+func intProp(desc string) map[string]any {
+	return map[string]any{"type": "integer", "description": desc}
+}
+
+func objSchema(props map[string]any, req []string) map[string]any {
+	s := map[string]any{"type": "object", "properties": props}
+	if len(req) > 0 {
+		s["required"] = req
+	}
+	return s
+}
+
 // buildToolDefinitions constructs flat, compact JSON Schemas (no $defs/$ref)
 // keeping the total ToolSpec well under Agent Registry's 10KB limit.
-func buildToolDefinitions() []ToolDefinition {
-	strProp := func(desc string) map[string]any { return map[string]any{"type": "string", "description": desc} }
-	numProp := func(desc string) map[string]any { return map[string]any{"type": "number", "description": desc} }
-	intProp := func(desc string) map[string]any { return map[string]any{"type": "integer", "description": desc} }
-	objSchema := func(props map[string]any, req []string) map[string]any {
-		s := map[string]any{"type": "object", "properties": props}
-		if len(req) > 0 {
-			s["required"] = req
-		}
-		return s
+func buildToolDefinitions(mode Mode) []ToolDefinition {
+	if mode == ModeSpending {
+		return buildSpendingToolDefinitions()
 	}
 
 	return []ToolDefinition{
@@ -799,18 +852,6 @@ func buildToolDefinitions() []ToolDefinition {
 				"ticker":  strProp("Stock ticker symbol, e.g. AAPL."),
 				"user_id": strProp("User identifier (default: demo_user)."),
 			}, []string{"ticker"}),
-		},
-		{
-			Name:        "calculate_spending_metrics",
-			Description: "Compute deterministic savings rate, cash reserve months, and category spend anomaly check.",
-			InputSchema: objSchema(map[string]any{
-				"total_income_usd":             numProp("Total income over the period."),
-				"total_outflow_usd":            numProp("Total spending outflow over the period."),
-				"cash_usd":                     numProp("Available cash balance in USD."),
-				"average_monthly_expenses_usd": numProp("Average monthly expenses in USD."),
-				"current_month_spend_usd":      numProp("Current month category spend in USD."),
-				"trailing_3mo_avg_usd":         numProp("Trailing 3-month average spend for that category."),
-			}, nil),
 		},
 		{
 			Name:        "evaluate_ips_rules",

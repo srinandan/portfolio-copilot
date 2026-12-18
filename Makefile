@@ -10,7 +10,7 @@ _COMMIT_SHA ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo local)
 
 export GOOGLE_CLOUD_PROJECT GOOGLE_CLOUD_LOCATION AGENT_REGISTRY_LOCATION DOCUMENT_AI_LOCATION DOCUMENT_AI_PROCESSOR_ID _COMMIT_SHA
 
-.PHONY: help install deploy deploy-frontend deploy-mcp deploy-copilot-agent bind-copilot-agent deploy-reviewer-agent bind-reviewer-agent deploy-gchat configure-gchat register-skills register-mcp setup-mcp-sa setup-kms setup-documentai setup-model-armor setup-all audit-labels ensure-labels load-testdata local-frontend local-server local-ui local-mcp test test-go test-frontend test-scripts lint license-check license-fix check
+.PHONY: help install deploy deploy-frontend deploy-mcp deploy-advisory-mcp deploy-spending-mcp deploy-copilot-agent bind-copilot-agent deploy-reviewer-agent bind-reviewer-agent deploy-gchat configure-gchat register-skills register-mcp register-advisory-mcp register-spending-mcp setup-mcp-sa setup-kms setup-documentai setup-model-armor setup-all audit-labels ensure-labels load-testdata local-frontend local-server local-ui local-mcp test test-go test-frontend test-scripts lint license-check license-fix check
 
 help:
 	@echo "Portfolio Copilot Makefile"
@@ -29,8 +29,10 @@ help:
 	@echo "  make check                    - Run all linters and all test suites before push"
 	@echo ""
 	@echo "Cloud Deployment:"
-	@echo "  make deploy                   - Deploy full stack (MCP server + copilot agent + frontend)"
-	@echo "  make deploy-mcp               - Deploy read-only Go MCP server to Cloud Run"
+	@echo "  make deploy                   - Deploy full stack (MCP servers + copilot agent + reviewer agent + frontend)"
+	@echo "  make deploy-mcp               - Deploy both advisory and spending Go MCP servers to Cloud Run"
+	@echo "  make deploy-advisory-mcp      - Deploy advisory Go MCP server to Cloud Run"
+	@echo "  make deploy-spending-mcp      - Deploy spending Go MCP server (BigQuery 3LO OBO) to Cloud Run"
 	@echo "  make deploy-copilot-agent     - Deploy portfolio-copilot-agent on Cloud Run (agent-harness)"
 	@echo "  make deploy-reviewer-agent    - Deploy independent portfolio-copilot-reviewer-agent on Cloud Run"
 	@echo "  make deploy-gchat             - Deploy optional portfolio-copilot-gchat Google Chat adapter"
@@ -38,9 +40,11 @@ help:
 	@echo "  make deploy-frontend          - Deploy frontend & Go BFF server to Cloud Run"
 	@echo "  make bind-copilot-agent       - Configure IAM, IAP, and Agent Registry bindings for copilot agent"
 	@echo "  make bind-reviewer-agent      - Configure IAM and IAP access for reviewer agent"
-	@echo "  make register-mcp             - Register Cloud Run MCP server & tool spec in Agent Registry"
+	@echo "  make register-mcp             - Register both advisory and spending MCP servers & tool specs in Agent Registry"
+	@echo "  make register-advisory-mcp    - Register advisory MCP server & tool spec in Agent Registry"
+	@echo "  make register-spending-mcp    - Register spending MCP server & tool spec in Agent Registry"
 	@echo "  make register-skills          - Register all runtime skills in Agent Registry"
-	@echo "  make setup-mcp-sa             - Create dedicated read-only service account for MCP server"
+	@echo "  make setup-mcp-sa             - Create dedicated read-only service accounts and custom IAM roles for MCP servers"
 	@echo ""
 	@echo "Infra Provisioning & Test Data:"
 	@echo "  make setup-kms                - Provision Cloud KMS key for optional per-user Alpaca credentials"
@@ -68,8 +72,13 @@ local-mcp:
 setup-mcp-sa:
 	./scripts/setup_mcp_sa.sh "$(GOOGLE_CLOUD_PROJECT)"
 
-deploy-mcp:
-	./scripts/deploy_mcp.sh "$(GOOGLE_CLOUD_PROJECT)" "$(GOOGLE_CLOUD_LOCATION)"
+deploy-advisory-mcp:
+	./scripts/deploy_mcp.sh "$(GOOGLE_CLOUD_PROJECT)" "$(GOOGLE_CLOUD_LOCATION)" advisory
+
+deploy-spending-mcp:
+	./scripts/deploy_mcp.sh "$(GOOGLE_CLOUD_PROJECT)" "$(GOOGLE_CLOUD_LOCATION)" spending
+
+deploy-mcp: deploy-advisory-mcp deploy-spending-mcp
 
 deploy-copilot-agent:
 	./scripts/deploy_copilot_agent.sh "$(GOOGLE_CLOUD_PROJECT)" "$(GOOGLE_CLOUD_LOCATION)"
@@ -89,8 +98,13 @@ deploy-gchat:
 configure-gchat:
 	./scripts/configure_gchat_app.sh "$(GOOGLE_CLOUD_PROJECT)" "$(GOOGLE_CLOUD_LOCATION)"
 
-register-mcp:
-	./scripts/register_mcp.sh "$(GOOGLE_CLOUD_PROJECT)" "$(GOOGLE_CLOUD_LOCATION)"
+register-advisory-mcp:
+	./scripts/register_mcp.sh "$(GOOGLE_CLOUD_PROJECT)" "$(GOOGLE_CLOUD_LOCATION)" portfolio-copilot-advisory-mcp advisory
+
+register-spending-mcp:
+	./scripts/register_mcp.sh "$(GOOGLE_CLOUD_PROJECT)" "$(GOOGLE_CLOUD_LOCATION)" portfolio-copilot-spending-mcp spending
+
+register-mcp: register-advisory-mcp register-spending-mcp
 
 deploy-frontend:
 	$(MAKE) -C frontend deploy
