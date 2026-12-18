@@ -13,13 +13,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Idempotently creates or updates custom project-level IAM roles used by the
-# spending MCP server's service account for BigQuery dryRun SQL validation:
-#   - portfolio_copilot_bq_job:  bigquery.jobs.create (project-level)
-#   - portfolio_copilot_bq_meta: bigquery.datasets.get, bigquery.tables.get,
-#                                bigquery.tables.getData (dataset-level)
+# Idempotently creates or updates the minimal custom IAM roles used by
+# Portfolio Copilot, and optionally grants portfolio_copilot_bq_job to
+# group:${COPILOT_USERS_GROUP} for one-step user onboarding.
 #
-# Why bigquery.tables.getData is included:
+# Why bigquery.tables.getData is included in portfolio_copilot_bq_meta:
 #   BigQuery's jobs.insert with dryRun=true checks bigquery.tables.getData on
 #   referenced tables during query planning. Because portfolio-copilot-spending-sa
 #   has NO Row Access Policy on checking_transactions (only user_self_access and
@@ -30,9 +28,15 @@
 # Usage: ./scripts/setup_iam_roles.sh [PROJECT_ID]
 set -euo pipefail
 
-PROJECT_ID="${1:-${GOOGLE_CLOUD_PROJECT:-$(gcloud config get-value project 2>/dev/null)}}"
+PROJECT_ID="${1:-${PROJECT_ID:-${GOOGLE_CLOUD_PROJECT:-$(gcloud config get-value project 2>/dev/null || true)}}}"
 if [[ -z "${PROJECT_ID}" ]]; then
-  echo "Usage: $0 <PROJECT_ID>" >&2
+  echo "Usage: $0 [PROJECT_ID]" >&2
+  exit 1
+fi
+
+COPILOT_USERS_GROUP="${COPILOT_USERS_GROUP:-}"
+if [[ -n "${COPILOT_USERS_GROUP}" && "${COPILOT_USERS_GROUP}" =~ [[:space:]\"\'\\] ]]; then
+  echo "ERROR: COPILOT_USERS_GROUP must not contain whitespace, quotes, or backslashes." >&2
   exit 1
 fi
 
@@ -69,17 +73,52 @@ upsert_role() {
   fi
 }
 
-echo "==> Ensuring least-privilege custom BigQuery IAM roles in ${PROJECT_ID}"
+echo "==> Provisioning minimal custom IAM roles in project ${PROJECT_ID}"
+
 upsert_role \
   "portfolio_copilot_bq_job" \
   "Portfolio Copilot BigQuery Job Creator" \
-  "Allows creating BigQuery jobs (used strictly for dryRun SQL validation by portfolio-copilot-spending-sa)." \
+  "Minimal role allowing creation of BigQuery query jobs." \
   "bigquery.jobs.create"
 
+# Spending SA has no BigQuery row-access policy (RAP), so it sees 0 rows directly.
 upsert_role \
   "portfolio_copilot_bq_meta" \
-  "Portfolio Copilot BigQuery Dataset Metadata Reader" \
-  "Allows BigQuery dataset/table metadata inspection and dryRun planning on checking_transactions (no Row Access Policy is granted to portfolio-copilot-spending-sa, so it reads 0 rows)." \
+  "Portfolio Copilot BigQuery Metadata Reader" \
+  "Allows BigQuery dataset/table metadata inspection and dryRun planning (no Row Access Policy is granted to portfolio-copilot-spending-sa, so it reads 0 rows)." \
   "bigquery.datasets.get,bigquery.tables.get,bigquery.tables.getData"
 
-echo "==> Custom IAM roles ready."
+upsert_role \
+  "portfolio_copilot_bq_rw" \
+  "Portfolio Copilot BigQuery Dataset Read-Write" \
+  "Minimal dataset-scoped BigQuery read/write role for the frontend BFF service account." \
+  "bigquery.datasets.get,bigquery.tables.get,bigquery.tables.getData,bigquery.tables.updateData"
+
+upsert_role \
+  "portfolio_copilot_advisory_fs" \
+  "Portfolio Copilot Advisory Firestore Reader" \
+  "Minimal read-only Firestore entity role scoped to the (default) database." \
+  "datastore.entities.get,datastore.entities.list"
+
+upsert_role \
+  "portfolio_copilot_frontend_fs" \
+  "Portfolio Copilot Frontend Firestore Read-Write" \
+  "Minimal Firestore CRUD role scoped to the (default) database for the frontend BFF." \
+  "datastore.databases.get,datastore.entities.create,datastore.entities.get,datastore.entities.list,datastore.entities.update,datastore.entities.delete"
+
+upsert_role \
+  "portfolio_copilot_trace_writer" \
+  "Portfolio Copilot Cloud Trace Writer" \
+  "Minimal role allowing services to export trace spans to Cloud Trace." \
+  "cloudtrace.traces.patch"
+
+if [[ -n "${COPILOT_USERS_GROUP}" ]]; then
+  echo "    Granting projects/${PROJECT_ID}/roles/portfolio_copilot_bq_job to group:${COPILOT_USERS_GROUP}"
+  gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
+    --member="group:${COPILOT_USERS_GROUP}" \
+    --role="projects/${PROJECT_ID}/roles/portfolio_copilot_bq_job" \
+    --condition=None \
+    --quiet >/dev/null
+fi
+
+echo "==> Custom IAM roles ready in project ${PROJECT_ID}."

@@ -35,8 +35,8 @@ make load-testdata
 
 A single dual-mode Go binary (`cmd/mcp-server`) runs as two isolated private Cloud Run services (`--no-allow-unauthenticated`; see [ADR-0042](../docs/adr/0042-domain-scoped-mcp-servers-and-bq-obo.md)):
 
-- `portfolio-copilot-advisory-mcp` (`advisory` mode, 6 tools) runs under `portfolio-copilot-advisory-sa` (`roles/datastore.viewer`, `roles/cloudtrace.agent`, and `secretAccessor` on `REVIEWER_SCOPE_HMAC_KEY`).
-- `portfolio-copilot-spending-mcp` (`spending` mode, 4 tools) runs under `portfolio-copilot-spending-sa` (`portfolio_copilot_bq_job` project-level, `portfolio_copilot_bq_meta` dataset-level, `roles/cloudtrace.agent`; zero Firestore roles, zero `REVIEWER_SCOPE_HMAC_KEY`, zero BigQuery Row Access Policy). It enforces strict 3LO OBO (`bigquery.readonly`) and rejects headless callers.
+- `portfolio-copilot-advisory-mcp` (`advisory` mode, 6 tools) runs under `portfolio-copilot-advisory-sa` (`portfolio_copilot_advisory_fs` conditioned on `(default)`, `portfolio_copilot_trace_writer`, and `secretAccessor` on `REVIEWER_SCOPE_HMAC_KEY`).
+- `portfolio-copilot-spending-mcp` (`spending` mode, 4 tools) runs under `portfolio-copilot-spending-sa` (`portfolio_copilot_bq_job` project-level, `portfolio_copilot_bq_meta` dataset-level, `portfolio_copilot_trace_writer`; zero Firestore roles, zero `REVIEWER_SCOPE_HMAC_KEY`, zero BigQuery Row Access Policy). It enforces strict 3LO OBO (`bigquery.readonly`) and rejects headless callers.
 
 ```bash
 # Deploy both private Cloud Run MCP servers (or deploy individually with
@@ -85,6 +85,26 @@ To redeploy all five services in sequence after initial setup:
 ```bash
 make deploy
 ```
+
+### User Onboarding (COPILOT_USERS_GROUP)
+
+Set `COPILOT_USERS_GROUP` to a Google Group email to manage user access in one step. Once configured, adding or removing a member in that group grants or revokes all three user-level controls:
+
+- BigQuery job creation (`projects/${PROJECT_ID}/roles/portfolio_copilot_bq_job`) via `scripts/setup_iam_roles.sh`.
+- Browser access through IAP (`roles/iap.httpsResourceAccessor` on `portfolio-copilot-frontend`) via `scripts/setup_cloudrun.sh`.
+- The BigQuery `user_self_access` row-access policy (tightened from `allAuthenticatedUsers` to `group:${COPILOT_USERS_GROUP}`, while preserving `bff_service_account_access`) via `scripts/setup_bigquery.sh`.
+
+Export `COPILOT_USERS_GROUP` (no whitespace, quotes, or backslashes) and run the setup scripts in order so `portfolio-copilot-frontend-sa` exists before updating the BigQuery row-access policy:
+
+```shell
+export COPILOT_USERS_GROUP="portfolio-copilot-users@example.com"
+
+./scripts/setup_iam_roles.sh "${PROJECT_ID}"
+./scripts/setup_cloudrun.sh "${PROJECT_ID}" "${REGION}"
+./scripts/setup_bigquery.sh "${PROJECT_ID}"
+```
+
+**Single-user fallback:** Leave `COPILOT_USERS_GROUP` unset when running for a single operator. `scripts/setup_cloudrun.sh` grants `roles/iap.httpsResourceAccessor` to `IAP_USER_ACCOUNT` (defaulting to your active `gcloud` user), and `scripts/setup_bigquery.sh` keeps `user_self_access` scoped to `allAuthenticatedUsers` filtered by `SESSION_USER()`. Grant `projects/${PROJECT_ID}/roles/portfolio_copilot_bq_job` directly to an individual `user:<email>` principal if that account runs `portfolio-copilot-spending-mcp` queries.
 
 ## 5. OAuth 3LO and Auth Manager
 
