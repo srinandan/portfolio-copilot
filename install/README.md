@@ -21,7 +21,7 @@ Provision Secret Manager secrets (an auto-generated 256-bit `REVIEWER_SCOPE_HMAC
 export PROJECT_ID="$(gcloud config get-value project)"
 export REGION="us-central1"
 
-# Provision base infrastructure (including Cloud KMS key + IAM for portfolio-copilot-frontend-sa)
+# Provision base infrastructure (including Cloud KMS key + IAM for frontend-sa and advisory-sa)
 # and register all 8 skills in Agent Registry (global)
 make setup-all
 
@@ -29,21 +29,23 @@ make setup-all
 make load-testdata
 ```
 
-> **Optional Alpaca Paper Trading:** Alpaca is **not** required to deploy or run Portfolio Copilot. Portfolio analysis, drift checks, spending insights, IPS review, and trade drafting work without any Alpaca configuration. Users who want to execute approved paper trades can optionally paste their own Alpaca Paper API key in **Profile -> Brokerage** (`/profile?tab=brokerage`), where the Go BFF verifies it against `paper-api.alpaca.markets/v2/account`, encrypts it with Cloud KMS (bound to `user_id` AAD), and stores the base64 ciphertext in Firestore. If no user connects an Alpaca key, Cloud KMS is never called.
+> **SEC EDGAR & Per-User Alpaca Paper Keys:** `portfolio-copilot-advisory-mcp` uses **SEC EDGAR** (`SEC_EDGAR_USER_AGENT`, required on Cloud Run) for company fundamentals and fails closed instead of falling back to mock data. For live/delayed **Alpaca Market Data** quotes (free Basic IEX tier, 200 req/min) and optional paper trade execution, each user pastes their own Alpaca Paper API key in **Profile -> Brokerage** (`/profile?tab=brokerage`), where the Go BFF verifies it against `paper-api.alpaca.markets/v2/account`, encrypts it with Cloud KMS (bound to `user_id` AAD), and stores the base64 ciphertext in Firestore ([ADR-0040](../docs/adr/0040-byo-alpaca-paper-keys-and-optional-execution.md)). Both `portfolio-copilot-frontend` and `portfolio-copilot-advisory-mcp` reuse the caller's own key so one user's Alpaca quota cannot affect another; `portfolio-copilot-advisory-sa` holds **decrypt-only** `roles/cloudkms.cryptoKeyDecrypter` on that key and never shares credentials across tenants.
 
 ## 2. Read-Only MCP Servers
 
 A single dual-mode Go binary (`cmd/mcp-server`) runs as two isolated private Cloud Run services (`--no-allow-unauthenticated`; see [ADR-0042](../docs/adr/0042-domain-scoped-mcp-servers-and-bq-obo.md)):
 
-- `portfolio-copilot-advisory-mcp` (`advisory` mode, 6 tools) runs under `portfolio-copilot-advisory-sa` (`portfolio_copilot_advisory_fs` conditioned on `(default)`, `portfolio_copilot_trace_writer`, and `secretAccessor` on `REVIEWER_SCOPE_HMAC_KEY`).
+- `portfolio-copilot-advisory-mcp` (`advisory` mode, 6 tools) runs under `portfolio-copilot-advisory-sa` (`portfolio_copilot_advisory_fs` conditioned on `(default)`, `portfolio_copilot_trace_writer`, `secretAccessor` on `REVIEWER_SCOPE_HMAC_KEY`, and decrypt-only `roles/cloudkms.cryptoKeyDecrypter` on `user-broker-credentials` for per-user Alpaca quotes).
 - `portfolio-copilot-spending-mcp` (`spending` mode, 4 tools) runs under `portfolio-copilot-spending-sa` (`portfolio_copilot_bq_job` project-level, `portfolio_copilot_bq_meta` dataset-level, `portfolio_copilot_bq_table_reader` table-level on `checking_transactions`, `portfolio_copilot_trace_writer`; zero Firestore roles, zero `REVIEWER_SCOPE_HMAC_KEY`, zero BigQuery Row Access Policy). It enforces strict 3LO OBO (`bigquery.readonly`) and rejects headless callers.
 
 ```bash
-# Deploy both private Cloud Run MCP servers with OAuth client-ID pinning
-# (create the OAuth 2.0 Web Client in step 5 first, or pass SPENDING_OBO_ALLOWED_CLIENT_IDS
-# to pin a distinct client for spending mode). Both servers refuse to start on Cloud Run
-# if OBO_ALLOWED_CLIENT_IDS is empty.
-OBO_ALLOWED_CLIENT_IDS="<OAUTH_CLIENT_ID>" DOCUMENT_AI_PROCESSOR_ID=none make deploy-mcp
+# Deploy both private Cloud Run MCP servers with OAuth client-ID pinning and
+# SEC EDGAR User-Agent (required for advisory mode; pass SPENDING_OBO_ALLOWED_CLIENT_IDS
+# to pin a distinct client for spending mode). Advisory mode auto-discovers
+# BROKER_KMS_KEY_NAME when `make setup-kms` has been run.
+OBO_ALLOWED_CLIENT_IDS="<OAUTH_CLIENT_ID>" \
+  SEC_EDGAR_USER_AGENT="PortfolioCopilot you@example.com" \
+  DOCUMENT_AI_PROCESSOR_ID=none make deploy-mcp
 
 # Register both in Agent Registry with explicit --mcp-server-spec-type=tool-spec
 # (or individually with make register-advisory-mcp / make register-spending-mcp)
@@ -67,7 +69,7 @@ DOCUMENT_AI_PROCESSOR_ID=none make deploy-reviewer-agent
 Deploy `portfolio-copilot-frontend` first so its Cloud Run URL is available for the Auth Manager 3LO continue URI in step 5. `frontend/cloudbuild.yaml` enables Native Cloud Run IAP (`--iap --no-allow-unauthenticated`), configures `REQUIRE_IAP=true` and `IAP_JWT_AUDIENCE`, discovers `AGENT_URL`, `REVIEWER_AGENT_URL`, `AGENT_IAP_AUDIENCE`, `DOCUMENT_AI_PROCESSOR_ID`, and `BROKER_KMS_KEY_NAME` (when provisioned), and mounts `REVIEWER_SCOPE_HMAC_KEY` from Secret Manager:
 
 ```bash
-make deploy-frontend
+SEC_EDGAR_USER_AGENT="PortfolioCopilot you@example.com" make deploy-frontend
 ```
 
 Grant your user browser access through IAP (if your Google account belongs to a different organization than the GCP project, also configure your OAuth 2.0 Web Client under IAP custom OAuth settings and add `https://iap.googleapis.com/v1/oauth/clientIds/<CLIENT_ID>:handleRedirect` to its Authorized redirect URIs):
@@ -85,8 +87,12 @@ gcloud beta iap web add-iam-policy-binding \
 To redeploy all five services in sequence after initial setup:
 
 ```bash
-make deploy
+OBO_ALLOWED_CLIENT_IDS="<OAUTH_CLIENT_ID>" \
+  SEC_EDGAR_USER_AGENT="PortfolioCopilot you@example.com" \
+  DOCUMENT_AI_PROCESSOR_ID=none make deploy
 ```
+
+> **Upgrading existing deployments:** Run `make setup-kms` (or `make bind-copilot-agent`) **before** redeploying `portfolio-copilot-advisory-mcp` so `portfolio-copilot-advisory-sa` holds `roles/cloudkms.cryptoKeyDecrypter` before receiving `BROKER_KMS_KEY_NAME`. If you use tag-triggered Cloud Build pipelines, update or recreate existing `portfolio-copilot-advisory-mcp-tag` and `portfolio-copilot-frontend-tag` triggers with `_SEC_EDGAR_USER_AGENT` and grant the Cloud Build service account resource-scoped `roles/cloudkms.viewer` (re-running `scripts/setup_cloudbuild_triggers.sh` grants the viewer bindings and skips existing triggers). Enable `cloudkms.googleapis.com` `DATA_READ` Data Access audit logs in GCP to audit every decrypt call.
 
 ### User Onboarding (COPILOT_USERS_GROUP)
 
@@ -167,7 +173,7 @@ rm -f "${FLAGS_FILE}"; trap - EXIT
 
 ## 6. IAM and Registry Bindings
 
-Run the binding scripts for both agents. They grant the 7 SPIFFE Agent Identity project roles, scoped `roles/aiplatform.agentContextEditor` on the passive GEAP engine, `roles/run.invoker` on `portfolio-copilot-advisory-mcp` and `portfolio-copilot-spending-mcp` (copilot only), Native Cloud Run IAP `programmaticClients` access for `portfolio-copilot-frontend-sa`, Cloud KMS `roles/cloudkms.cryptoKeyEncrypterDecrypter` on `user-broker-credentials` strictly for `portfolio-copilot-frontend-sa`, `REVIEWER_SCOPE_HMAC_KEY` secret access on the trusted Go service accounts, and the two Agent Registry MCP bindings using canonical Google OAuth scopes (`openid,https://www.googleapis.com/auth/userinfo.email` for advisory; adding `https://www.googleapis.com/auth/bigquery.readonly` for spending via `SPENDING_AUTH_PROVIDER`, which defaults to `MCP_AUTH_PROVIDER`).
+Run the binding scripts for both agents. They grant the 7 SPIFFE Agent Identity project roles, scoped `roles/aiplatform.agentContextEditor` on the passive GEAP engine, `roles/run.invoker` on `portfolio-copilot-advisory-mcp` and `portfolio-copilot-spending-mcp` (copilot only), Native Cloud Run IAP `programmaticClients` access for `portfolio-copilot-frontend-sa`, Cloud KMS `roles/cloudkms.cryptoKeyEncrypterDecrypter` on `user-broker-credentials` for `portfolio-copilot-frontend-sa` (plus decrypt-only `roles/cloudkms.cryptoKeyDecrypter` for `portfolio-copilot-advisory-sa`), `REVIEWER_SCOPE_HMAC_KEY` secret access on the trusted Go service accounts, and the two Agent Registry MCP bindings using canonical Google OAuth scopes (`openid,https://www.googleapis.com/auth/userinfo.email` for advisory; adding `https://www.googleapis.com/auth/bigquery.readonly` for spending via `SPENDING_AUTH_PROVIDER`, which defaults to `MCP_AUTH_PROVIDER`).
 
 ```bash
 # Bind both advisory and spending MCP servers (reuses MCP_AUTH_PROVIDER for spending by default)

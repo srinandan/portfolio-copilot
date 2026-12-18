@@ -17,6 +17,7 @@ package market
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -25,13 +26,31 @@ import (
 	"os"
 	"strings"
 	"time"
-	"unicode"
+	"unicode/utf8"
 
 	"portfolio-copilot/pkg/finance"
 )
 
-// DefaultAlpacaDataBaseURL is Alpaca's free market-data REST endpoint.
-const DefaultAlpacaDataBaseURL = "https://data.alpaca.markets"
+const (
+	// DefaultAlpacaDataBaseURL is Alpaca's free market-data REST endpoint.
+	DefaultAlpacaDataBaseURL = "https://data.alpaca.markets"
+	defaultQuoteTimeout      = 10 * time.Second
+	maxQuoteTickerLen        = 16
+	maxSafeTickerLogBytes    = 24
+)
+
+// ErrQuoteCredentialsRequired indicates that no Alpaca market-data credentials are
+// available for the caller. Callers may surface this message directly to users.
+var ErrQuoteCredentialsRequired = errors.New("live market quote unavailable: connect your Alpaca paper API key in Profile (/profile?tab=brokerage) or specify a limit order with limit_price_usd")
+
+// QuoteStatusError reports a non-2xx HTTP status from Alpaca's Market Data API.
+type QuoteStatusError struct {
+	StatusCode int
+}
+
+func (e *QuoteStatusError) Error() string {
+	return fmt.Sprintf("alpaca data API returned status %d", e.StatusCode)
+}
 
 // QuoteProvider fetches the latest trade price for a ticker symbol.
 type QuoteProvider interface {
@@ -66,16 +85,36 @@ func rejectQuoteRedirects(*http.Request, []*http.Request) error {
 	return http.ErrUseLastResponse
 }
 
-func isValidQuoteTicker(symbol string) bool {
-	if symbol == "" || symbol == "." || symbol == ".." || len(symbol) > 32 {
-		return false
+func formatSafeTicker(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) <= maxSafeTickerLogBytes {
+		return trimmed
 	}
-	for _, r := range symbol {
-		if unicode.IsSpace(r) || r == '/' || r == '\\' || r < 0x20 || r == 0x7f {
-			return false
+	end := maxSafeTickerLogBytes
+	for end > 0 && !utf8.RuneStart(trimmed[end]) {
+		end--
+	}
+	return trimmed[:end] + "..."
+}
+
+// ValidateQuoteTicker normalizes and validates a ticker symbol against ^[A-Z0-9._-]{1,16}$
+// (rejecting "." and ".."). Error messages truncate reflected input.
+func ValidateQuoteTicker(raw string) (string, error) {
+	symbol := strings.ToUpper(strings.TrimSpace(raw))
+	if symbol == "" {
+		return "", fmt.Errorf("ticker must not be empty")
+	}
+	if symbol == "." || symbol == ".." || len(symbol) > maxQuoteTickerLen {
+		return "", fmt.Errorf("invalid ticker %q", formatSafeTicker(raw))
+	}
+	for i := 0; i < len(symbol); i++ {
+		c := symbol[i]
+		isValid := (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-'
+		if !isValid {
+			return "", fmt.Errorf("invalid ticker %q", formatSafeTicker(raw))
 		}
 	}
-	return true
+	return symbol, nil
 }
 
 // NewAlpacaQuoteClient builds a quote client from config or ALPACA_API_KEY_ID / ALPACA_API_SECRET env vars.
@@ -94,9 +133,12 @@ func NewAlpacaQuoteClient(cfg AlpacaQuoteConfig) *AlpacaQuoteClient {
 	}
 	var hc *http.Client
 	if cfg.HTTPClient == nil {
-		hc = &http.Client{Timeout: 10 * time.Second, CheckRedirect: rejectQuoteRedirects}
+		hc = &http.Client{Timeout: defaultQuoteTimeout, CheckRedirect: rejectQuoteRedirects}
 	} else {
 		cp := *cfg.HTTPClient
+		if cp.Timeout <= 0 {
+			cp.Timeout = defaultQuoteTimeout
+		}
 		cp.CheckRedirect = rejectQuoteRedirects
 		hc = &cp
 	}
@@ -112,12 +154,9 @@ func NewAlpacaQuoteClient(cfg AlpacaQuoteConfig) *AlpacaQuoteClient {
 // GetQuote returns the latest trade price for ticker. When AllowMockFallback is true,
 // missing credentials or upstream errors fall back to finance.MockQuote.
 func (c *AlpacaQuoteClient) GetQuote(ctx context.Context, ticker string) (float64, error) {
-	symbol := strings.ToUpper(strings.TrimSpace(ticker))
-	if symbol == "" {
-		return 0, fmt.Errorf("ticker must not be empty")
-	}
-	if !isValidQuoteTicker(symbol) {
-		return 0, fmt.Errorf("invalid ticker %q", ticker)
+	symbol, err := ValidateQuoteTicker(ticker)
+	if err != nil {
+		return 0, err
 	}
 	price, err := c.fetchLiveQuote(ctx, symbol)
 	if err == nil {
@@ -133,12 +172,9 @@ func (c *AlpacaQuoteClient) GetQuote(ctx context.Context, ticker string) (float6
 // GetQuoteWithCredentials fetches a strictly live trade price using explicit per-user
 // credentials. Unlike GetQuote, it never falls back to finance.MockQuote.
 func (c *AlpacaQuoteClient) GetQuoteWithCredentials(ctx context.Context, ticker, apiKeyID, apiSecret string) (float64, error) {
-	symbol := strings.ToUpper(strings.TrimSpace(ticker))
-	if symbol == "" {
-		return 0, fmt.Errorf("ticker must not be empty")
-	}
-	if !isValidQuoteTicker(symbol) {
-		return 0, fmt.Errorf("invalid ticker %q", ticker)
+	symbol, err := ValidateQuoteTicker(ticker)
+	if err != nil {
+		return 0, err
 	}
 	price, err := c.fetchLiveQuoteWithCredentials(ctx, symbol, strings.TrimSpace(apiKeyID), strings.TrimSpace(apiSecret))
 	if err != nil {
@@ -153,7 +189,7 @@ func (c *AlpacaQuoteClient) fetchLiveQuote(ctx context.Context, symbol string) (
 
 func (c *AlpacaQuoteClient) fetchLiveQuoteWithCredentials(ctx context.Context, symbol, key, secret string) (float64, error) {
 	if key == "" || secret == "" {
-		return 0, fmt.Errorf("live market quote unavailable: connect your Alpaca paper API key in Profile (/profile?tab=brokerage) or specify a limit order with limit_price_usd")
+		return 0, ErrQuoteCredentialsRequired
 	}
 	endpoint := fmt.Sprintf("%s/v2/stocks/%s/trades/latest", c.baseURL, url.PathEscape(symbol))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
@@ -171,7 +207,7 @@ func (c *AlpacaQuoteClient) fetchLiveQuoteWithCredentials(ctx context.Context, s
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return 0, fmt.Errorf("alpaca data API returned status %d", resp.StatusCode)
+		return 0, &QuoteStatusError{StatusCode: resp.StatusCode}
 	}
 	var payload struct {
 		Trade struct {

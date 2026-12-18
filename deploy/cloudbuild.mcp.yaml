@@ -110,12 +110,26 @@ steps:
             echo "ERROR: spending mode must not deploy to portfolio-copilot-advisory-mcp" >&2
             exit 1
           fi
-          if [[ "$${MOUNT_REVIEWER_SECRET}" == "true" ]]; then
+          if [[ "$${MCP_MODE}" == "advisory" ]]; then
+          # Size above default 512Mi so concurrent SEC EDGAR XBRL companyfacts decodes (up to 32 MiB each) have headroom.
+          DEPLOY_ARGS+=(--memory=1Gi)
+        fi
+        if [[ "$${MOUNT_REVIEWER_SECRET}" == "true" ]]; then
             echo "ERROR: spending mode must not mount REVIEWER_SCOPE_HMAC_KEY" >&2
             exit 1
           fi
-        elif [[ -z "$${SERVICE_ACCOUNT:-}" ]]; then
-          SERVICE_ACCOUNT="portfolio-copilot-advisory-sa@$${PROJECT_ID}.iam.gserviceaccount.com"
+        else
+          if [[ -z "$${SEC_EDGAR_USER_AGENT//[[:space:]]/}" ]]; then
+            echo "ERROR: advisory mode requires _SEC_EDGAR_USER_AGENT (for example, 'PortfolioCopilot you@example.com')" >&2
+            exit 1
+          fi
+          if [[ -z "$${SERVICE_ACCOUNT:-}" ]]; then
+            SERVICE_ACCOUNT="portfolio-copilot-advisory-sa@$${PROJECT_ID}.iam.gserviceaccount.com"
+          fi
+        fi
+        if [[ -n "$${SEC_EDGAR_USER_AGENT:-}" ]] && { (( $${#SEC_EDGAR_USER_AGENT} > 256 )) || [[ "$${SEC_EDGAR_USER_AGENT}" =~ [[:cntrl:]] ]]; }; then
+          echo "ERROR: _SEC_EDGAR_USER_AGENT must be at most 256 characters and contain no control characters" >&2
+          exit 1
         fi
         for val in "$${MCP_MODE}" "$${PROJECT_ID}" "$${SERVICE}" "$${ALLOW_HEADLESS_IAM_CALLERS}" \
           "$${BIGQUERY_DATASET}" "$${SEC_EDGAR_USER_AGENT:-}" "$${OBO_ALLOWED_CLIENT_IDS:-}" "$${OBO_REQUIRED_SCOPES:-}"; do
@@ -131,9 +145,19 @@ steps:
           ENV_VARS="$${ENV_VARS}|BIGQUERY_PROJECT_ID=$${PROJECT_ID}|BIGQUERY_DATASET=$${BIGQUERY_DATASET}"
         else
           ENV_VARS="$${ENV_VARS}|FIRESTORE_PROJECT_ID=$${PROJECT_ID}"
-        fi
-        if [[ -n "$${SEC_EDGAR_USER_AGENT:-}" ]]; then
-          ENV_VARS="$${ENV_VARS}|SEC_EDGAR_USER_AGENT=$${SEC_EDGAR_USER_AGENT}"
+          if KMS_ERR=$(gcloud kms keys describe user-broker-credentials --keyring=portfolio-copilot --location="$${REGION}" --project="$${PROJECT_ID}" 2>&1 >/dev/null); then
+            BROKER_KMS_KEY_NAME="projects/$${PROJECT_ID}/locations/$${REGION}/keyRings/portfolio-copilot/cryptoKeys/user-broker-credentials"
+            echo "Deploying $${SERVICE} with Cloud KMS key $${BROKER_KMS_KEY_NAME} for per-user Alpaca paper quote lookups"
+            ENV_VARS="$${ENV_VARS}|BROKER_KMS_KEY_NAME=$${BROKER_KMS_KEY_NAME}"
+          elif [[ "$${KMS_ERR}" == *"NOT_FOUND"* || "$${KMS_ERR,,}" == *"not found"* ]]; then
+            echo "WARN: Cloud KMS key portfolio-copilot/user-broker-credentials not found in $${REGION}; per-user Alpaca quote lookups will be unavailable until make setup-kms is run"
+          else
+            echo "ERROR: failed to inspect Cloud KMS key portfolio-copilot/user-broker-credentials: $${KMS_ERR}" >&2
+            exit 1
+          fi
+          if [[ -n "$${SEC_EDGAR_USER_AGENT:-}" ]]; then
+            ENV_VARS="$${ENV_VARS}|SEC_EDGAR_USER_AGENT=$${SEC_EDGAR_USER_AGENT}"
+          fi
         fi
         if [[ -n "$${OBO_ALLOWED_CLIENT_IDS:-}" ]]; then
           ENV_VARS="$${ENV_VARS}|OBO_ALLOWED_CLIENT_IDS=$${OBO_ALLOWED_CLIENT_IDS}"
@@ -155,6 +179,10 @@ steps:
           --set-env-vars="$${ENV_VARS}"
           --quiet
         )
+        if [[ "$${MCP_MODE}" == "advisory" ]]; then
+          # Size above default 512Mi so concurrent SEC EDGAR XBRL companyfacts decodes (up to 32 MiB each) have headroom.
+          DEPLOY_ARGS+=(--memory=1Gi)
+        fi
         if [[ "$${MOUNT_REVIEWER_SECRET}" == "true" ]]; then
           # Fail the build if REVIEWER_SCOPE_HMAC_KEY is missing: Cloud Run GFE strips
           # X-Serverless-Authorization before reaching the container, so the BFF-signed

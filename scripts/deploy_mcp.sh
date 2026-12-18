@@ -60,7 +60,15 @@ if [[ -z "${OBO_ALLOWED_CLIENT_IDS//[,[:space:]]/}" ]]; then
   echo "ERROR: OBO_ALLOWED_CLIENT_IDS (or SPENDING_OBO_ALLOWED_CLIENT_IDS for spending mode) is required for Cloud Run deploys." >&2
   exit 1
 fi
+if [[ "${MODE}" == "advisory" && -z "${SEC_EDGAR_USER_AGENT//[[:space:]]/}" ]]; then
+  echo "ERROR: SEC_EDGAR_USER_AGENT is required for advisory Cloud Run deploys (for example, 'PortfolioCopilot you@example.com')." >&2
+  exit 1
+fi
 
+if [[ -n "${SEC_EDGAR_USER_AGENT}" ]] && { (( ${#SEC_EDGAR_USER_AGENT} > 256 )) || [[ "${SEC_EDGAR_USER_AGENT}" =~ [[:cntrl:]] ]]; }; then
+  echo "ERROR: SEC_EDGAR_USER_AGENT must be at most 256 characters and contain no control characters." >&2
+  exit 1
+fi
 for val in "${COMMIT_SHA}" "${REGION}" "${SERVICE}" "${MODE}" "${SERVICE_ACCOUNT}" \
   "${ALLOW_HEADLESS_IAM_CALLERS}" "${SEC_EDGAR_USER_AGENT}" "${OBO_ALLOWED_CLIENT_IDS}" \
   "${OBO_REQUIRED_SCOPES}" "${MOUNT_REVIEWER_SECRET}" "${BIGQUERY_DATASET}" "${COMPONENT}"; do

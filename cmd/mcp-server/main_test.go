@@ -15,9 +15,12 @@
 package main
 
 import (
+	"context"
 	"reflect"
+	"strings"
 	"testing"
 
+	"portfolio-copilot/pkg/market"
 	"portfolio-copilot/pkg/mcpserver"
 )
 
@@ -190,4 +193,156 @@ func TestAllowMCPMockFallback(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestValidateAdvisoryMarketConfig(t *testing.T) {
+	cases := []struct {
+		name    string
+		mode    mcpserver.Mode
+		env     map[string]string
+		wantErr bool
+	}{
+		{
+			name:    "spending mode ignores missing SEC EDGAR and partial Alpaca env",
+			mode:    mcpserver.ModeSpending,
+			env:     map[string]string{"K_SERVICE": "portfolio-copilot-spending-mcp", "ALPACA_API_KEY_ID": "only-key"},
+			wantErr: false,
+		},
+		{
+			name:    "advisory local dev allows unset SEC EDGAR and Alpaca",
+			mode:    mcpserver.ModeAdvisory,
+			env:     map[string]string{},
+			wantErr: false,
+		},
+		{
+			name:    "advisory rejects ALPACA_API_KEY_ID without secret",
+			mode:    mcpserver.ModeAdvisory,
+			env:     map[string]string{"ALPACA_API_KEY_ID": "pk-test"},
+			wantErr: true,
+		},
+		{
+			name:    "advisory rejects ALPACA_API_SECRET without key",
+			mode:    mcpserver.ModeAdvisory,
+			env:     map[string]string{"ALPACA_API_SECRET": "sec-test"},
+			wantErr: true,
+		},
+		{
+			name:    "advisory Cloud Run rejects missing SEC_EDGAR_USER_AGENT",
+			mode:    mcpserver.ModeAdvisory,
+			env:     map[string]string{"K_SERVICE": "portfolio-copilot-advisory-mcp"},
+			wantErr: true,
+		},
+		{
+			name:    "advisory Cloud Run rejects blank SEC_EDGAR_USER_AGENT",
+			mode:    mcpserver.ModeAdvisory,
+			env:     map[string]string{"K_SERVICE": "portfolio-copilot-advisory-mcp", "SEC_EDGAR_USER_AGENT": "   "},
+			wantErr: true,
+		},
+		{
+			name:    "advisory rejects SEC_EDGAR_USER_AGENT with newline",
+			mode:    mcpserver.ModeAdvisory,
+			env:     map[string]string{"SEC_EDGAR_USER_AGENT": "App ops@example.com\nX-Injected: 1"},
+			wantErr: true,
+		},
+		{
+			name:    "advisory rejects SEC_EDGAR_USER_AGENT with carriage return or tab",
+			mode:    mcpserver.ModeAdvisory,
+			env:     map[string]string{"SEC_EDGAR_USER_AGENT": "App\tops@example.com\r"},
+			wantErr: true,
+		},
+		{
+			name:    "advisory rejects SEC_EDGAR_USER_AGENT exceeding 256 bytes",
+			mode:    mcpserver.ModeAdvisory,
+			env:     map[string]string{"SEC_EDGAR_USER_AGENT": "App " + strings.Repeat("a", 260)},
+			wantErr: true,
+		},
+		{
+			name:    "advisory rejects malformed BROKER_KMS_KEY_NAME",
+			mode:    mcpserver.ModeAdvisory,
+			env:     map[string]string{"BROKER_KMS_KEY_NAME": "not-a-kms-key"},
+			wantErr: true,
+		},
+		{
+			name:    "spending mode ignores malformed BROKER_KMS_KEY_NAME",
+			mode:    mcpserver.ModeSpending,
+			env:     map[string]string{"K_SERVICE": "portfolio-copilot-spending-mcp", "BROKER_KMS_KEY_NAME": "not-a-kms-key"},
+			wantErr: false,
+		},
+		{
+			name: "advisory Cloud Run passes with SEC_EDGAR_USER_AGENT and valid BROKER_KMS_KEY_NAME",
+			mode: mcpserver.ModeAdvisory,
+			env: map[string]string{
+				"K_SERVICE":            "portfolio-copilot-advisory-mcp",
+				"SEC_EDGAR_USER_AGENT": "PortfolioCopilot ops@example.com",
+				"BROKER_KMS_KEY_NAME":  "projects/example-proj/locations/us-central1/keyRings/portfolio-copilot/cryptoKeys/user-broker-credentials",
+			},
+			wantErr: false,
+		},
+		{
+			name: "advisory Cloud Run passes with SEC_EDGAR_USER_AGENT and both Alpaca vars",
+			mode: mcpserver.ModeAdvisory,
+			env: map[string]string{
+				"K_SERVICE":            "portfolio-copilot-advisory-mcp",
+				"SEC_EDGAR_USER_AGENT": "PortfolioCopilot ops@example.com",
+				"ALPACA_API_KEY_ID":    "pk-test",
+				"ALPACA_API_SECRET":    "sec-test",
+			},
+			wantErr: false,
+		},
+		{
+			name: "advisory Cloud Run passes with SEC_EDGAR_USER_AGENT and neither Alpaca var",
+			mode: mcpserver.ModeAdvisory,
+			env: map[string]string{
+				"K_SERVICE":            "portfolio-copilot-advisory-mcp",
+				"SEC_EDGAR_USER_AGENT": "PortfolioCopilot ops@example.com",
+			},
+			wantErr: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateAdvisoryMarketConfig(func(k string) string { return tc.env[k] }, tc.mode)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("validateAdvisoryMarketConfig() err = %v, wantErr = %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestNewAdvisoryMarketProviders(t *testing.T) {
+	t.Setenv("SEC_EDGAR_USER_AGENT", "")
+	t.Setenv("ALPACA_API_KEY_ID", "")
+	t.Setenv("ALPACA_API_SECRET", "")
+
+	t.Run("uses cached SEC EDGAR when user agent is set", func(t *testing.T) {
+		env := map[string]string{"SEC_EDGAR_USER_AGENT": "PortfolioCopilot ops@example.com"}
+		fundamentals, quotes := newAdvisoryMarketProviders(func(k string) string { return env[k] }, false)
+		if _, ok := fundamentals.(*market.CachedFundamentalsProvider); !ok {
+			t.Fatalf("fundamentals = %T, want *market.CachedFundamentalsProvider", fundamentals)
+		}
+		if _, err := quotes.GetQuote(context.Background(), "NVDA"); err == nil {
+			t.Fatal("expected quote lookup without credentials to fail closed when mock fallback is disabled")
+		}
+	})
+
+	t.Run("disables mock fundamentals and quotes when fallback is off", func(t *testing.T) {
+		fundamentals, quotes := newAdvisoryMarketProviders(func(string) string { return "" }, false)
+		if fundamentals != nil {
+			t.Fatalf("fundamentals = %T, want nil", fundamentals)
+		}
+		if _, err := quotes.GetQuote(context.Background(), "NVDA"); err == nil {
+			t.Fatal("expected quote lookup without credentials to fail closed")
+		}
+	})
+
+	t.Run("uses mock fundamentals and quote fallback in local dev", func(t *testing.T) {
+		fundamentals, quotes := newAdvisoryMarketProviders(func(string) string { return "" }, true)
+		if _, ok := fundamentals.(*market.MockFundamentalsProvider); !ok {
+			t.Fatalf("fundamentals = %T, want *market.MockFundamentalsProvider", fundamentals)
+		}
+		if price, err := quotes.GetQuote(context.Background(), "NVDA"); err != nil || price <= 0 {
+			t.Fatalf("expected mock quote in local dev, got price=%v err=%v", price, err)
+		}
+	})
 }

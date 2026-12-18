@@ -16,6 +16,8 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 
@@ -343,7 +345,8 @@ func (c *Client) GetBrokerCredentials(ctx context.Context, userID string) (*cont
 	if err := ValidateUserID(userID); err != nil {
 		return nil, err
 	}
-	ctx, span := tracer.Start(ctx, "store.GetBrokerCredentials", trace.WithAttributes(attribute.String("user_id", userID)))
+	sum := sha256.Sum256([]byte(userID))
+	ctx, span := tracer.Start(ctx, "store.GetBrokerCredentials", trace.WithAttributes(attribute.String("user_id_hash", hex.EncodeToString(sum[:8]))))
 	defer span.End()
 
 	docRef := c.fs.Collection(collectionBrokerCreds).Doc(userID)

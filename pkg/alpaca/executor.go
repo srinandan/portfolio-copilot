@@ -31,6 +31,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"portfolio-copilot/pkg/brokercrypto"
 	"portfolio-copilot/pkg/contracts"
 )
 
@@ -71,10 +72,7 @@ type ExecutionResult struct {
 }
 
 // Credentials carries per-user Alpaca paper API credentials for a single call.
-type Credentials struct {
-	APIKeyID  string `json:"api_key_id"`
-	APISecret string `json:"api_secret"`
-}
+type Credentials = brokercrypto.Credentials
 
 // AccountInfo summarizes the verified Alpaca paper account returned by GET /v2/account.
 type AccountInfo struct {

@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -347,7 +348,7 @@ func TestAlpacaQuoteClient(t *testing.T) {
 
 	t.Run("rejects invalid tickers even when mock fallback enabled", func(t *testing.T) {
 		c := NewAlpacaQuoteClient(AlpacaQuoteConfig{AllowMockFallback: true})
-		for _, bad := range []string{".", "..", "AAPL/FOO", `AAPL\FOO`, "AA PL"} {
+		for _, bad := range []string{".", "..", "AAPL/FOO", `AAPL\FOO`, "AA PL", "AAPL?x=1", "AAPL#frag", "AAPL%20", strings.Repeat("A", 17)} {
 			if _, err := c.GetQuote(context.Background(), bad); err == nil {
 				t.Errorf("GetQuote(%q) = nil error, want rejection", bad)
 			}
@@ -389,6 +390,113 @@ func TestAlpacaQuoteClient(t *testing.T) {
 		}
 		if _, err := c.GetQuote(context.Background(), "HUGE"); err == nil {
 			t.Fatal("expected oversized (>64KiB) response to fail decoding")
+		}
+	})
+}
+
+type slowFundamentalsProvider struct {
+	calls   atomic.Int32
+	started chan struct{}
+	release chan struct{}
+	snap    *contracts.FundamentalsSnapshot
+}
+
+func (p *slowFundamentalsProvider) GetFundamentals(_ context.Context, _ string) (*contracts.FundamentalsSnapshot, error) {
+	if p.calls.Add(1) == 1 {
+		close(p.started)
+	}
+	<-p.release
+	return p.snap, nil
+}
+
+func TestMarketHardening(t *testing.T) {
+	t.Run("ValidateSECUserAgent rejects control chars, non-ASCII, and >256 bytes", func(t *testing.T) {
+		for _, bad := range []string{"App\nEvil", "App\rEvil", "App\tEvil", "App\x00", "App\x7f", "App \u00e9", strings.Repeat("x", 257)} {
+			if err := ValidateSECUserAgent(bad); err == nil {
+				t.Errorf("ValidateSECUserAgent(%q) = nil, want error", bad)
+			}
+		}
+		if err := ValidateSECUserAgent("PortfolioCopilot, Inc. ops@example.com"); err != nil {
+			t.Errorf("unexpected error for valid user agent: %v", err)
+		}
+	})
+
+	t.Run("SECEdgarClient refuses redirects, skips non-positive CIKs, and sanitizes entity names", func(t *testing.T) {
+		targetHit := false
+		target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			targetHit = true
+			_, _ = w.Write([]byte(`{}`))
+		}))
+		defer target.Close()
+
+		redir := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, target.URL, http.StatusFound)
+		}))
+		defer redir.Close()
+
+		rc := NewSECEdgarClient(SECEdgarConfig{UserAgent: "Test ops@example.com", WWWBaseURL: redir.URL, DataBaseURL: redir.URL, HTTPClient: redir.Client()})
+		if _, _, err := rc.ResolveCIK(context.Background(), "AAPL"); err == nil {
+			t.Fatal("expected SEC redirect to fail")
+		}
+		if targetHit {
+			t.Fatal("SECEdgarClient must not follow HTTP redirects")
+		}
+
+		tickerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"0":{"cik_str":0,"ticker":"ZERO","title":"Zero"},"1":{"cik_str":-5,"ticker":"NEG","title":"Neg"},"2":{"cik_str":320193,"ticker":"AAPL","title":"Apple"}}`))
+		}))
+		defer tickerSrv.Close()
+
+		tc := NewSECEdgarClient(SECEdgarConfig{UserAgent: "Test ops@example.com", WWWBaseURL: tickerSrv.URL, DataBaseURL: tickerSrv.URL, HTTPClient: tickerSrv.Client()})
+		for _, bad := range []string{"ZERO", "NEG"} {
+			if _, _, err := tc.ResolveCIK(context.Background(), bad); err == nil {
+				t.Errorf("expected non-positive CIK ticker %s to be skipped", bad)
+			}
+		}
+		if _, _, err := tc.ResolveCIK(context.Background(), strings.Repeat("Z", 300)); err == nil || len(err.Error()) > 100 {
+			t.Fatalf("expected truncated ResolveCIK error, got %v", err)
+		}
+
+		dirtyJSON := `{"entityName":"Acme\n\t\u202eCorp\u0000 ` + strings.Repeat("X", 260) + `","facts":{"us-gaap":{}}}`
+		snap, err := NormalizeCompanyFacts([]byte(dirtyJSON), "ACME", "0000000001")
+		if err != nil {
+			t.Fatalf("NormalizeCompanyFacts: %v", err)
+		}
+		if snap.CompanyName == nil || strings.ContainsAny(*snap.CompanyName, "\n\t\x00\u202e") || len(*snap.CompanyName) > maxSECEntityNameBytes {
+			t.Fatalf("CompanyName was not sanitized/truncated: %q", *snap.CompanyName)
+		}
+	})
+
+	t.Run("CachedFundamentalsProvider coalesces concurrent cache misses", func(t *testing.T) {
+		slow := &slowFundamentalsProvider{
+			started: make(chan struct{}),
+			release: make(chan struct{}),
+			snap:    &contracts.FundamentalsSnapshot{Ticker: "NVDA"},
+		}
+		cached := NewCachedFundamentalsProvider(slow, NewInMemoryTTLCache(time.Minute, nil))
+		var wg sync.WaitGroup
+		const workers = 5
+		errs := make(chan error, workers)
+		for i := 0; i < workers; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_, err := cached.GetFundamentals(context.Background(), "NVDA")
+				errs <- err
+			}()
+		}
+		<-slow.started
+		time.Sleep(15 * time.Millisecond)
+		close(slow.release)
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			if err != nil {
+				t.Fatalf("concurrent GetFundamentals failed: %v", err)
+			}
+		}
+		if got := slow.calls.Load(); got != 1 {
+			t.Fatalf("underlying provider calls = %d, want 1", got)
 		}
 	})
 }

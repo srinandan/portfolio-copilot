@@ -41,15 +41,18 @@ DOCUMENT_AI_PROCESSOR_ID ?= $(shell cd .. && go run ./scripts/setup_processor.go
 AGENT_SERVICE ?= portfolio-copilot-agent
 AGENT_IAP_AUDIENCE ?= $(shell gcloud iam service-accounts describe "$(SERVICE_ACCOUNT_EMAIL)" --project="$(GOOGLE_CLOUD_PROJECT)" --format="value(oauth2ClientId)" 2>/dev/null || true)
 
+# Pass SEC_EDGAR_USER_AGENT strictly through the inherited environment (never
+# referenced or expanded by Make or /bin/sh); deploy_frontend.sh validates all
+# substitutions before submitting Cloud Build.
+deploy: export _COMMIT_SHA := $(_COMMIT_SHA)
+deploy: export AGENT_SERVICE := $(AGENT_SERVICE)
+deploy: export AGENT_IAP_AUDIENCE := $(AGENT_IAP_AUDIENCE)
+deploy: export DOCUMENT_AI_PROCESSOR_ID := $(DOCUMENT_AI_PROCESSOR_ID)
+deploy: export DOCUMENT_AI_LOCATION := $(DOCUMENT_AI_LOCATION)
+deploy: export GOOGLE_CLOUD_PROJECT := $(GOOGLE_CLOUD_PROJECT)
+deploy: export GOOGLE_CLOUD_LOCATION := $(GOOGLE_CLOUD_LOCATION)
 deploy:
-	export _COMMIT_SHA=${_COMMIT_SHA} ;\
-	export REGION=${GOOGLE_CLOUD_LOCATION} ;\
-	export PROJECT_ID=${GOOGLE_CLOUD_PROJECT} ;\
-	export PROJECT_NUMBER=${PROJECT_NUMBER} ;\
-	cd .. && gcloud builds submit \
-	  --config=frontend/cloudbuild.yaml \
-	  --region=${GOOGLE_CLOUD_LOCATION} \
-	  --substitutions=_COMMIT_SHA=${_COMMIT_SHA},_REGION=${GOOGLE_CLOUD_LOCATION},_AGENT_SERVICE=${AGENT_SERVICE},_AGENT_IAP_AUDIENCE=${AGENT_IAP_AUDIENCE},_DOCUMENT_AI_PROCESSOR_ID=${DOCUMENT_AI_PROCESSOR_ID},_DOCUMENT_AI_LOCATION=${DOCUMENT_AI_LOCATION}
+	../scripts/deploy_frontend.sh
 
 clean:
 	rm -rf dist node_modules
