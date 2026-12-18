@@ -61,6 +61,16 @@ spec:
           env:
             - name: LOG_LEVEL
               value: "info"
+            - name: OTEL_MODE
+              value: "otlp"
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: "https://telemetry.googleapis.com"
+            - name: OTEL_SERVICE_NAME
+              value: "${GCHAT_SERVICE_NAME}"
+            - name: GOOGLE_CLOUD_PROJECT
+              value: "${PROJECT_ID}"
+            - name: GOOGLE_CLOUD_LOCATION
+              value: "${REGION}"
             - name: A2A_TARGET_URL
               value: "${A2A_TARGET_URL}"
             - name: A2A_IAP_AUDIENCE
@@ -81,6 +91,20 @@ spec:
               value: "${GCHAT_SYNC_BUDGET}"
             - name: GCHAT_MULTIUSER_SPACES
               value: "${GCHAT_MULTIUSER_SPACES}"
+            - name: GCHAT_ALLOW_SHARED_SA_3LO
+              value: "${GCHAT_ALLOW_SHARED_SA_3LO}"
+            - name: GCHAT_USER_ASSERTION_MODE
+              value: "${GCHAT_USER_ASSERTION_MODE}"
+            - name: GCHAT_USER_ASSERTION_HEADER
+              value: "${GCHAT_USER_ASSERTION_HEADER}"
+            - name: GCHAT_USER_ASSERTION_AUDIENCE
+              value: "${GCHAT_USER_ASSERTION_AUDIENCE}"
+            - name: GCHAT_USER_ASSERTION_TTL
+              value: "${GCHAT_USER_ASSERTION_TTL}"
+            - name: GCHAT_AUTH_CONTINUE_URI
+              value: "${GCHAT_AUTH_CONTINUE_URI}"
+            - name: GCHAT_ALLOW_SA_JWT_WITH_CLOUD_RUN_IAM
+              value: "${GCHAT_ALLOW_SA_JWT_WITH_CLOUD_RUN_IAM}"
             - name: GCHAT_WELCOME_MESSAGE
               value: "${GCHAT_WELCOME_MESSAGE}"
             - name: GCHAT_CARD_TITLE
