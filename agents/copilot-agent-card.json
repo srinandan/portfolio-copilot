@@ -1,7 +1,7 @@
 {
   "name": "Portfolio Copilot",
   "description": "Read-only personal finance and portfolio governance assistant for analyzing drift, reviewing spending, researching equities, assessing IPS suitability, and drafting compliant rebalancing proposals for human approval.",
-  "version": "0.10.1",
+  "version": "0.10.2",
   "provider": {
     "organization": "Portfolio Copilot",
     "url": "https://github.com/srinandan/portfolio-copilot"
