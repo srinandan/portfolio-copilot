@@ -34,9 +34,20 @@ const (
 )
 
 var (
-	validUserIDRegex  = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
-	validDatasetRegex = regexp.MustCompile(`^[a-zA-Z0-9_]{1,128}$`)
+	validUserIDRegex    = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+	validDatasetRegex   = regexp.MustCompile(`^[a-zA-Z0-9_]{1,128}$`)
+	validProjectIDRegex = regexp.MustCompile(`^[a-z][a-z0-9-]{4,28}[a-z0-9]$`)
 )
+
+// ValidateProjectID verifies that a GCP project ID conforms to the 6-30 character
+// lowercase alphanumeric/hyphen format ^[a-z][a-z0-9-]{4,28}[a-z0-9]$.
+func ValidateProjectID(projectID string) error {
+	trimmed := strings.TrimSpace(projectID)
+	if trimmed == "" || !validProjectIDRegex.MatchString(trimmed) {
+		return fmt.Errorf("invalid BigQuery projectID format: %q", projectID)
+	}
+	return nil
+}
 
 // ValidateUserID verifies that a user_id conforms to the safe identifier format ^[a-zA-Z0-9_-]{1,64}$.
 func ValidateUserID(userID string) error {

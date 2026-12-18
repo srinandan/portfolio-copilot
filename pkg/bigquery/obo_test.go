@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -59,13 +60,25 @@ func newTestOBOClient(t *testing.T, handler http.HandlerFunc) (*OBOClient, *http
 
 func TestNewOBOClient_Validation(t *testing.T) {
 	ts := staticTokenSource{tok: &oauth2.Token{AccessToken: "sa-tok"}}
-	if _, err := newOBOClient("", "portfolio_copilot", "https://example.invalid", nil, ts); err == nil {
-		t.Fatal("expected error for empty projectID")
+	for _, badProject := range []string{
+		"",
+		"   ",
+		"proj",
+		"Test-Project",
+		"1test-project",
+		"test-project-",
+		"test_project",
+		"../evil-proj",
+		"a" + strings.Repeat("b", 30),
+	} {
+		if _, err := newOBOClient(badProject, "portfolio_copilot", "https://example.invalid", nil, ts); err == nil {
+			t.Errorf("expected error for invalid projectID %q", badProject)
+		}
 	}
-	if _, err := newOBOClient("proj", "bad-dataset;drop", "https://example.invalid", nil, ts); err == nil {
+	if _, err := newOBOClient("test-project", "bad-dataset;drop", "https://example.invalid", nil, ts); err == nil {
 		t.Fatal("expected error for invalid dataset")
 	}
-	c, err := newOBOClient("proj", "", "https://example.invalid", nil, ts)
+	c, err := newOBOClient("test-project", "", "https://example.invalid", nil, ts)
 	if err != nil {
 		t.Fatalf("unexpected error with empty dataset default: %v", err)
 	}
@@ -172,6 +185,12 @@ func TestOBOClient_DryRunValidateSQL(t *testing.T) {
 			"SELECT x FROM UNNEST(GENERATE_TIMESTAMP_ARRAY('2026-01-01', '2026-01-02', INTERVAL 1 SECOND)) AS x",
 			"SELECT REPEAT('a', 100000) FROM checking_transactions",
 			"SELECT a.amount FROM checking_transactions a CROSS JOIN checking_transactions b",
+			"SELECT amount FROM checking_transactions FOR SYSTEM_TIME AS OF TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 1 HOUR)",
+			"SELECT amount FROM checking_transactions FOR /* split */ SYSTEM_TIME AS OF CURRENT_TIMESTAMP()",
+			"SELECT * FROM APPENDS(TABLE checking_transactions, NULL, NULL)",
+			"SELECT amount FROM APPENDS (TABLE checking_transactions, NULL, NULL)",
+			"SELECT amount FROM CHANGES(TABLE checking_transactions, NULL, NULL)",
+			"SELECT amount FROM CHANGES /* split */ (TABLE checking_transactions, NULL, NULL)",
 			"SELECT user_id FROM checking_transactions",
 			"SELECT USER_EMAIL FROM checking_transactions",
 			"SELECT raw_category FROM checking_transactions",
@@ -188,6 +207,9 @@ func TestOBOClient_DryRunValidateSQL(t *testing.T) {
 		}
 		if calls.Load() != 0 {
 			t.Errorf("expected 0 HTTP calls on precheck rejection, got %d", calls.Load())
+		}
+		if err := precheckSQL("SELECT description AS changes FROM checking_transactions WHERE description = 'changes'"); err != nil {
+			t.Errorf("unexpected precheck rejection for benign 'changes' identifier: %v", err)
 		}
 	})
 
@@ -303,7 +325,7 @@ func TestOBOClient_ExecuteUserQuery(t *testing.T) {
 			}`))
 		})
 
-		res, err := c.ExecuteUserQuery(t.Context(), "user-3lo-tok", UserQueryRequest{
+		res, err := c.executeUserQuery(t.Context(), "user-3lo-tok", UserQueryRequest{
 			SQL:   "SELECT 1",
 			Limit: 10,
 		})
@@ -381,7 +403,7 @@ func TestOBOClient_ExecuteUserQuery(t *testing.T) {
 			_, _ = w.Write([]byte(`{"jobComplete": true, "schema": {"fields": [{"name": "x", "type": "INTEGER"}]}, "rows": [{"f": [{"v": "9"}]}]}`))
 		})
 
-		res, err := c.ExecuteUserQuery(t.Context(), "user-tok", UserQueryRequest{SQL: "SELECT 9 AS x", Limit: 5})
+		res, err := c.executeUserQuery(t.Context(), "user-tok", UserQueryRequest{SQL: "SELECT 9 AS x", Limit: 5})
 		if err != nil {
 			t.Fatalf("ExecuteUserQuery polling: %v", err)
 		}
@@ -402,7 +424,7 @@ func TestOBOClient_ExecuteUserQuery(t *testing.T) {
 		})
 		ctx, cancel := context.WithTimeout(t.Context(), 25*time.Millisecond)
 		defer cancel()
-		if _, err := c.ExecuteUserQuery(ctx, "user-tok", UserQueryRequest{SQL: "SELECT 1", Limit: 5}); err == nil {
+		if _, err := c.executeUserQuery(ctx, "user-tok", UserQueryRequest{SQL: "SELECT 1", Limit: 5}); err == nil {
 			t.Fatal("expected timeout error while polling")
 		}
 	})
@@ -422,7 +444,7 @@ func TestOBOClient_ExecuteUserQuery(t *testing.T) {
 		})
 		c.maxPollAttempts = 3
 		c.pollDelay = 0
-		if _, err := c.ExecuteUserQuery(t.Context(), "user-tok", UserQueryRequest{SQL: "SELECT 1", Limit: 5}); err == nil {
+		if _, err := c.executeUserQuery(t.Context(), "user-tok", UserQueryRequest{SQL: "SELECT 1", Limit: 5}); err == nil {
 			t.Fatal("expected error after exceeding poll attempts")
 		}
 		if getCalls.Load() != 3 {
@@ -435,7 +457,7 @@ func TestOBOClient_ExecuteUserQuery(t *testing.T) {
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = w.Write([]byte(`{"error":{"status":"PERMISSION_DENIED","message":"Access Denied: Table test-project:portfolio_copilot.checking_transactions for alice@example.com"}}`))
 		})
-		_, err := c.ExecuteUserQuery(t.Context(), "user-tok", UserQueryRequest{SQL: "SELECT 1", Limit: 5})
+		_, err := c.executeUserQuery(t.Context(), "user-tok", UserQueryRequest{SQL: "SELECT 1", Limit: 5})
 		if err == nil {
 			t.Fatal("expected error")
 		}
@@ -457,7 +479,7 @@ func TestOBOClient_ExecuteUserQuery(t *testing.T) {
 				"rows": [{"f": [{"v": "1"}]}, {"f": [{"v": "2"}]}, {"f": [{"v": "3"}]}]
 			}`))
 		})
-		res, err := c.ExecuteUserQuery(t.Context(), "user-tok", UserQueryRequest{SQL: "SELECT id", Limit: 2})
+		res, err := c.executeUserQuery(t.Context(), "user-tok", UserQueryRequest{SQL: "SELECT id", Limit: 2})
 		if err != nil {
 			t.Fatalf("ExecuteUserQuery: %v", err)
 		}
@@ -470,7 +492,7 @@ func TestOBOClient_ExecuteUserQuery(t *testing.T) {
 		c, _ := newTestOBOClient(t, func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte(`{"jobComplete": true}`))
 		})
-		res, err := c.ExecuteUserQuery(t.Context(), "user-tok", UserQueryRequest{SQL: "SELECT 1 WHERE FALSE"})
+		res, err := c.executeUserQuery(t.Context(), "user-tok", UserQueryRequest{SQL: "SELECT 1 WHERE FALSE"})
 		if err != nil {
 			t.Fatalf("ExecuteUserQuery: %v", err)
 		}
@@ -494,7 +516,7 @@ func TestOBOClient_ExecuteUserQuery(t *testing.T) {
 		c, _ := newTestOBOClient(t, func(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, target.URL, http.StatusFound)
 		})
-		_, err := c.ExecuteUserQuery(t.Context(), "secret-user-token", UserQueryRequest{SQL: "SELECT 1"})
+		_, err := c.executeUserQuery(t.Context(), "secret-user-token", UserQueryRequest{SQL: "SELECT 1"})
 		if err == nil || redirected {
 			t.Fatalf("expected redirect refusal without hitting target: err=%v redirected=%v", err, redirected)
 		}
@@ -507,17 +529,137 @@ func TestOBOClient_ExecuteUserQuery(t *testing.T) {
 		c, _ := newTestOBOClient(t, func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusOK)
 		})
-		if _, err := c.ExecuteUserQuery(t.Context(), "   ", UserQueryRequest{SQL: "SELECT 1"}); err == nil {
+		if _, err := c.executeUserQuery(t.Context(), "   ", UserQueryRequest{SQL: "SELECT 1"}); err == nil {
 			t.Error("expected error for blank bearer token")
 		}
-		if _, err := c.ExecuteUserQuery(t.Context(), "tok", UserQueryRequest{SQL: "   "}); err == nil {
+		if _, err := c.executeUserQuery(t.Context(), "tok", UserQueryRequest{SQL: "   "}); err == nil {
 			t.Error("expected error for blank SQL")
 		}
-		if _, err := c.ExecuteUserQuery(t.Context(), "tok", UserQueryRequest{SQL: "SELECT 1", Limit: -1}); err == nil {
+		if _, err := c.executeUserQuery(t.Context(), "tok", UserQueryRequest{SQL: "SELECT 1", Limit: -1}); err == nil {
 			t.Error("expected error for negative limit")
 		}
-		if _, err := c.ExecuteUserQuery(t.Context(), "tok", UserQueryRequest{SQL: "SELECT 1", Limit: 501}); err == nil {
+		if _, err := c.executeUserQuery(t.Context(), "tok", UserQueryRequest{SQL: "SELECT 1", Limit: 501}); err == nil {
 			t.Error("expected error for limit > 500")
+		}
+	})
+
+	t.Run("rejects invalid jobId formats during async polling", func(t *testing.T) {
+		for _, badJobID := range []string{
+			"",
+			".",
+			"..",
+			"a/b",
+			"job with space",
+			"job.dot",
+			"job;drop",
+			strings.Repeat("j", 1025),
+		} {
+			var getCalls atomic.Int32
+			c, _ := newTestOBOClient(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					getCalls.Add(1)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jobComplete":  false,
+					"jobReference": map[string]string{"jobId": badJobID, "location": "US"},
+				})
+			})
+			if _, err := c.executeUserQuery(t.Context(), "user-tok", UserQueryRequest{SQL: "SELECT 1", Limit: 5}); err == nil {
+				t.Errorf("expected error for invalid jobId %q", badJobID)
+			}
+			if getCalls.Load() != 0 {
+				t.Errorf("expected 0 poll requests for invalid jobId %q, got %d", badJobID, getCalls.Load())
+			}
+		}
+	})
+
+	t.Run("rejects non-finite float64 cells and values", func(t *testing.T) {
+		for _, raw := range []string{"NaN", "Infinity", "-Infinity", "1e309"} {
+			if _, err := decodeBQCell("FLOAT64", json.RawMessage(`"`+raw+`"`)); err == nil {
+				t.Errorf("expected decodeBQCell error for FLOAT64 %q", raw)
+			}
+			if _, err := decodeBQCell("FLOAT", json.RawMessage(`"`+raw+`"`)); err == nil {
+				t.Errorf("expected decodeBQCell error for FLOAT %q", raw)
+			}
+		}
+		for _, v := range []any{math.NaN(), math.Inf(1), math.Inf(-1), "NaN", "Infinity"} {
+			if _, err := cellToFloat64(v); err == nil {
+				t.Errorf("expected cellToFloat64 error for %v", v)
+			}
+		}
+	})
+}
+
+func TestOBOClient_ValidateAndExecuteUserQuery(t *testing.T) {
+	t.Run("runs dryRun before jobs.query and returns decoded result", func(t *testing.T) {
+		var paths []string
+		c, _ := newTestOBOClient(t, func(w http.ResponseWriter, r *http.Request) {
+			paths = append(paths, r.URL.Path)
+			if strings.HasSuffix(r.URL.Path, "/jobs") {
+				_, _ = w.Write([]byte(`{
+					"statistics": {
+						"query": {
+							"statementType": "SELECT",
+							"referencedTables": [{"projectId":"test-project","datasetId":"portfolio_copilot","tableId":"checking_transactions"}]
+						},
+						"rowLevelSecurityStatistics": {"rowLevelSecurityApplied": true}
+					}
+				}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{
+				"jobComplete": true,
+				"totalBytesProcessed": "256",
+				"schema": {"fields": [{"name": "amount", "type": "FLOAT64"}]},
+				"rows": [{"f": [{"v": "-12.5"}]}]
+			}`))
+		})
+		res, err := c.ValidateAndExecuteUserQuery(t.Context(), "user-tok", UserQueryRequest{
+			SQL:   "SELECT amount FROM checking_transactions LIMIT 1",
+			Limit: 5,
+		})
+		if err != nil {
+			t.Fatalf("ValidateAndExecuteUserQuery: %v", err)
+		}
+		if len(paths) != 2 || paths[0] != "/projects/test-project/jobs" || paths[1] != "/projects/test-project/queries" {
+			t.Fatalf("request paths = %v, want [/projects/test-project/jobs /projects/test-project/queries]", paths)
+		}
+		if len(res.Rows) != 1 || res.Rows[0]["amount"] != -12.5 || res.BytesProcessed != 256 {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+	})
+
+	t.Run("wraps dryRun errors in ErrSQLValidation without calling jobs.query", func(t *testing.T) {
+		var queryCalls atomic.Int32
+		c, _ := newTestOBOClient(t, func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/queries") {
+				queryCalls.Add(1)
+			}
+			w.WriteHeader(http.StatusBadRequest)
+		})
+		_, err := c.ValidateAndExecuteUserQuery(t.Context(), "user-tok", UserQueryRequest{
+			SQL: "SELECT amount FROM checking_transactions",
+		})
+		if !errors.Is(err, ErrSQLValidation) {
+			t.Fatalf("expected ErrSQLValidation, got %v", err)
+		}
+		if queryCalls.Load() != 0 {
+			t.Fatalf("expected 0 jobs.query calls, got %d", queryCalls.Load())
+		}
+	})
+
+	t.Run("rejects query parameters on ad-hoc SQL without HTTP calls", func(t *testing.T) {
+		var calls atomic.Int32
+		c, _ := newTestOBOClient(t, func(w http.ResponseWriter, _ *http.Request) {
+			calls.Add(1)
+		})
+		_, err := c.ValidateAndExecuteUserQuery(t.Context(), "user-tok", UserQueryRequest{
+			SQL:    "SELECT amount FROM checking_transactions",
+			Params: []QueryParam{{Name: "x", Type: "STRING", Value: "v"}},
+		})
+		if !errors.Is(err, ErrSQLValidation) || calls.Load() != 0 {
+			t.Fatalf("expected ErrSQLValidation with 0 calls, got err=%v calls=%d", err, calls.Load())
 		}
 	})
 }
