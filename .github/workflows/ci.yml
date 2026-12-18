@@ -273,3 +273,9 @@ jobs:
             echo "ERROR: Dockerfile.reviewer accepted MCP_URL containing whitespace" >&2
             exit 1
           fi
+          for df in deploy/Dockerfile.copilot deploy/Dockerfile.reviewer; do
+            if docker build --target mcp-config --build-arg BRAIN_BASE_IMAGE=scratch --build-arg "MCP_URL=http://example.invalid" -f "${df}" . >/dev/null 2>&1; then
+              echo "ERROR: ${df} accepted plaintext http:// MCP_URL" >&2
+              exit 1
+            fi
+          done

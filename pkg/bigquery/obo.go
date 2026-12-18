@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -66,6 +67,12 @@ type sqlDenyRule struct {
 }
 
 var (
+	// ErrSQLValidation marks errors returned when ad-hoc SQL fails precheck or
+	// service-account dryRun validation before execution.
+	ErrSQLValidation = errors.New("SQL validation failed")
+
+	validJobIDRegex     = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
+	maxJobIDLength      = 1024
 	blockCommentPattern = regexp.MustCompile(`(?s)/\*.*?\*/`)
 	// disallowedSQLRules fail closed before calling BigQuery dryRun or jobs.query.
 	// Wildcard projection blocks SELECT * / t.* while preserving COUNT(*) and arithmetic.
@@ -79,6 +86,9 @@ var (
 		{regexp.MustCompile(`(?i)\bGENERATE(?:_DATE|_TIMESTAMP)?_ARRAY\b`), "GENERATE_ARRAY"},
 		{regexp.MustCompile(`(?i)\bREPEAT\s*\(`), "REPEAT"},
 		{regexp.MustCompile(`(?i)\bCROSS\s+JOIN\b`), "CROSS JOIN"},
+		{regexp.MustCompile(`(?i)\bSYSTEM_TIME\b`), "time-travel clauses"},
+		{regexp.MustCompile(`(?i)\bAPPENDS\s*\(`), "APPENDS"},
+		{regexp.MustCompile(`(?i)\bCHANGES\s*\(`), "CHANGES"},
 		{regexp.MustCompile(`(?i)\b(?:user_id|user_email|raw_category)\b`), "restricted columns"},
 		{regexp.MustCompile("(?i)(?:\\bSELECT\\s+(?:ALL\\s+|DISTINCT\\s+)?|,\\s*)(?:(?:`[^`]+`|[A-Za-z0-9_]+)\\s*\\.\\s*)*\\*"), "wildcard column selection"},
 	}
@@ -148,8 +158,8 @@ func NewOBOClient(ctx context.Context, projectID, dataset string) (*OBOClient, e
 
 func newOBOClient(projectID, dataset, baseURL string, httpClient *http.Client, dryRunTS oauth2.TokenSource) (*OBOClient, error) {
 	proj := strings.TrimSpace(projectID)
-	if proj == "" {
-		return nil, fmt.Errorf("BigQuery projectID is required")
+	if err := ValidateProjectID(proj); err != nil {
+		return nil, err
 	}
 	ds := strings.TrimSpace(dataset)
 	if ds == "" {
@@ -194,7 +204,7 @@ func newOBOClient(projectID, dataset, baseURL string, httpClient *http.Client, d
 // only checking_transactions in the configured project/dataset, calls zero routines,
 // has row-level security applied, and (when reported) stays within MaxBytesBilled.
 // BigQuery omits totalBytesProcessed on RLS-protected dryRun jobs to avoid leaking
-// row-count side channels; ExecuteUserQuery still enforces maximumBytesBilled.
+// row-count side channels; execution still enforces maximumBytesBilled.
 func (c *OBOClient) DryRunValidateSQL(ctx context.Context, rawSQL string) (DryRunResult, error) {
 	ctx, span := tracer.Start(ctx, "bigquery.DryRunValidateSQL", trace.WithAttributes(
 		attribute.String("dataset", c.datasetName()),
@@ -304,9 +314,21 @@ func (c *OBOClient) DryRunValidateSQL(ctx context.Context, rawSQL string) (DryRu
 	}, nil
 }
 
-// ExecuteUserQuery runs req via BigQuery REST v2 jobs.query authenticated with the
-// end user's 3LO bearer token, polling jobs.getQueryResults until jobComplete.
-func (c *OBOClient) ExecuteUserQuery(ctx context.Context, userBearerToken string, req UserQueryRequest) (UserQueryResult, error) {
+// ValidateAndExecuteUserQuery runs service-account dryRun validation before
+// executing req via BigQuery REST v2 jobs.query with the end user's 3LO bearer
+// token. External callers must use this entry point (or QueryUserTransactionsOBO
+// for fixed queries) so ad-hoc SQL cannot bypass DryRunValidateSQL.
+func (c *OBOClient) ValidateAndExecuteUserQuery(ctx context.Context, userBearerToken string, req UserQueryRequest) (UserQueryResult, error) {
+	if len(req.Params) > 0 {
+		return UserQueryResult{}, fmt.Errorf("%w: query parameters are not permitted for ad-hoc SQL", ErrSQLValidation)
+	}
+	if _, err := c.DryRunValidateSQL(ctx, req.SQL); err != nil {
+		return UserQueryResult{}, fmt.Errorf("%w: %w", ErrSQLValidation, err)
+	}
+	return c.executeUserQuery(ctx, userBearerToken, req)
+}
+
+func (c *OBOClient) executeUserQuery(ctx context.Context, userBearerToken string, req UserQueryRequest) (UserQueryResult, error) {
 	ctx, span := tracer.Start(ctx, "bigquery.ExecuteUserQuery", trace.WithAttributes(
 		attribute.String("dataset", c.datasetName()),
 	))
@@ -371,7 +393,7 @@ func (c *OBOClient) ExecuteUserQuery(ctx context.Context, userBearerToken string
 
 	if !parsed.JobComplete {
 		jobID := strings.TrimSpace(parsed.JobReference.JobID)
-		if jobID == "" || jobID == "." || jobID == ".." || strings.ContainsAny(jobID, `/\`) {
+		if len(jobID) > maxJobIDLength || !validJobIDRegex.MatchString(jobID) {
 			recordSpanError(span, "missing_job_id", 0)
 			return UserQueryResult{}, fmt.Errorf("BigQuery query incomplete and missing valid jobReference.jobId")
 		}
@@ -445,7 +467,7 @@ func (c *OBOClient) QueryUserTransactionsOBO(ctx context.Context, userBearerToke
 	}
 	sb.WriteString(" ORDER BY transaction_date DESC")
 
-	res, err := c.ExecuteUserQuery(ctx, userBearerToken, UserQueryRequest{
+	res, err := c.executeUserQuery(ctx, userBearerToken, UserQueryRequest{
 		SQL:    sb.String(),
 		Params: params,
 		Limit:  limit,
@@ -684,7 +706,7 @@ func decodeBQCell(fieldType string, raw json.RawMessage) (any, error) {
 	case "INTEGER", "INT64":
 		return strconv.ParseInt(strVal, 10, 64)
 	case "FLOAT", "FLOAT64":
-		return strconv.ParseFloat(strVal, 64)
+		return parseFiniteFloat64(strVal)
 	case "BOOLEAN", "BOOL":
 		return strconv.ParseBool(strings.ToLower(strVal))
 	default:
@@ -707,6 +729,9 @@ func cellToFloat64(v any) (float64, error) {
 	case nil:
 		return 0, nil
 	case float64:
+		if math.IsNaN(n) || math.IsInf(n, 0) {
+			return 0, fmt.Errorf("non-finite float64 value")
+		}
 		return n, nil
 	case int64:
 		return float64(n), nil
@@ -714,10 +739,21 @@ func cellToFloat64(v any) (float64, error) {
 		if strings.TrimSpace(n) == "" {
 			return 0, nil
 		}
-		return strconv.ParseFloat(strings.TrimSpace(n), 64)
+		return parseFiniteFloat64(strings.TrimSpace(n))
 	default:
 		return 0, fmt.Errorf("unexpected amount type %T", v)
 	}
+}
+
+func parseFiniteFloat64(raw string) (float64, error) {
+	f, err := strconv.ParseFloat(raw, 64)
+	if err != nil {
+		return 0, err
+	}
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0, fmt.Errorf("non-finite float64 value %q", raw)
+	}
+	return f, nil
 }
 
 type bqRequestError struct {

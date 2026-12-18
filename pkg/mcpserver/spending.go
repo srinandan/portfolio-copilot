@@ -17,10 +17,13 @@ package mcpserver
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"sort"
 	"strings"
@@ -244,65 +247,136 @@ func (s *Server) toolCalculateSpendingMetrics(rawArgs json.RawMessage) toolCallR
 	if err := json.Unmarshal(rawArgs, &args); err != nil {
 		return errToolResult(fmt.Errorf("invalid arguments: %w", err))
 	}
+	for _, field := range []struct {
+		name string
+		val  float64
+	}{
+		{"total_income_usd", args.TotalIncomeUSD},
+		{"total_outflow_usd", args.TotalOutflowUSD},
+		{"cash_usd", args.CashUSD},
+		{"average_monthly_expenses_usd", args.AverageMonthlyExpenses},
+		{"current_month_spend_usd", args.CurrentMonthSpend},
+		{"trailing_3mo_avg_usd", args.Trailing3MoAvg},
+	} {
+		if math.IsNaN(field.val) || math.IsInf(field.val, 0) || field.val < 0 {
+			return errToolResult(fmt.Errorf("%s must be a finite non-negative number", field.name))
+		}
+	}
 	reserveMonths := finance.CalculateReserveMonths(args.CashUSD, args.AverageMonthlyExpenses)
 	var reserveOut any = reserveMonths
-	if args.AverageMonthlyExpenses <= 0 && args.CashUSD > 0 {
-		reserveOut = nil // JSON does not encode +Inf
+	if math.IsNaN(reserveMonths) || math.IsInf(reserveMonths, 0) {
+		reserveOut = nil // JSON does not encode NaN or ±Inf
+	}
+	savingsRate := finance.CalculateSavingsRate(args.TotalIncomeUSD, args.TotalOutflowUSD)
+	var savingsOut any = savingsRate
+	if math.IsNaN(savingsRate) || math.IsInf(savingsRate, 0) {
+		savingsOut = nil // JSON does not encode NaN or ±Inf
 	}
 	return okJSONResult(map[string]any{
-		"savings_rate":   finance.CalculateSavingsRate(args.TotalIncomeUSD, args.TotalOutflowUSD),
+		"savings_rate":   savingsOut,
 		"reserve_months": reserveOut,
 		"is_anomalous":   finance.IsAnomalous(args.CurrentMonthSpend, args.Trailing3MoAvg),
 	})
 }
 
 func (s *Server) toolQuerySpendingSQL(ctx context.Context, rawArgs json.RawMessage) toolCallResult {
+	start := time.Now()
+	outcome := "ok"
+	var callerHash, sqlHash string
+	var sqlBytes, limit, rowCount int
+	var bytesProcessed int64
+	var truncated bool
+	principal, hasPrincipal := callerPrincipalFromContext(ctx)
+	if hasPrincipal {
+		callerHash = shortSHA256(principal.Sub)
+	}
+	defer func() {
+		attrs := []any{
+			"event", "query_spending_sql",
+			"outcome", outcome,
+			"caller_hash", callerHash,
+			"sql_hash", sqlHash,
+			"sql_bytes", sqlBytes,
+			"limit", limit,
+			"row_count", rowCount,
+			"bytes_processed", bytesProcessed,
+			"truncated", truncated,
+			"duration_ms", time.Since(start).Milliseconds(),
+		}
+		if outcome == "ok" {
+			slog.InfoContext(ctx, "spending SQL query audit", attrs...)
+			return
+		}
+		slog.WarnContext(ctx, "spending SQL query audit", attrs...)
+	}()
+
 	var args struct {
 		SQL   string `json:"sql"`
 		Limit *int   `json:"limit"`
 	}
 	if err := decodeStrictJSON(rawArgs, &args); err != nil {
+		outcome = "invalid_arguments"
 		return errToolResult(fmt.Errorf("invalid arguments: %w", err))
 	}
 	sqlText := strings.TrimSpace(args.SQL)
 	if sqlText == "" {
+		outcome = "invalid_arguments"
 		return errToolResult(fmt.Errorf("sql is required"))
 	}
-	limit, err := parseLimit(args.Limit, defaultSQLQueryLimit)
+	sqlBytes = len(sqlText)
+	sqlHash = shortSHA256(sqlText)
+	var err error
+	limit, err = parseLimit(args.Limit, defaultSQLQueryLimit)
 	if err != nil {
+		outcome = "invalid_arguments"
 		return errToolResult(err)
 	}
-	if _, ok := callerPrincipalFromContext(ctx); !ok {
+	if !hasPrincipal {
+		outcome = "unauthorized"
 		return errToolResult(fmt.Errorf("unauthorized: verified caller principal is required"))
 	}
 	token, err := requireVerifiedUserToken(ctx)
 	if err != nil {
+		outcome = "unauthorized"
 		return errToolResult(err)
 	}
 	if err := s.requireSpendingService(); err != nil {
+		outcome = "service_unconfigured"
 		return errToolResult(err)
 	}
 
-	if _, err := s.spendingService.DryRunValidateSQL(ctx, sqlText); err != nil {
-		return errToolResult(fmt.Errorf("SQL validation failed: %w", err))
-	}
-	res, err := s.spendingService.ExecuteUserQuery(ctx, token, bigquery.UserQueryRequest{
+	res, err := s.spendingService.ValidateAndExecuteUserQuery(ctx, token, bigquery.UserQueryRequest{
 		SQL:   sqlText,
 		Limit: limit,
 	})
 	if err != nil {
+		if errors.Is(err, bigquery.ErrSQLValidation) {
+			outcome = "validation_rejected"
+		} else {
+			outcome = "execution_failed"
+		}
 		return errToolResult(err)
 	}
+	bytesProcessed = res.BytesProcessed
 	for _, col := range res.Columns {
 		if isRestrictedSpendingColumn(col) {
+			outcome = "restricted_column_rejected"
 			return errToolResult(fmt.Errorf("query rejected: restricted column selected"))
 		}
 	}
 	payload, err := boundSQLQueryResponse(res, maxSQLCellBytes, maxSQLResponseBytes)
 	if err != nil {
+		outcome = "response_bound_failed"
 		return errToolResult(err)
 	}
+	rowCount, _ = payload["row_count"].(int)
+	truncated, _ = payload["truncated"].(bool)
 	return okJSONResult(payload)
+}
+
+func shortSHA256(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:8])
 }
 
 func decodeStrictJSON(raw json.RawMessage, dst any) error {

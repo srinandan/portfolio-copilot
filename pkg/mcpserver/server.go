@@ -70,8 +70,7 @@ func ParseMode(raw string) (Mode, error) {
 // SpendingQuerier is the strictly read-only BigQuery OBO interface used in ModeSpending.
 type SpendingQuerier interface {
 	QueryUserTransactionsOBO(ctx context.Context, userBearerToken, userID, startDate, endDate string, limit int) ([]bigquery.Transaction, bool, error)
-	DryRunValidateSQL(ctx context.Context, sql string) (bigquery.DryRunResult, error)
-	ExecuteUserQuery(ctx context.Context, userBearerToken string, req bigquery.UserQueryRequest) (bigquery.UserQueryResult, error)
+	ValidateAndExecuteUserQuery(ctx context.Context, userBearerToken string, req bigquery.UserQueryRequest) (bigquery.UserQueryResult, error)
 }
 
 // ReadStore is the strictly read-only subset of store.Store used by the MCP server.

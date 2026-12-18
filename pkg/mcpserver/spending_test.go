@@ -19,6 +19,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -35,7 +37,6 @@ type fakeSpendingQuerier struct {
 	txns          []bigquery.Transaction
 	truncated     bool
 	txnsErr       error
-	dryRunRes     bigquery.DryRunResult
 	dryRunErr     error
 	queryRes      bigquery.UserQueryResult
 	queryErr      error
@@ -61,20 +62,14 @@ func (f *fakeSpendingQuerier) QueryUserTransactionsOBO(_ context.Context, token,
 	return f.txns, f.truncated, nil
 }
 
-func (f *fakeSpendingQuerier) DryRunValidateSQL(_ context.Context, sql string) (bigquery.DryRunResult, error) {
-	f.calls = append(f.calls, "DryRunValidateSQL")
-	f.lastSQL = sql
-	if f.dryRunErr != nil {
-		return bigquery.DryRunResult{}, f.dryRunErr
-	}
-	return f.dryRunRes, nil
-}
-
-func (f *fakeSpendingQuerier) ExecuteUserQuery(_ context.Context, token string, req bigquery.UserQueryRequest) (bigquery.UserQueryResult, error) {
-	f.calls = append(f.calls, "ExecuteUserQuery")
+func (f *fakeSpendingQuerier) ValidateAndExecuteUserQuery(_ context.Context, token string, req bigquery.UserQueryRequest) (bigquery.UserQueryResult, error) {
+	f.calls = append(f.calls, "ValidateAndExecuteUserQuery")
 	f.lastToken = token
 	f.lastSQL = req.SQL
 	f.lastLimit = req.Limit
+	if f.dryRunErr != nil {
+		return bigquery.UserQueryResult{}, fmt.Errorf("%w: %w", bigquery.ErrSQLValidation, f.dryRunErr)
+	}
 	if f.queryErr != nil {
 		return bigquery.UserQueryResult{}, f.queryErr
 	}
@@ -455,11 +450,38 @@ func TestSpendingServer_Tools(t *testing.T) {
 		if tcInf.IsError || outInf["reserve_months"] != nil {
 			t.Fatalf("expected nil reserve_months for zero expenses, got %+v", tcInf)
 		}
+		// overflow to ±Inf from finite inputs maps cleanly to nil
+		_, tcOverflow, outOverflow := callSpendingTool(t, h, "tok-a", "calculate_spending_metrics", map[string]any{
+			"total_income_usd":             1e-308,
+			"total_outflow_usd":            1e308,
+			"cash_usd":                     1e308,
+			"average_monthly_expenses_usd": 1e-10,
+		})
+		if tcOverflow.IsError || outOverflow["reserve_months"] != nil || outOverflow["savings_rate"] != nil {
+			t.Fatalf("expected nil for overflowed metrics, got %+v", tcOverflow)
+		}
+		// negative inputs are rejected for every numeric field
+		for _, field := range []string{
+			"total_income_usd",
+			"total_outflow_usd",
+			"cash_usd",
+			"average_monthly_expenses_usd",
+			"current_month_spend_usd",
+			"trailing_3mo_avg_usd",
+		} {
+			_, tcNeg, _ := callSpendingTool(t, h, "tok-a", "calculate_spending_metrics", map[string]any{field: -1})
+			if !tcNeg.IsError {
+				t.Errorf("expected error for negative %s", field)
+			}
+		}
+		srv := New(Dependencies{Mode: ModeSpending, SpendingService: &fakeSpendingQuerier{}})
+		if res := srv.toolCalculateSpendingMetrics([]byte(`{"cash_usd":1e309}`)); !res.IsError {
+			t.Error("expected error for overflowing JSON number")
+		}
 	})
 
 	t.Run("query_spending_sql runs dryRun before execute and rejects failures", func(t *testing.T) {
 		fq := &fakeSpendingQuerier{
-			dryRunRes: bigquery.DryRunResult{StatementType: "SELECT", TotalBytesProcessed: 512},
 			queryRes: bigquery.UserQueryResult{
 				Columns:        []string{"total"},
 				Rows:           []map[string]any{{"total": 120.5}},
@@ -474,8 +496,8 @@ func TestSpendingServer_Tools(t *testing.T) {
 		if tc.IsError {
 			t.Fatalf("unexpected error: %s", tc.Content[0].Text)
 		}
-		if !slices.Equal(fq.calls, []string{"DryRunValidateSQL", "ExecuteUserQuery"}) {
-			t.Fatalf("call order = %v, want [DryRunValidateSQL ExecuteUserQuery]", fq.calls)
+		if !slices.Equal(fq.calls, []string{"ValidateAndExecuteUserQuery"}) {
+			t.Fatalf("call order = %v, want [ValidateAndExecuteUserQuery]", fq.calls)
 		}
 		if fq.lastToken != "tok-a" || fq.lastLimit != 100 || out["row_count"] != 1.0 || out["bytes_processed"] != 512.0 {
 			t.Fatalf("unexpected query result: %+v", out)
@@ -484,14 +506,14 @@ func TestSpendingServer_Tools(t *testing.T) {
 			t.Fatalf("expected untrusted-data framing metadata, got %+v", out)
 		}
 
-		// dryRun error prevents ExecuteUserQuery
+		// validation error prevents execution
 		fq.calls = nil
 		fq.dryRunErr = errors.New("disallowed DELETE")
 		_, tcDry, _ := callSpendingTool(t, h, "tok-a", "query_spending_sql", map[string]any{
 			"sql": "DELETE FROM checking_transactions WHERE TRUE",
 		})
-		if !tcDry.IsError || !slices.Equal(fq.calls, []string{"DryRunValidateSQL"}) {
-			t.Fatalf("expected dryRun-only rejection, tc=%+v calls=%v", tcDry, fq.calls)
+		if !tcDry.IsError || !slices.Equal(fq.calls, []string{"ValidateAndExecuteUserQuery"}) {
+			t.Fatalf("expected validation rejection, tc=%+v calls=%v", tcDry, fq.calls)
 		}
 
 		// nil columns/rows -> JSON []
@@ -571,6 +593,76 @@ func TestSpendingServer_Tools(t *testing.T) {
 		ctxWithScope := withScopeClaims(withCallerAccessToken(withCallerPrincipal(t.Context(), CallerPrincipal{Sub: "user_a"}), "tok-a"), ScopeClaims{Sub: "user_a"})
 		if res := srv.toolQuerySpendingSQL(ctxWithScope, []byte(`{"sql":"SELECT amount FROM checking_transactions"}`)); !res.IsError {
 			t.Fatal("expected error when scope claims are present in context")
+		}
+	})
+
+	t.Run("query_spending_sql emits structured audit logs without raw SQL or caller identity", func(t *testing.T) {
+		var logBuf bytes.Buffer
+		prev := slog.Default()
+		slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuf, nil)))
+		t.Cleanup(func() { slog.SetDefault(prev) })
+
+		fq := &fakeSpendingQuerier{
+			queryRes: bigquery.UserQueryResult{
+				Columns:        []string{"total"},
+				Rows:           []map[string]any{{"total": 42.0}},
+				BytesProcessed: 512,
+			},
+		}
+		h := newServer(fq)
+		secretSQL := "SELECT SUM(-amount) AS total FROM checking_transactions WHERE description = 'secret-cafe'"
+		callSpendingTool(t, h, "tok-a", "query_spending_sql", map[string]any{"sql": secretSQL})
+
+		fq.dryRunErr = errors.New("disallowed SQL")
+		callSpendingTool(t, h, "tok-a", "query_spending_sql", map[string]any{"sql": secretSQL})
+
+		fq.dryRunErr = nil
+		fq.queryErr = errors.New("backend timeout")
+		callSpendingTool(t, h, "tok-a", "query_spending_sql", map[string]any{"sql": secretSQL})
+
+		fq.queryErr = nil
+		fq.queryRes = bigquery.UserQueryResult{Columns: []string{"user_email"}}
+		callSpendingTool(t, h, "tok-a", "query_spending_sql", map[string]any{"sql": secretSQL})
+
+		callSpendingTool(t, h, "tok-a", "query_spending_sql", map[string]any{"sql": ""})
+
+		rawLogs := logBuf.String()
+		for _, leaked := range []string{"secret-cafe", "SELECT SUM", "tok-a", "user_a"} {
+			if strings.Contains(rawLogs, leaked) {
+				t.Errorf("audit log leaked sensitive value %q: %s", leaked, rawLogs)
+			}
+		}
+
+		var entries []map[string]any
+		for _, line := range strings.Split(strings.TrimSpace(rawLogs), "\n") {
+			if line == "" {
+				continue
+			}
+			var entry map[string]any
+			if err := json.Unmarshal([]byte(line), &entry); err != nil {
+				t.Fatalf("unmarshal log line %q: %v", line, err)
+			}
+			if entry["event"] == "query_spending_sql" {
+				entries = append(entries, entry)
+			}
+		}
+		wantOutcomes := []string{"ok", "validation_rejected", "execution_failed", "restricted_column_rejected", "invalid_arguments"}
+		if len(entries) != len(wantOutcomes) {
+			t.Fatalf("audit entry count = %d, want %d; logs=%s", len(entries), len(wantOutcomes), rawLogs)
+		}
+		for i, want := range wantOutcomes {
+			if entries[i]["outcome"] != want {
+				t.Errorf("entry[%d] outcome = %v, want %q", i, entries[i]["outcome"], want)
+			}
+			if hash, _ := entries[i]["caller_hash"].(string); len(hash) != 16 {
+				t.Errorf("entry[%d] caller_hash = %q, want 16 hex chars", i, hash)
+			}
+		}
+		if entries[0]["level"] != "INFO" || entries[1]["level"] != "WARN" {
+			t.Errorf("unexpected levels: ok=%v rejected=%v", entries[0]["level"], entries[1]["level"])
+		}
+		if entries[0]["row_count"] != 1.0 || entries[0]["bytes_processed"] != 512.0 {
+			t.Errorf("unexpected ok entry metrics: %+v", entries[0])
 		}
 	})
 
