@@ -53,14 +53,14 @@ if ! gcloud kms keys describe "$CRYPTO_KEY" \
     --keyring="$KEYRING" \
     --location="$REGION" \
     --purpose="encryption" \
-    --labels="app=portfolio-copilot,appid=portfolio-copilot" \
+    --labels="appid=portfolio-copilot" \
     --project="$PROJECT_ID"
 else
   echo "KMS key $CRYPTO_KEY already exists. Ensuring labels..."
   gcloud kms keys update "$CRYPTO_KEY" \
     --keyring="$KEYRING" \
     --location="$REGION" \
-    --update-labels="app=portfolio-copilot,appid=portfolio-copilot" \
+    --update-labels="appid=portfolio-copilot" \
     --project="$PROJECT_ID" \
     --quiet >/dev/null 2>&1 || true
 fi

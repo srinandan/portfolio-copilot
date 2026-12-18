@@ -99,7 +99,7 @@ class SetupModelArmorTemplatesTest(unittest.TestCase):
         self.assertEqual(call_kwargs["params"], {"templateId": "portfolio-copilot"})
         self.assertEqual(call_kwargs["json"]["filterConfig"], filter_config)
         self.assertEqual(call_kwargs["json"]["templateMetadata"], EXPECTED_TEMPLATE_METADATA)
-        self.assertEqual(call_kwargs["json"]["labels"], {"app": "portfolio-copilot", "appid": "portfolio-copilot"})
+        self.assertEqual(call_kwargs["json"]["labels"], {"appid": "portfolio-copilot"})
         fake_resp.raise_for_status.assert_called_once()
 
     def test_update_template_patch_includes_template_metadata_in_update_mask(self):
@@ -127,7 +127,7 @@ class SetupModelArmorTemplatesTest(unittest.TestCase):
         self.assertEqual(call_kwargs["params"], {"updateMask": "filterConfig,templateMetadata,labels"})
         self.assertEqual(call_kwargs["json"]["filterConfig"], filter_config)
         self.assertEqual(call_kwargs["json"]["templateMetadata"], EXPECTED_TEMPLATE_METADATA)
-        self.assertEqual(call_kwargs["json"]["labels"], {"app": "portfolio-copilot", "appid": "portfolio-copilot"})
+        self.assertEqual(call_kwargs["json"]["labels"], {"appid": "portfolio-copilot"})
         fake_resp.raise_for_status.assert_called_once()
 
     def test_cli_defaults_to_single_portfolio_copilot_template(self):

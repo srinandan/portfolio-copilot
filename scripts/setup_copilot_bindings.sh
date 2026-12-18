@@ -182,8 +182,8 @@ PY
       -H "x-goog-user-project: ${PROJECT_ID}" \
       -H "Content-Type: application/json" \
       "${RE_IAM_BASE}?updateMask=labels" \
-      -d '{"labels":{"app":"portfolio-copilot","appid":"portfolio-copilot"}}' >/dev/null 2>&1 || true
-    echo "    ensured labels app=portfolio-copilot,appid=portfolio-copilot on reasoningEngines/${GEAP_AGENT_ENGINE_ID}"
+      -d '{"labels":{"appid":"portfolio-copilot"}}' >/dev/null 2>&1 || true
+    echo "    ensured label appid=portfolio-copilot on reasoningEngines/${GEAP_AGENT_ENGINE_ID}"
 
     TTL_SECS="$(MEMORY_BANK_TTL="${MEMORY_BANK_TTL}" python3 - <<'PY'
 import os, re, sys

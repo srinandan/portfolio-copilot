@@ -13,9 +13,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Audits or idempotently ensures app=portfolio-copilot,appid=portfolio-copilot
-# (plus component=<role> on Cloud Run services) across all label-capable GCP
-# resources in PROJECT_ID / REGION.
+# Audits or idempotently ensures appid=portfolio-copilot (removing any legacy
+# app label, plus component=<role> on Cloud Run services) across all
+# label-capable GCP resources in PROJECT_ID / REGION.
 #
 # Usage: ./scripts/ensure_labels.sh [--check] [PROJECT_ID] [REGION]
 set -euo pipefail
@@ -24,7 +24,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/lib_gcp.sh
 source "${SCRIPT_DIR}/lib_gcp.sh"
 
-LABEL_APP="portfolio-copilot"
 LABEL_APPID="portfolio-copilot"
 CHECK_ONLY=0
 POSITIONAL=()
@@ -113,6 +112,7 @@ MISSING_COUNT=0
 NOT_FOUND_COUNT=0
 ERROR_COUNT=0
 NEEDS_UPDATE=0
+HAS_LEGACY_APP=0
 ADC_TOKEN=""
 TOKEN=""
 
@@ -138,26 +138,32 @@ record_error() {
   print_row "$1" "$2" "ERROR" "$(first_line "$3")"
 }
 
-# Sets NEEDS_UPDATE=1 when app/appid (or component, if provided) differs from desired.
-# In --check mode, only missing/mismatched app or appid triggers MISSING and non-zero exit.
+# Sets NEEDS_UPDATE=1 when appid (or component, if provided) differs from desired
+# or when a legacy app label is present (setting HAS_LEGACY_APP=1).
+# In --check mode, missing/mismatched appid or an unexpected app label triggers
+# MISSING and a non-zero exit.
 evaluate_labels() {
   local kind="$1" name="$2" labels_json="$3" component="${4:-}"
-  local cur_app cur_appid cur_comp
-  cur_app="$(jq -r '.app // empty' <<<"${labels_json}")"
+  local cur_appid cur_comp has_app
   cur_appid="$(jq -r '.appid // empty' <<<"${labels_json}")"
   cur_comp="$(jq -r '.component // empty' <<<"${labels_json}")"
+  has_app="$(jq -r 'has("app")' <<<"${labels_json}")"
 
-  local missing_req=()
-  [[ "${cur_app}" == "${LABEL_APP}" ]] || missing_req+=("app")
-  [[ "${cur_appid}" == "${LABEL_APPID}" ]] || missing_req+=("appid")
+  HAS_LEGACY_APP=0
+  [[ "${has_app}" == "true" ]] && HAS_LEGACY_APP=1
+
+  local issues=()
+  [[ "${cur_appid}" == "${LABEL_APPID}" ]] || issues+=("missing appid")
+  (( HAS_LEGACY_APP == 1 )) && issues+=("unexpected app")
 
   local comp_mismatch=0
   [[ -n "${component}" && "${cur_comp}" != "${component}" ]] && comp_mismatch=1
 
   NEEDS_UPDATE=0
-  if (( ${#missing_req[@]} > 0 )); then
+  if (( ${#issues[@]} > 0 )); then
     NEEDS_UPDATE=1
-    local detail="missing $(IFS=,; echo "${missing_req[*]}")"
+    local detail
+    detail="$(IFS=,; echo "${issues[*]}")"
     (( comp_mismatch == 1 )) && detail="${detail}; component=${cur_comp:-<unset>} (want ${component})"
     if (( CHECK_ONLY == 1 )); then
       MISSING_COUNT=$((MISSING_COUNT + 1))
@@ -170,13 +176,13 @@ evaluate_labels() {
     NEEDS_UPDATE=1
     if (( CHECK_ONLY == 1 )); then
       OK_COUNT=$((OK_COUNT + 1))
-      print_row "${kind}" "${name}" "OK" "app,appid ok; component=${cur_comp:-<unset>} (want ${component})"
+      print_row "${kind}" "${name}" "OK" "appid ok; component=${cur_comp:-<unset>} (want ${component})"
     fi
     return 0
   fi
 
   OK_COUNT=$((OK_COUNT + 1))
-  local ok_detail="app=${LABEL_APP},appid=${LABEL_APPID}"
+  local ok_detail="appid=${LABEL_APPID}"
   [[ -n "${component}" ]] && ok_detail="${ok_detail},component=${component}"
   print_row "${kind}" "${name}" "OK" "${ok_detail}"
 }
@@ -247,9 +253,8 @@ rest_patch_labels() {
   local body_file="${TMP_DIR}/out" err_file="${TMP_DIR}/err" payload http_code
   payload="$(jq -nc \
     --argjson existing "${existing_labels}" \
-    --arg app "${LABEL_APP}" \
     --arg appid "${LABEL_APPID}" \
-    '{labels: ($existing + {app: $app, appid: $appid})}')"
+    '{labels: (($existing | del(.app)) + {appid: $appid})}')"
   http_code="$(curl -sS -o "${body_file}" -w '%{http_code}' -X PATCH \
     -K "${CURL_AUTH_CFG}" \
     -H "x-goog-user-project: ${PROJECT_ID}" \
@@ -258,7 +263,9 @@ rest_patch_labels() {
     -d "${payload}" 2>"${err_file}" || true)"
   if [[ "${http_code}" =~ ^2 ]]; then
     UPDATED_COUNT=$((UPDATED_COUNT + 1))
-    print_row "${kind}" "${name}" "UPDATED" "app=${LABEL_APP},appid=${LABEL_APPID}"
+    local detail="appid=${LABEL_APPID}"
+    (( HAS_LEGACY_APP == 1 )) && detail="${detail} (removed app)"
+    print_row "${kind}" "${name}" "UPDATED" "${detail}"
   else
     record_error "${kind}" "${name}" "HTTP ${http_code:-curl_err}: $(extract_rest_error "${body_file}" "${err_file}")"
   fi
@@ -320,10 +327,16 @@ check_cloud_run_services() {
       gcloud beta run services describe "${svc}" --project="${PROJECT_ID}" --region="${REGION}" --format=json; then
       evaluate_labels "Cloud Run" "${svc}" "${FETCHED_LABELS}" "${comp}"
       if (( CHECK_ONLY == 0 && NEEDS_UPDATE == 1 )); then
-        labels_arg="app=${LABEL_APP},appid=${LABEL_APPID},component=${comp}"
-        apply_command "Cloud Run" "${svc}" "${labels_arg}" \
+        labels_arg="appid=${LABEL_APPID},component=${comp}"
+        local detail="${labels_arg}"
+        local remove_flags=()
+        if (( HAS_LEGACY_APP == 1 )); then
+          remove_flags=(--remove-labels="app")
+          detail="${detail} (removed app)"
+        fi
+        apply_command "Cloud Run" "${svc}" "${detail}" \
           gcloud beta run services update "${svc}" --project="${PROJECT_ID}" --region="${REGION}" \
-            --update-labels="${labels_arg}" --quiet
+            --update-labels="${labels_arg}" "${remove_flags[@]+"${remove_flags[@]}"}" --quiet
       fi
     fi
   done
@@ -372,9 +385,15 @@ if fetch_cli_labels "Artifact Registry" "${AR_REPO}" '.labels' \
   gcloud artifacts repositories describe "${AR_REPO}" --project="${PROJECT_ID}" --location="${REGION}" --format=json; then
   evaluate_labels "Artifact Registry" "${AR_REPO}" "${FETCHED_LABELS}"
   if (( CHECK_ONLY == 0 && NEEDS_UPDATE == 1 )); then
-    apply_command "Artifact Registry" "${AR_REPO}" "app=${LABEL_APP},appid=${LABEL_APPID}" \
+    detail="appid=${LABEL_APPID}"
+    remove_flags=()
+    if (( HAS_LEGACY_APP == 1 )); then
+      remove_flags=(--remove-labels="app")
+      detail="${detail} (removed app)"
+    fi
+    apply_command "Artifact Registry" "${AR_REPO}" "${detail}" \
       gcloud artifacts repositories update "${AR_REPO}" --project="${PROJECT_ID}" --location="${REGION}" \
-        --update-labels="app=${LABEL_APP},appid=${LABEL_APPID}" --quiet
+        --update-labels="appid=${LABEL_APPID}" "${remove_flags[@]+"${remove_flags[@]}"}" --quiet
   fi
 fi
 
@@ -382,8 +401,14 @@ if fetch_cli_labels "BigQuery Dataset" "${BIGQUERY_DATASET}" '.labels' \
   bq show --format=json --project_id="${PROJECT_ID}" "${PROJECT_ID}:${BIGQUERY_DATASET}"; then
   evaluate_labels "BigQuery Dataset" "${BIGQUERY_DATASET}" "${FETCHED_LABELS}"
   if (( CHECK_ONLY == 0 && NEEDS_UPDATE == 1 )); then
-    apply_command "BigQuery Dataset" "${BIGQUERY_DATASET}" "app=${LABEL_APP},appid=${LABEL_APPID}" \
-      bq update --project_id="${PROJECT_ID}" --set_label="app:${LABEL_APP}" --set_label="appid:${LABEL_APPID}" \
+    detail="appid=${LABEL_APPID}"
+    bq_flags=(--set_label="appid:${LABEL_APPID}")
+    if (( HAS_LEGACY_APP == 1 )); then
+      bq_flags+=(--clear_label="app")
+      detail="${detail} (removed app)"
+    fi
+    apply_command "BigQuery Dataset" "${BIGQUERY_DATASET}" "${detail}" \
+      bq update --project_id="${PROJECT_ID}" "${bq_flags[@]}" \
         "${PROJECT_ID}:${BIGQUERY_DATASET}"
   fi
 fi
@@ -393,8 +418,14 @@ if fetch_cli_labels "BigQuery Table" "${BQ_TABLE_DISPLAY}" '.labels' \
   bq show --format=json --project_id="${PROJECT_ID}" "${PROJECT_ID}:${BQ_TABLE_DISPLAY}"; then
   evaluate_labels "BigQuery Table" "${BQ_TABLE_DISPLAY}" "${FETCHED_LABELS}"
   if (( CHECK_ONLY == 0 && NEEDS_UPDATE == 1 )); then
-    apply_command "BigQuery Table" "${BQ_TABLE_DISPLAY}" "app=${LABEL_APP},appid=${LABEL_APPID}" \
-      bq update --project_id="${PROJECT_ID}" --set_label="app:${LABEL_APP}" --set_label="appid:${LABEL_APPID}" \
+    detail="appid=${LABEL_APPID}"
+    bq_flags=(--set_label="appid:${LABEL_APPID}")
+    if (( HAS_LEGACY_APP == 1 )); then
+      bq_flags+=(--clear_label="app")
+      detail="${detail} (removed app)"
+    fi
+    apply_command "BigQuery Table" "${BQ_TABLE_DISPLAY}" "${detail}" \
+      bq update --project_id="${PROJECT_ID}" "${bq_flags[@]}" \
         "${PROJECT_ID}:${BQ_TABLE_DISPLAY}"
   fi
 fi
@@ -403,9 +434,15 @@ if fetch_cli_labels "Secret Manager" "${SECRET_NAME}" '.labels' \
   gcloud secrets describe "${SECRET_NAME}" --project="${PROJECT_ID}" --format=json; then
   evaluate_labels "Secret Manager" "${SECRET_NAME}" "${FETCHED_LABELS}"
   if (( CHECK_ONLY == 0 && NEEDS_UPDATE == 1 )); then
-    apply_command "Secret Manager" "${SECRET_NAME}" "app=${LABEL_APP},appid=${LABEL_APPID}" \
+    detail="appid=${LABEL_APPID}"
+    remove_flags=()
+    if (( HAS_LEGACY_APP == 1 )); then
+      remove_flags=(--remove-labels="app")
+      detail="${detail} (removed app)"
+    fi
+    apply_command "Secret Manager" "${SECRET_NAME}" "${detail}" \
       gcloud secrets update "${SECRET_NAME}" --project="${PROJECT_ID}" \
-        --update-labels="app=${LABEL_APP},appid=${LABEL_APPID}" --quiet
+        --update-labels="appid=${LABEL_APPID}" "${remove_flags[@]+"${remove_flags[@]}"}" --quiet
   fi
 fi
 
@@ -414,9 +451,15 @@ if fetch_cli_labels "Cloud KMS Key" "${KMS_DISPLAY}" '.labels' \
   gcloud kms keys describe "${KMS_KEY}" --keyring="${KMS_KEYRING}" --location="${REGION}" --project="${PROJECT_ID}" --format=json; then
   evaluate_labels "Cloud KMS Key" "${KMS_DISPLAY}" "${FETCHED_LABELS}"
   if (( CHECK_ONLY == 0 && NEEDS_UPDATE == 1 )); then
-    apply_command "Cloud KMS Key" "${KMS_DISPLAY}" "app=${LABEL_APP},appid=${LABEL_APPID}" \
+    detail="appid=${LABEL_APPID}"
+    remove_flags=()
+    if (( HAS_LEGACY_APP == 1 )); then
+      remove_flags=(--remove-labels="app")
+      detail="${detail} (removed app)"
+    fi
+    apply_command "Cloud KMS Key" "${KMS_DISPLAY}" "${detail}" \
       gcloud kms keys update "${KMS_KEY}" --keyring="${KMS_KEYRING}" --location="${REGION}" --project="${PROJECT_ID}" \
-        --update-labels="app=${LABEL_APP},appid=${LABEL_APPID}" --quiet
+        --update-labels="appid=${LABEL_APPID}" "${remove_flags[@]+"${remove_flags[@]}"}" --quiet
   fi
 fi
 

@@ -373,7 +373,6 @@ func (c *OBOClient) executeUserQuery(ctx context.Context, userBearerToken string
 		"jobTimeoutMs":       defaultJobTimeoutMs,
 		"createSession":      false,
 		"labels": map[string]string{
-			"app":   "portfolio-copilot",
 			"appid": "portfolio-copilot",
 		},
 	}

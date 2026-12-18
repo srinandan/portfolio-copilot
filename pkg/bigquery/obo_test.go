@@ -348,7 +348,7 @@ func TestOBOClient_ExecuteUserQuery(t *testing.T) {
 			t.Errorf("unexpected flags: %+v", gotPayload)
 		}
 		labels := gotPayload["labels"].(map[string]any)
-		if labels["app"] != "portfolio-copilot" || labels["appid"] != "portfolio-copilot" {
+		if _, hasApp := labels["app"]; hasApp || labels["appid"] != "portfolio-copilot" {
 			t.Errorf("unexpected labels: %+v", labels)
 		}
 		if res.Truncated || res.BytesProcessed != 2048 || len(res.Rows) != 1 || len(res.Columns) != 7 {
