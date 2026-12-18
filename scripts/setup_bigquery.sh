@@ -23,8 +23,16 @@ if [ -z "$PROJECT_ID" ]; then
   echo "Usage: $0 <PROJECT_ID>" >&2
   exit 1
 fi
+if ! [[ "${PROJECT_ID}" =~ ^[a-z][a-z0-9-]{4,28}[a-z0-9]$ ]]; then
+  echo "ERROR: invalid PROJECT_ID '${PROJECT_ID}'." >&2
+  exit 1
+fi
 
 DATASET_NAME="${BIGQUERY_DATASET:-portfolio_copilot}"
+if ! [[ "${DATASET_NAME}" =~ ^[A-Za-z0-9_]{1,128}$ ]]; then
+  echo "ERROR: invalid BIGQUERY_DATASET '${DATASET_NAME}'." >&2
+  exit 1
+fi
 COPILOT_USERS_GROUP="${COPILOT_USERS_GROUP:-}"
 if [[ -n "${COPILOT_USERS_GROUP}" ]]; then
   if [[ "${COPILOT_USERS_GROUP}" =~ [[:space:]\"\'\\] ]]; then
@@ -84,6 +92,37 @@ for TABLE_NAME in "${TABLE_NAMES[@]}"; do
     echo "Notice: ${FRONTEND_SA} does not exist yet; re-run $0 after scripts/setup_cloudrun.sh to create bff_service_account_access."
   fi
 
+  if [[ -z "${COPILOT_USERS_GROUP}" && "${ALLOW_ALL_AUTHENTICATED_USERS:-false}" != "true" ]]; then
+    EXISTING_RAPS="$(bq ls --row_access_policies --format=json "${PROJECT_ID}:${DATASET_NAME}.${TABLE_NAME}" 2>/dev/null || true)"
+    if [[ -n "${EXISTING_RAPS//[[:space:]]/}" ]]; then
+      EXISTING_RAPS="${EXISTING_RAPS}" python3 - <<'PY'
+import json, os, sys
+try:
+    policies = json.loads(os.environ["EXISTING_RAPS"])
+except json.JSONDecodeError as exc:
+    print(f"ERROR: could not parse existing row access policies: {exc}", file=sys.stderr)
+    sys.exit(1)
+if not isinstance(policies, list):
+    print("ERROR: unexpected row access policy payload format", file=sys.stderr)
+    sys.exit(1)
+for pol in policies:
+    ref = pol.get("rowAccessPolicyReference") or {}
+    if ref.get("policyId") != "user_self_access":
+        continue
+    grantees = pol.get("grantees") or []
+    restricted = [g for g in grantees if g != "allAuthenticatedUsers"]
+    if restricted:
+        print(
+            "ERROR: refusing to widen restricted user_self_access row access policy "
+            f"({', '.join(restricted)}) back to allAuthenticatedUsers. "
+            "Export COPILOT_USERS_GROUP or set ALLOW_ALL_AUTHENTICATED_USERS=true.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+PY
+    fi
+  fi
+
   bq query --project_id="$PROJECT_ID" --use_legacy_sql=false --nouse_cache \
     "CREATE OR REPLACE ROW ACCESS POLICY user_self_access
      ON \`${PROJECT_ID}.${DATASET_NAME}.${TABLE_NAME}\`
@@ -92,6 +131,18 @@ for TABLE_NAME in "${TABLE_NAMES[@]}"; do
   # Intentionally do NOT grant a Row Access Policy to portfolio-copilot-spending-sa:
   # it uses dryRun only (0 rows visible), while real queries execute as the end user's
   # 3LO OBO identity under user_self_access (SESSION_USER()).
+
+  if [[ -n "${COPILOT_USERS_GROUP}" ]]; then
+    if gcloud iam roles describe portfolio_copilot_bq_table_reader --project="${PROJECT_ID}" &>/dev/null; then
+      echo "Granting table-level portfolio_copilot_bq_table_reader on ${DATASET_NAME}.${TABLE_NAME} to group:${COPILOT_USERS_GROUP}..."
+      bq add-iam-policy-binding \
+        --member="group:${COPILOT_USERS_GROUP}" \
+        --role="projects/${PROJECT_ID}/roles/portfolio_copilot_bq_table_reader" \
+        "${PROJECT_ID}:${DATASET_NAME}.${TABLE_NAME}" >/dev/null
+    else
+      echo "Notice: custom role portfolio_copilot_bq_table_reader does not exist yet; run scripts/setup_iam_roles.sh ${PROJECT_ID} and re-run $0."
+    fi
+  fi
 done
 
 DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"

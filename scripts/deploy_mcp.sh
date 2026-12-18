@@ -44,6 +44,7 @@ case "${MODE}" in
     SERVICE="${SPENDING_MCP_SERVICE_NAME:-portfolio-copilot-spending-mcp}"
     SERVICE_ACCOUNT="portfolio-copilot-spending-sa@${PROJECT_ID}.iam.gserviceaccount.com"
     ALLOW_HEADLESS_IAM_CALLERS="false"
+    OBO_ALLOWED_CLIENT_IDS="${SPENDING_OBO_ALLOWED_CLIENT_IDS:-${OBO_ALLOWED_CLIENT_IDS}}"
     OBO_REQUIRED_SCOPES="${SPENDING_OBO_REQUIRED_SCOPES:-openid,https://www.googleapis.com/auth/userinfo.email,https://www.googleapis.com/auth/bigquery.readonly}"
     MOUNT_REVIEWER_SECRET="false"
     COMPONENT="spending-mcp"
@@ -55,11 +56,16 @@ case "${MODE}" in
     ;;
 esac
 
+if [[ -z "${OBO_ALLOWED_CLIENT_IDS//[,[:space:]]/}" ]]; then
+  echo "ERROR: OBO_ALLOWED_CLIENT_IDS (or SPENDING_OBO_ALLOWED_CLIENT_IDS for spending mode) is required for Cloud Run deploys." >&2
+  exit 1
+fi
+
 for val in "${COMMIT_SHA}" "${REGION}" "${SERVICE}" "${MODE}" "${SERVICE_ACCOUNT}" \
   "${ALLOW_HEADLESS_IAM_CALLERS}" "${SEC_EDGAR_USER_AGENT}" "${OBO_ALLOWED_CLIENT_IDS}" \
   "${OBO_REQUIRED_SCOPES}" "${MOUNT_REVIEWER_SECRET}" "${BIGQUERY_DATASET}" "${COMPONENT}"; do
-  if [[ "${val}" == *"|"* ]]; then
-    echo "ERROR: deploy_mcp.sh substitution values must not contain '|'." >&2
+  if [[ "${val}" == *"|"* || "${val}" == *$'\n'* || "${val}" == *$'\r'* ]]; then
+    echo "ERROR: deploy_mcp.sh substitution values must not contain '|' or newlines." >&2
     exit 1
   fi
 done

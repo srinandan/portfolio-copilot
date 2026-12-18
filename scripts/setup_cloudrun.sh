@@ -28,6 +28,18 @@ if [ -z "$PROJECT_ID" ]; then
   echo "Usage: $0 <PROJECT_ID> [REGION]" >&2
   exit 1
 fi
+if ! [[ "${PROJECT_ID}" =~ ^[a-z][a-z0-9-]{4,28}[a-z0-9]$ ]]; then
+  echo "ERROR: invalid PROJECT_ID '${PROJECT_ID}'." >&2
+  exit 1
+fi
+if ! [[ "${REGION}" =~ ^[a-z]+-[a-z]+[0-9]+$ ]]; then
+  echo "ERROR: invalid REGION '${REGION}'." >&2
+  exit 1
+fi
+if ! [[ "${BIGQUERY_DATASET}" =~ ^[A-Za-z0-9_]{1,128}$ ]]; then
+  echo "ERROR: invalid BIGQUERY_DATASET '${BIGQUERY_DATASET}'." >&2
+  exit 1
+fi
 
 bash "${SCRIPT_DIR}/setup_iam_roles.sh" "${PROJECT_ID}"
 

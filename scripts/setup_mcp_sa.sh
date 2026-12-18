@@ -26,6 +26,14 @@ if [[ -z "${PROJECT_ID}" ]]; then
   echo "Usage: $0 <PROJECT_ID> [--grant-dataset-only]" >&2
   exit 1
 fi
+if ! [[ "${PROJECT_ID}" =~ ^[a-z][a-z0-9-]{4,28}[a-z0-9]$ ]]; then
+  echo "ERROR: invalid PROJECT_ID '${PROJECT_ID}'." >&2
+  exit 1
+fi
+if ! [[ "${BIGQUERY_DATASET}" =~ ^[A-Za-z0-9_]{1,128}$ ]]; then
+  echo "ERROR: invalid BIGQUERY_DATASET '${BIGQUERY_DATASET}'." >&2
+  exit 1
+fi
 
 SPENDING_SA_NAME="portfolio-copilot-spending-sa"
 SPENDING_SA_EMAIL="${SPENDING_SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"

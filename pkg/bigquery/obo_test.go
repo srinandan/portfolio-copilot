@@ -121,27 +121,50 @@ func TestOBOClient_DryRunValidateSQL(t *testing.T) {
 
 	t.Run("accepts exact MaxBytesBilled boundary", func(t *testing.T) {
 		c, _ := newTestOBOClient(t, func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = w.Write([]byte(`{"statistics":{"query":{"statementType":"SELECT","totalBytesProcessed":"` + strconv.Itoa(MaxBytesBilled) + `"}}}`))
+			_, _ = w.Write([]byte(`{"statistics":{"query":{"statementType":"SELECT","referencedTables":[{"projectId":"test-project","datasetId":"portfolio_copilot","tableId":"checking_transactions"}],"totalBytesProcessed":"` + strconv.Itoa(MaxBytesBilled) + `"}}}`))
 		})
-		res, err := c.DryRunValidateSQL(t.Context(), "SELECT 1")
+		res, err := c.DryRunValidateSQL(t.Context(), "SELECT COUNT(*), SUM(amount * -1) FROM checking_transactions")
 		if err != nil || res.TotalBytesProcessed != MaxBytesBilled {
 			t.Fatalf("got res=%+v err=%v, want MaxBytesBilled", res, err)
 		}
 	})
 
-	t.Run("precheck rejects empty, semicolon, and EXTERNAL_QUERY without network call", func(t *testing.T) {
+	t.Run("precheck rejects empty, oversized, and disallowed SQL without network call", func(t *testing.T) {
 		var calls atomic.Int32
 		c, _ := newTestOBOClient(t, func(w http.ResponseWriter, _ *http.Request) {
 			calls.Add(1)
 			w.WriteHeader(http.StatusOK)
 		})
+		oversized := "SELECT amount FROM checking_transactions WHERE description = '" + strings.Repeat("a", maxSQLBytes) + "'"
 		for _, sql := range []string{
 			"",
 			"   ",
-			"SELECT 1; DROP TABLE checking_transactions",
-			"SELECT 1;",
-			"SELECT * FROM EXTERNAL_QUERY('conn', 'SELECT 1')",
-			"select * from external_query('conn', 'SELECT 1')",
+			oversized,
+			"SELECT amount FROM checking_transactions; DROP TABLE checking_transactions",
+			"SELECT amount FROM checking_transactions;",
+			"SELECT amount FROM EXTERNAL_QUERY('conn', 'SELECT 1')",
+			"select amount from external_query('conn', 'SELECT 1')",
+			"SELECT amount FROM EXTERNAL_OBJECT_TRANSFORM(TABLE checking_transactions, ['RESIZE'])",
+			"SELECT * FROM VECTOR_SEARCH(TABLE checking_transactions, 'emb', (SELECT 1))",
+			"SELECT table_name FROM INFORMATION_SCHEMA.TABLES",
+			"SELECT AI.GENERATE('hello')",
+			"SELECT ml . PREDICT(MODEL m, TABLE checking_transactions)",
+			"WITH RECURSIVE r AS (SELECT 1 AS n UNION ALL SELECT n+1 FROM r) SELECT n FROM r",
+			"WITH /* split */ RECURSIVE r AS (SELECT 1) SELECT 1 FROM r",
+			"SELECT x FROM UNNEST(GENERATE_ARRAY(1, 1000)) AS x",
+			"SELECT x FROM UNNEST(GENERATE_DATE_ARRAY('2026-01-01', '2026-12-31')) AS x",
+			"SELECT x FROM UNNEST(GENERATE_TIMESTAMP_ARRAY('2026-01-01', '2026-01-02', INTERVAL 1 SECOND)) AS x",
+			"SELECT REPEAT('a', 100000) FROM checking_transactions",
+			"SELECT a.amount FROM checking_transactions a CROSS JOIN checking_transactions b",
+			"SELECT user_id FROM checking_transactions",
+			"SELECT USER_EMAIL FROM checking_transactions",
+			"SELECT raw_category FROM checking_transactions",
+			"SELECT * FROM checking_transactions",
+			"SELECT /* split */ * FROM checking_transactions",
+			"SELECT DISTINCT * FROM checking_transactions",
+			"SELECT t.* FROM checking_transactions t",
+			"SELECT amount, t . * FROM checking_transactions t",
+			"SELECT `checking_transactions`.* FROM checking_transactions",
 		} {
 			if _, err := c.DryRunValidateSQL(t.Context(), sql); err == nil {
 				t.Errorf("expected precheck rejection for %q", sql)
@@ -152,8 +175,9 @@ func TestOBOClient_DryRunValidateSQL(t *testing.T) {
 		}
 	})
 
-	t.Run("rejects disallowed statement types, tables, routines, and byte counts", func(t *testing.T) {
+	t.Run("rejects disallowed statement types, tables, views, graphs, routines, and byte counts", func(t *testing.T) {
 		overCeiling := strconv.Itoa(MaxBytesBilled + 1)
+		validTable := `[{"projectId":"test-project","datasetId":"portfolio_copilot","tableId":"checking_transactions"}]`
 		cases := []struct {
 			name string
 			body string
@@ -165,42 +189,70 @@ func TestOBOClient_DryRunValidateSQL(t *testing.T) {
 			{"SCRIPT", `{"statistics":{"query":{"statementType":"SCRIPT","totalBytesProcessed":"0"}}}`},
 			{"EXPORT_DATA", `{"statistics":{"query":{"statementType":"EXPORT_DATA","totalBytesProcessed":"0"}}}`},
 			{"missing statistics.query", `{"statistics":{}}`},
+			{"empty referencedTables", `{"statistics":{"query":{"statementType":"SELECT","referencedTables":[],"totalBytesProcessed":"0"}}}`},
+			{"omitted referencedTables", `{"statistics":{"query":{"statementType":"SELECT","totalBytesProcessed":"0"}}}`},
+			{"multiple referencedTables", `{"statistics":{"query":{"statementType":"SELECT","referencedTables":[{"projectId":"test-project","datasetId":"portfolio_copilot","tableId":"checking_transactions"},{"projectId":"test-project","datasetId":"portfolio_copilot","tableId":"other"}],"totalBytesProcessed":"10"}}}`},
 			{"cross-project table", `{"statistics":{"query":{"statementType":"SELECT","referencedTables":[{"projectId":"other-proj","datasetId":"portfolio_copilot","tableId":"checking_transactions"}],"totalBytesProcessed":"10"}}}`},
 			{"cross-dataset table", `{"statistics":{"query":{"statementType":"SELECT","referencedTables":[{"projectId":"test-project","datasetId":"other_ds","tableId":"checking_transactions"}],"totalBytesProcessed":"10"}}}`},
 			{"bigquery-public-data", `{"statistics":{"query":{"statementType":"SELECT","referencedTables":[{"projectId":"bigquery-public-data","datasetId":"samples","tableId":"shakespeare"}],"totalBytesProcessed":"10"}}}`},
 			{"INFORMATION_SCHEMA", `{"statistics":{"query":{"statementType":"SELECT","referencedTables":[{"projectId":"test-project","datasetId":"portfolio_copilot","tableId":"INFORMATION_SCHEMA.TABLES"}],"totalBytesProcessed":"10"}}}`},
 			{"wrong table in same dataset", `{"statistics":{"query":{"statementType":"SELECT","referencedTables":[{"projectId":"test-project","datasetId":"portfolio_copilot","tableId":"other_table"}],"totalBytesProcessed":"10"}}}`},
-			{"referenced routine", `{"statistics":{"query":{"statementType":"SELECT","referencedRoutines":[{"projectId":"test-project","datasetId":"portfolio_copilot","routineId":"my_udf"}],"totalBytesProcessed":"10"}}}`},
-			{"exceeds MaxBytesBilled", `{"statistics":{"query":{"statementType":"SELECT","totalBytesProcessed":"` + overCeiling + `"}}}`},
-			{"negative bytes", `{"statistics":{"query":{"statementType":"SELECT","totalBytesProcessed":"-1"}}}`},
-			{"non-numeric bytes", `{"statistics":{"query":{"statementType":"SELECT","totalBytesProcessed":"abc"}}}`},
-			{"empty bytes", `{"statistics":{"query":{"statementType":"SELECT","totalBytesProcessed":""}}}`},
+			{"referenced routine", `{"statistics":{"query":{"statementType":"SELECT","referencedTables":` + validTable + `,"referencedRoutines":[{"projectId":"test-project","datasetId":"portfolio_copilot","routineId":"my_udf"}],"totalBytesProcessed":"10"}}}`},
+			{"referenced logical view", `{"statistics":{"query":{"statementType":"SELECT","referencedTables":` + validTable + `,"referencedLogicalViews":[{"projectId":"test-project","datasetId":"portfolio_copilot","tableId":"v_txns"}],"totalBytesProcessed":"10"}}}`},
+			{"referenced property graph", `{"statistics":{"query":{"statementType":"SELECT","referencedTables":` + validTable + `,"referencedPropertyGraphs":[{"projectId":"test-project","datasetId":"portfolio_copilot","propertyGraphId":"g"}],"totalBytesProcessed":"10"}}}`},
+			{"mlStatistics populated", `{"statistics":{"query":{"statementType":"SELECT","referencedTables":` + validTable + `,"mlStatistics":{"modelType":"LINEAR_REGRESSION"},"totalBytesProcessed":"10"}}}`},
+			{"genAiStats populated", `{"statistics":{"query":{"statementType":"SELECT","referencedTables":` + validTable + `,"genAiStats":{"numRows":1},"totalBytesProcessed":"10"}}}`},
+			{"externalServiceCosts populated", `{"statistics":{"query":{"statementType":"SELECT","referencedTables":` + validTable + `,"externalServiceCosts":[{"externalService":"vertex"}],"totalBytesProcessed":"10"}}}`},
+			{"exceeds MaxBytesBilled", `{"statistics":{"query":{"statementType":"SELECT","referencedTables":` + validTable + `,"totalBytesProcessed":"` + overCeiling + `"}}}`},
+			{"negative bytes", `{"statistics":{"query":{"statementType":"SELECT","referencedTables":` + validTable + `,"totalBytesProcessed":"-1"}}}`},
+			{"non-numeric bytes", `{"statistics":{"query":{"statementType":"SELECT","referencedTables":` + validTable + `,"totalBytesProcessed":"abc"}}}`},
+			{"empty bytes", `{"statistics":{"query":{"statementType":"SELECT","referencedTables":` + validTable + `,"totalBytesProcessed":""}}}`},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
 				c, _ := newTestOBOClient(t, func(w http.ResponseWriter, _ *http.Request) {
 					_, _ = w.Write([]byte(tc.body))
 				})
-				if _, err := c.DryRunValidateSQL(t.Context(), "SELECT 1"); err == nil {
+				_, err := c.DryRunValidateSQL(t.Context(), "SELECT amount FROM checking_transactions")
+				if err == nil {
 					t.Fatalf("expected error for %s", tc.name)
+				}
+				if strings.Contains(err.Error(), "test-project") || strings.Contains(err.Error(), "portfolio_copilot") {
+					t.Errorf("error leaked project or dataset identifier: %v", err)
 				}
 			})
 		}
 	})
 
-	t.Run("handles token source error and strips token from HTTP error", func(t *testing.T) {
-		c, _ := newTestOBOClient(t, func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(http.StatusForbidden)
-			_, _ = w.Write([]byte(`{"error":{"status":"PERMISSION_DENIED","message":"echo sa-dryrun-token"}}`))
-		})
-		_, err := c.DryRunValidateSQL(t.Context(), "SELECT 1")
-		if err == nil || strings.Contains(err.Error(), "sa-dryrun-token") {
-			t.Fatalf("expected sanitized error without token, got %v", err)
+	t.Run("sanitizes HTTP errors and collapses 4xx statuses during dryRun", func(t *testing.T) {
+		var msgs []string
+		for _, status := range []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound} {
+			c, _ := newTestOBOClient(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte(`{"error":{"status":"PERMISSION_DENIED","message":"echo sa-dryrun-token test-project.secret_ds"}}`))
+			})
+			_, err := c.DryRunValidateSQL(t.Context(), "SELECT amount FROM checking_transactions")
+			if err == nil {
+				t.Fatalf("status %d: expected error", status)
+			}
+			for _, secret := range []string{"sa-dryrun-token", "test-project", "secret_ds"} {
+				if strings.Contains(err.Error(), secret) {
+					t.Fatalf("status %d: error leaked %q: %v", status, secret, err)
+				}
+			}
+			msgs = append(msgs, err.Error())
+		}
+		if msgs[0] != msgs[1] || msgs[1] != msgs[2] {
+			t.Fatalf("expected uniform 4xx dryRun error message, got %v", msgs)
 		}
 
-		c.dryRunTokenSource = staticTokenSource{err: errors.New("adc failed")}
-		if _, err := c.DryRunValidateSQL(t.Context(), "SELECT 1"); err == nil {
-			t.Fatal("expected error when token source fails")
+		c, _ := newTestOBOClient(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		})
+		c.dryRunTokenSource = staticTokenSource{err: errors.New("adc failed detail")}
+		_, err := c.DryRunValidateSQL(t.Context(), "SELECT amount FROM checking_transactions")
+		if err == nil || strings.Contains(err.Error(), "adc failed detail") {
+			t.Fatalf("expected sanitized token source error, got %v", err)
 		}
 	})
 }
@@ -335,6 +387,48 @@ func TestOBOClient_ExecuteUserQuery(t *testing.T) {
 		defer cancel()
 		if _, err := c.ExecuteUserQuery(ctx, "user-tok", UserQueryRequest{SQL: "SELECT 1", Limit: 5}); err == nil {
 			t.Fatal("expected timeout error while polling")
+		}
+	})
+
+	t.Run("stops polling at maxPollAttempts and pins initial jobID and location", func(t *testing.T) {
+		var getCalls atomic.Int32
+		c, _ := newTestOBOClient(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost {
+				_, _ = w.Write([]byte(`{"jobComplete": false, "jobReference": {"jobId": "job-initial", "location": "US"}}`))
+				return
+			}
+			getCalls.Add(1)
+			if r.URL.Path != "/projects/test-project/queries/job-initial" || r.URL.Query().Get("location") != "US" {
+				t.Errorf("poll drifted from pinned job ref: path=%s loc=%s", r.URL.Path, r.URL.Query().Get("location"))
+			}
+			_, _ = w.Write([]byte(`{"jobComplete": false, "jobReference": {"jobId": "job-other", "location": "EU"}}`))
+		})
+		c.maxPollAttempts = 3
+		c.pollDelay = 0
+		if _, err := c.ExecuteUserQuery(t.Context(), "user-tok", UserQueryRequest{SQL: "SELECT 1", Limit: 5}); err == nil {
+			t.Fatal("expected error after exceeding poll attempts")
+		}
+		if getCalls.Load() != 3 {
+			t.Fatalf("getCalls = %d, want 3", getCalls.Load())
+		}
+	})
+
+	t.Run("sanitizes raw BigQuery HTTP error messages on query execution", func(t *testing.T) {
+		c, _ := newTestOBOClient(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":{"status":"PERMISSION_DENIED","message":"Access Denied: Table test-project:portfolio_copilot.checking_transactions for alice@example.com"}}`))
+		})
+		_, err := c.ExecuteUserQuery(t.Context(), "user-tok", UserQueryRequest{SQL: "SELECT 1", Limit: 5})
+		if err == nil {
+			t.Fatal("expected error")
+		}
+		if !strings.Contains(err.Error(), "permission denied") {
+			t.Errorf("expected generic permission denied category, got %v", err)
+		}
+		for _, leaked := range []string{"test-project", "portfolio_copilot", "alice@example.com"} {
+			if strings.Contains(err.Error(), leaked) {
+				t.Errorf("query error leaked %q: %v", leaked, err)
+			}
 		}
 	})
 
