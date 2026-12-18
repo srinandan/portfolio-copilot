@@ -1,7 +1,7 @@
 {
   "name": "Portfolio Reviewer",
   "description": "Independent read-only compliance reviewer that audits drafted rebalancing trade proposals against the user's active Investment Policy Statement and holdings, producing a structured pass/fail verdict.",
-  "version": "0.10.1",
+  "version": "0.10.2",
   "provider": {
     "organization": "Portfolio Copilot",
     "url": "https://github.com/srinandan/portfolio-copilot"
