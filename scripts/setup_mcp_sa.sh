@@ -140,6 +140,8 @@ fi
 # - portfolio_copilot_trace_writer: export distributed trace spans.
 # Explicitly NO Firestore writes, NO Secret Manager Alpaca keys, NO BigQuery roles
 # (BigQuery is accessed separately through portfolio-copilot-spending-mcp).
+# Decrypt-only roles/cloudkms.cryptoKeyDecrypter on user-broker-credentials is granted
+# by scripts/setup_kms.sh (and scripts/setup_copilot_bindings.sh) for per-user Alpaca quotes.
 echo "    Granting projects/${PROJECT_ID}/roles/portfolio_copilot_advisory_fs (default DB only) to ${SA_EMAIL}"
 gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
   --member="serviceAccount:${SA_EMAIL}" \

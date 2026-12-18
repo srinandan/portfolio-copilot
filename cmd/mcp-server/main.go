@@ -31,6 +31,7 @@ import (
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
+	"portfolio-copilot/pkg/alpaca"
 	"portfolio-copilot/pkg/bigquery"
 	"portfolio-copilot/pkg/market"
 	"portfolio-copilot/pkg/mcpserver"
@@ -66,6 +67,10 @@ func main() {
 		slog.Error("invalid MCP auth configuration", "mode", mode, "error", err)
 		os.Exit(1)
 	}
+	if err := validateAdvisoryMarketConfig(os.Getenv, mode); err != nil {
+		slog.Error("invalid MCP market data configuration", "mode", mode, "error", err)
+		os.Exit(1)
+	}
 
 	// Install W3C trace context propagator so incoming traceparent headers from
 	// agent-harness's loopback MCP proxy propagate into Firestore child spans.
@@ -76,6 +81,8 @@ func main() {
 
 	ctx := context.Background()
 	var readStore mcpserver.ReadStore
+	var brokerCreds mcpserver.BrokerCredentialReader
+	var brokerDecrypter mcpserver.BrokerCredentialDecrypter
 	var closeStore func() error
 	var spendingService mcpserver.SpendingQuerier
 	var fundamentals market.FundamentalsProvider
@@ -92,6 +99,7 @@ func main() {
 				slog.Warn("failed to initialize Firestore client; store-backed tools will return errors", "error", err)
 			} else {
 				readStore = client
+				brokerCreds = client
 				closeStore = client.Close
 				slog.Info("connected to read-only Firestore store", "project_id", projectID)
 			}
@@ -100,15 +108,18 @@ func main() {
 		}
 
 		allowMockFallback := allowMCPMockFallback(os.Getenv)
-		if strings.TrimSpace(os.Getenv("SEC_EDGAR_USER_AGENT")) != "" {
-			edgar := market.NewEdgarFundamentalsProvider(market.NewSECEdgarClient(market.SECEdgarConfig{}))
-			fundamentals = market.NewCachedFundamentalsProvider(edgar, market.NewInMemoryTTLCache(market.DefaultCacheTTL, nil))
-			slog.Info("configured cached SEC EDGAR fundamentals provider")
-		} else {
-			fundamentals = market.NewMockFundamentalsProvider(nil)
-			slog.Info("no SEC_EDGAR_USER_AGENT set; using MockFundamentalsProvider")
+		fundamentals, quotes = newAdvisoryMarketProviders(os.Getenv, allowMockFallback)
+		if kmsKeyName := strings.TrimSpace(os.Getenv("BROKER_KMS_KEY_NAME")); kmsKeyName != "" {
+			cipher, err := alpaca.NewCloudKMSCipher(ctx, kmsKeyName)
+			if err != nil {
+				slog.Error("failed to initialize Cloud KMS cipher for per-user Alpaca quotes", "error", err)
+				os.Exit(1)
+			}
+			brokerDecrypter = cipher
+			slog.Info("configured Cloud KMS cipher for per-user Alpaca quote credentials", "kms_key", kmsKeyName)
+		} else if !allowMockFallback {
+			slog.Warn("BROKER_KMS_KEY_NAME not set; per-user Alpaca quote lookup from Firestore is disabled")
 		}
-		quotes = market.NewAlpacaQuoteClient(market.AlpacaQuoteConfig{AllowMockFallback: allowMockFallback})
 	} else {
 		bqProjectID := firstNonEmpty(os.Getenv("BIGQUERY_PROJECT_ID"), os.Getenv("GOOGLE_CLOUD_PROJECT"), os.Getenv("PROJECT_ID"))
 		bqDataset := firstNonEmpty(os.Getenv("BIGQUERY_DATASET"), bigquery.DefaultDataset)
@@ -170,6 +181,8 @@ func main() {
 	srv := mcpserver.New(mcpserver.Dependencies{
 		Mode:                    mode,
 		Store:                   readStore,
+		BrokerCreds:             brokerCreds,
+		BrokerDecrypter:         brokerDecrypter,
 		SpendingService:         spendingService,
 		Fundamentals:            fundamentals,
 		Quotes:                  quotes,
@@ -248,6 +261,56 @@ func validateMCPAuthConfig(getenv func(string) string, mode mcpserver.Mode) erro
 		}
 	}
 	return nil
+}
+
+func validateAdvisoryMarketConfig(getenv func(string) string, mode mcpserver.Mode) error {
+	if mode != mcpserver.ModeAdvisory {
+		return nil
+	}
+	hasKey := strings.TrimSpace(getenv("ALPACA_API_KEY_ID")) != ""
+	hasSecret := strings.TrimSpace(getenv("ALPACA_API_SECRET")) != ""
+	if hasKey != hasSecret {
+		return fmt.Errorf("ALPACA_API_KEY_ID and ALPACA_API_SECRET must both be set or both be unset")
+	}
+	if kmsKey := strings.TrimSpace(getenv("BROKER_KMS_KEY_NAME")); kmsKey != "" {
+		if err := alpaca.ValidateKMSKeyName(kmsKey); err != nil {
+			return err
+		}
+	}
+	if strings.TrimSpace(getenv("K_SERVICE")) != "" && strings.TrimSpace(getenv("SEC_EDGAR_USER_AGENT")) == "" {
+		return fmt.Errorf("refusing to start advisory MCP on Cloud Run: SEC_EDGAR_USER_AGENT must be set (for example, \"PortfolioCopilot you@example.com\")")
+	}
+	return nil
+}
+
+func newAdvisoryMarketProviders(getenv func(string) string, allowMockFallback bool) (market.FundamentalsProvider, market.QuoteProvider) {
+	var fundamentals market.FundamentalsProvider
+	if ua := strings.TrimSpace(getenv("SEC_EDGAR_USER_AGENT")); ua != "" {
+		edgar := market.NewEdgarFundamentalsProvider(market.NewSECEdgarClient(market.SECEdgarConfig{UserAgent: ua}))
+		fundamentals = market.NewCachedFundamentalsProvider(edgar, market.NewInMemoryTTLCache(market.DefaultCacheTTL, nil))
+		slog.Info("configured cached SEC EDGAR fundamentals provider")
+	} else if !allowMockFallback {
+		slog.Warn("no SEC_EDGAR_USER_AGENT set; equity fundamentals disabled because mock fallback is off")
+	} else {
+		fundamentals = market.NewMockFundamentalsProvider(nil)
+		slog.Info("no SEC_EDGAR_USER_AGENT set; using MockFundamentalsProvider for local dev")
+	}
+
+	apiKey := strings.TrimSpace(getenv("ALPACA_API_KEY_ID"))
+	apiSecret := strings.TrimSpace(getenv("ALPACA_API_SECRET"))
+	if apiKey != "" && apiSecret != "" {
+		slog.Info("configured fallback Alpaca market-data quote credentials from env", "allow_mock_fallback", allowMockFallback)
+	} else if !allowMockFallback {
+		slog.Info("configured Alpaca quote client for per-user BYO credentials (mock fallback disabled)")
+	} else {
+		slog.Info("ALPACA_API_KEY_ID/ALPACA_API_SECRET not set; Alpaca quote client will fall back to mock prices for local dev")
+	}
+	quotes := market.NewAlpacaQuoteClient(market.AlpacaQuoteConfig{
+		APIKeyID:          apiKey,
+		APISecret:         apiSecret,
+		AllowMockFallback: allowMockFallback,
+	})
+	return fundamentals, quotes
 }
 
 func allowMCPMockFallback(getenv func(string) string) bool {

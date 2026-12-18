@@ -22,6 +22,7 @@ substitutions:
   _AGENT_IAP_AUDIENCE: ""
   _DOCUMENT_AI_PROCESSOR_ID: ""
   _DOCUMENT_AI_LOCATION: "us"
+  _SEC_EDGAR_USER_AGENT: ""
 
 steps:
   # 1. Pull previous image from Artifact Registry to use as build layer cache
@@ -55,6 +56,8 @@ steps:
   # Deploy unified web service to Cloud Run
   - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
     entrypoint: bash
+    env:
+      - 'SEC_EDGAR_USER_AGENT=${_SEC_EDGAR_USER_AGENT}'
     args:
       - '-c'
       - |
@@ -104,12 +107,20 @@ steps:
 
         PROJECT_NUMBER=$(gcloud projects describe "${PROJECT_ID}" --format='value(projectNumber)')
         IAP_JWT_AUDIENCE="/projects/$${PROJECT_NUMBER}/locations/${_REGION}/services/${_SERVICE}"
-        ENV_VARS="PROJECT_ID=${PROJECT_ID},FIRESTORE_PROJECT_ID=${PROJECT_ID},GOOGLE_CLOUD_PROJECT=${PROJECT_ID},OTEL_SERVICE_NAME=portfolio-copilot-frontend,REQUIRE_IAP=true,IAP_JWT_AUDIENCE=$${IAP_JWT_AUDIENCE},FORWARD_USER_ASSERTION=true"
+        if [[ "$${SEC_EDGAR_USER_AGENT:-}" == *"|"* || "$${SEC_EDGAR_USER_AGENT:-}" == *$$'\n'* || "$${SEC_EDGAR_USER_AGENT:-}" == *$$'\r'* ]]; then
+          echo "ERROR: _SEC_EDGAR_USER_AGENT must not contain '|' or newlines" >&2
+          exit 1
+        fi
+        # Use ^|^ delimiter so SEC_EDGAR_USER_AGENT values with commas stay a single env var.
+        ENV_VARS="^|^PROJECT_ID=${PROJECT_ID}|FIRESTORE_PROJECT_ID=${PROJECT_ID}|GOOGLE_CLOUD_PROJECT=${PROJECT_ID}|OTEL_SERVICE_NAME=portfolio-copilot-frontend|REQUIRE_IAP=true|IAP_JWT_AUDIENCE=$${IAP_JWT_AUDIENCE}|FORWARD_USER_ASSERTION=true"
+        if [ -n "$${SEC_EDGAR_USER_AGENT:-}" ]; then
+          ENV_VARS="$${ENV_VARS}|SEC_EDGAR_USER_AGENT=$${SEC_EDGAR_USER_AGENT}"
+        fi
         if [ -n "$${AGENT_URL}" ]; then
           echo "Deploying ${_SERVICE} with A2A AGENT_URL=$${AGENT_URL} (AGENT_AUTH_MODE=iap)"
-          ENV_VARS="$${ENV_VARS},AGENT_URL=$${AGENT_URL},AGENT_AUTH_MODE=iap"
+          ENV_VARS="$${ENV_VARS}|AGENT_URL=$${AGENT_URL}|AGENT_AUTH_MODE=iap"
           if [ -n "$${AGENT_IAP_AUDIENCE}" ]; then
-            ENV_VARS="$${ENV_VARS},AGENT_IAP_AUDIENCE=$${AGENT_IAP_AUDIENCE}"
+            ENV_VARS="$${ENV_VARS}|AGENT_IAP_AUDIENCE=$${AGENT_IAP_AUDIENCE}"
           fi
         else
           echo "WARN: no Cloud Run agent (${_AGENT_SERVICE}) found in ${_REGION};"
@@ -117,16 +128,16 @@ steps:
         fi
         if [ -n "$${REVIEWER_AGENT_URL}" ]; then
           echo "Deploying ${_SERVICE} with independent REVIEWER_AGENT_URL=$${REVIEWER_AGENT_URL}"
-          ENV_VARS="$${ENV_VARS},REVIEWER_AGENT_URL=$${REVIEWER_AGENT_URL}"
+          ENV_VARS="$${ENV_VARS}|REVIEWER_AGENT_URL=$${REVIEWER_AGENT_URL}"
         fi
         if [ -n "$${DOCUMENT_AI_PROCESSOR_ID}" ]; then
           echo "Deploying ${_SERVICE} with DOCUMENT_AI_PROCESSOR_ID=$${DOCUMENT_AI_PROCESSOR_ID} (location: ${_DOCUMENT_AI_LOCATION})"
-          ENV_VARS="$${ENV_VARS},DOCUMENT_AI_PROCESSOR_ID=$${DOCUMENT_AI_PROCESSOR_ID},DOCUMENT_AI_LOCATION=${_DOCUMENT_AI_LOCATION}"
+          ENV_VARS="$${ENV_VARS}|DOCUMENT_AI_PROCESSOR_ID=$${DOCUMENT_AI_PROCESSOR_ID}|DOCUMENT_AI_LOCATION=${_DOCUMENT_AI_LOCATION}"
         fi
         if gcloud kms keys describe user-broker-credentials --keyring=portfolio-copilot --location="${_REGION}" --project="${PROJECT_ID}" >/dev/null 2>&1; then
           BROKER_KMS_KEY_NAME="projects/${PROJECT_ID}/locations/${_REGION}/keyRings/portfolio-copilot/cryptoKeys/user-broker-credentials"
           echo "Deploying ${_SERVICE} with Cloud KMS key $${BROKER_KMS_KEY_NAME} for optional per-user Alpaca paper credentials"
-          ENV_VARS="$${ENV_VARS},BROKER_KMS_KEY_NAME=$${BROKER_KMS_KEY_NAME}"
+          ENV_VARS="$${ENV_VARS}|BROKER_KMS_KEY_NAME=$${BROKER_KMS_KEY_NAME}"
         fi
         DEPLOY_ARGS+=(--set-env-vars="$${ENV_VARS}")
 

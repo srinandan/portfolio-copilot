@@ -27,6 +27,7 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"portfolio-copilot/pkg/alpaca"
 	"portfolio-copilot/pkg/contracts"
 	"portfolio-copilot/pkg/market"
 )
@@ -382,6 +383,238 @@ func TestMCPReadOnlyTools(t *testing.T) {
 		tc3, _ := callToolAndDecode(t, failH, "get_portfolio_snapshot", map[string]any{"user_id": "demo_user"})
 		if !tc3.IsError {
 			t.Fatal("expected error when snapshot store fails")
+		}
+	})
+}
+
+type stubFundamentals struct {
+	snap *contracts.FundamentalsSnapshot
+	err  error
+}
+
+func (s stubFundamentals) GetFundamentals(_ context.Context, _ string) (*contracts.FundamentalsSnapshot, error) {
+	return s.snap, s.err
+}
+
+type stubQuotes struct {
+	price float64
+	err   error
+}
+
+func (s stubQuotes) GetQuote(_ context.Context, _ string) (float64, error) {
+	return s.price, s.err
+}
+
+func TestServer_AdvisoryFailClosedMarketData(t *testing.T) {
+	t.Setenv("ALPACA_API_KEY_ID", "")
+	t.Setenv("ALPACA_API_SECRET", "")
+
+	t.Run("EnforceOBOAuth does not install default mock providers", func(t *testing.T) {
+		srv := New(Dependencies{
+			Store:          newFakeReadStore(),
+			EnforceOBOAuth: true,
+			TokenVerifier: stubVerifier{tokens: map[string]CallerPrincipal{
+				"tok": {Sub: "demo_user", Email: "demo@example.com"},
+			}},
+		})
+		if srv.fundamentals != nil {
+			t.Fatalf("expected nil fundamentals when EnforceOBOAuth=true, got %T", srv.fundamentals)
+		}
+		if _, err := srv.computeAssessment(context.Background(), "NVDA"); err == nil {
+			t.Fatal("expected computeAssessment error when fundamentals provider is nil")
+		}
+	})
+
+	t.Run("draft_rebalance_action returns quote error instead of mock fallback", func(t *testing.T) {
+		srv := New(Dependencies{
+			Store:        newFakeReadStore(),
+			Fundamentals: market.NewMockFundamentalsProvider(nil),
+			Quotes:       stubQuotes{err: errors.New("alpaca credentials missing")},
+		})
+		tc, _ := callToolAndDecode(t, srv.Handler(), "draft_rebalance_action", map[string]any{
+			"user_id": "demo_user", "ticker": "NVDA", "side": "buy", "quantity": 5,
+		})
+		if !tc.IsError || !strings.Contains(tc.Content[0].Text, "alpaca credentials missing") {
+			t.Fatalf("expected quote error without mock fallback, got %+v", tc)
+		}
+	})
+
+	t.Run("computeAssessment applies live quote and omits price on quote error", func(t *testing.T) {
+		mockSnap, err := market.NewMockFundamentalsProvider(nil).GetFundamentals(context.Background(), "NVDA")
+		if err != nil {
+			t.Fatalf("build base snapshot: %v", err)
+		}
+		baseSnap := *mockSnap
+		baseSnap.LatestPriceUSD = nil
+		baseSnap.Source = contracts.FundamentalsSourceSECEdgar
+
+		withQuote := New(Dependencies{
+			Fundamentals: stubFundamentals{snap: &baseSnap},
+			Quotes:       stubQuotes{price: 142.5},
+		})
+		got, err := withQuote.computeAssessment(context.Background(), "NVDA")
+		if err != nil {
+			t.Fatalf("computeAssessment with live quote failed: %v", err)
+		}
+		if got.DCF == nil || got.DCF.CurrentPriceUSD == nil || *got.DCF.CurrentPriceUSD != 142.5 {
+			t.Fatalf("DCF.CurrentPriceUSD = %+v, want 142.5", got.DCF)
+		}
+		if got.DataSource != string(contracts.FundamentalsSourceSECEdgar) {
+			t.Fatalf("DataSource = %q, want sec_edgar", got.DataSource)
+		}
+
+		noQuote := New(Dependencies{
+			Fundamentals: stubFundamentals{snap: &baseSnap},
+			Quotes:       stubQuotes{err: errors.New("upstream 503")},
+		})
+		gotNoQuote, err := noQuote.computeAssessment(context.Background(), "NVDA")
+		if err != nil {
+			t.Fatalf("computeAssessment without quote failed: %v", err)
+		}
+		if gotNoQuote.DCF != nil && gotNoQuote.DCF.CurrentPriceUSD != nil {
+			t.Fatalf("expected nil DCF.CurrentPriceUSD when quote fails, got %v", *gotNoQuote.DCF.CurrentPriceUSD)
+		}
+	})
+}
+
+type stubBrokerCreds struct {
+	records map[string]*contracts.BrokerCredentialRecord
+	err     error
+}
+
+func (s stubBrokerCreds) GetBrokerCredentials(_ context.Context, userID string) (*contracts.BrokerCredentialRecord, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	rec, ok := s.records[userID]
+	if !ok {
+		return nil, status.Error(codes.NotFound, "not found")
+	}
+	return rec, nil
+}
+
+type stubBrokerDecrypter struct {
+	creds map[string]alpaca.Credentials
+	err   error
+}
+
+func (s stubBrokerDecrypter) Decrypt(_ context.Context, userID, ciphertextB64 string) (alpaca.Credentials, error) {
+	if s.err != nil {
+		return alpaca.Credentials{}, s.err
+	}
+	c, ok := s.creds[userID+":"+ciphertextB64]
+	if !ok {
+		return alpaca.Credentials{}, errors.New("aad mismatch")
+	}
+	return c, nil
+}
+
+type stubCredentialedQuotes struct {
+	fallbackPrice float64
+	fallbackErr   error
+	gotKey        string
+	gotSecret     string
+	byoPrice      float64
+	byoErr        error
+}
+
+func (s *stubCredentialedQuotes) GetQuote(_ context.Context, _ string) (float64, error) {
+	return s.fallbackPrice, s.fallbackErr
+}
+
+func (s *stubCredentialedQuotes) GetQuoteWithCredentials(_ context.Context, _, key, secret string) (float64, error) {
+	s.gotKey = key
+	s.gotSecret = secret
+	return s.byoPrice, s.byoErr
+}
+
+func TestServer_PerUserAlpacaQuoteCredentials(t *testing.T) {
+	credsStore := stubBrokerCreds{
+		records: map[string]*contracts.BrokerCredentialRecord{
+			"user_alice": {UserID: "user_alice", EncryptedPayload: "ct-alice"},
+			"user_bob":   {UserID: "user_bob", EncryptedPayload: "ct-bob"},
+		},
+	}
+	decrypter := stubBrokerDecrypter{
+		creds: map[string]alpaca.Credentials{
+			"user_alice:ct-alice": {APIKeyID: "PKALICE", APISecret: "SECALICE"},
+			"user_bob:ct-bob":     {APIKeyID: "PKBOB", APISecret: "SECBOB"},
+		},
+	}
+
+	t.Run("uses verified caller BYO Alpaca key for quotes", func(t *testing.T) {
+		q := &stubCredentialedQuotes{byoPrice: 188.25, fallbackErr: errors.New("must not use fallback")}
+		mockSnap, err := market.NewMockFundamentalsProvider(nil).GetFundamentals(context.Background(), "NVDA")
+		if err != nil {
+			t.Fatalf("build snapshot: %v", err)
+		}
+		baseSnap := *mockSnap
+		baseSnap.LatestPriceUSD = nil
+		baseSnap.Source = contracts.FundamentalsSourceSECEdgar
+
+		srv := New(Dependencies{
+			Fundamentals:    stubFundamentals{snap: &baseSnap},
+			Quotes:          q,
+			BrokerCreds:     credsStore,
+			BrokerDecrypter: decrypter,
+		})
+		ctx := withCallerPrincipal(context.Background(), CallerPrincipal{Sub: "user_alice", Email: "alice@example.com"})
+		got, err := srv.computeAssessment(ctx, "NVDA")
+		if err != nil {
+			t.Fatalf("computeAssessment failed: %v", err)
+		}
+		if q.gotKey != "PKALICE" || q.gotSecret != "SECALICE" {
+			t.Fatalf("used credentials (%q, %q), want Alice's key", q.gotKey, q.gotSecret)
+		}
+		if got.DCF == nil || got.DCF.CurrentPriceUSD == nil || *got.DCF.CurrentPriceUSD != 188.25 {
+			t.Fatalf("DCF.CurrentPriceUSD = %+v, want 188.25", got.DCF)
+		}
+	})
+
+	t.Run("falls back to default quote client when caller has no stored key", func(t *testing.T) {
+		q := &stubCredentialedQuotes{fallbackErr: errors.New("live market quote unavailable")}
+		srv := New(Dependencies{
+			Quotes:          q,
+			BrokerCreds:     credsStore,
+			BrokerDecrypter: decrypter,
+		})
+		ctx := withCallerPrincipal(context.Background(), CallerPrincipal{Sub: "user_unconnected"})
+		if _, err := srv.fetchQuoteForCaller(ctx, "NVDA"); err == nil || !strings.Contains(err.Error(), "live market quote unavailable") {
+			t.Fatalf("expected fallback error for unconnected user, got %v", err)
+		}
+	})
+
+	t.Run("fails closed without fallback when KMS decrypt or store read fails", func(t *testing.T) {
+		q := &stubCredentialedQuotes{fallbackPrice: 999.0}
+		ctx := withCallerPrincipal(context.Background(), CallerPrincipal{Sub: "user_alice"})
+
+		badDecrypt := New(Dependencies{
+			Quotes:          q,
+			BrokerCreds:     credsStore,
+			BrokerDecrypter: stubBrokerDecrypter{err: errors.New("kms denied")},
+		})
+		if _, err := badDecrypt.fetchQuoteForCaller(ctx, "NVDA"); err == nil || !strings.Contains(err.Error(), "could not be decrypted") {
+			t.Fatalf("expected decrypt error, got %v", err)
+		}
+
+		badStore := New(Dependencies{
+			Quotes:          q,
+			BrokerCreds:     stubBrokerCreds{err: errors.New("firestore unavailable")},
+			BrokerDecrypter: decrypter,
+		})
+		if _, err := badStore.fetchQuoteForCaller(ctx, "NVDA"); err == nil || !strings.Contains(err.Error(), "load Alpaca paper credentials") {
+			t.Fatalf("expected store read error, got %v", err)
+		}
+	})
+
+	t.Run("spending mode never retains broker credential reader or decrypter", func(t *testing.T) {
+		srv := New(Dependencies{
+			Mode:            ModeSpending,
+			BrokerCreds:     credsStore,
+			BrokerDecrypter: decrypter,
+		})
+		if srv.brokerCreds != nil || srv.brokerDecrypter != nil {
+			t.Fatalf("expected spending mode to drop brokerCreds and brokerDecrypter")
 		}
 	})
 }

@@ -415,7 +415,8 @@ else
   echo "==> Skipping Agent Registry binding ${SPENDING_BINDING_ID} (set SPENDING_AUTH_PROVIDER or MCP_AUTH_PROVIDER=<provider-id>)"
 fi
 
-echo "==> Granting Cloud KMS encrypt/decrypt access on user-broker-credentials to ${FRONTEND_SA}"
+echo "==> Granting Cloud KMS access on user-broker-credentials (encrypt/decrypt to ${FRONTEND_SA}, decrypt-only to advisory MCP SA)"
+ADVISORY_SA="portfolio-copilot-advisory-sa@${PROJECT_ID}.iam.gserviceaccount.com"
 if gcloud kms keys describe "user-broker-credentials" \
   --keyring="portfolio-copilot" \
   --location="${REGION}" \
@@ -428,8 +429,18 @@ if gcloud kms keys describe "user-broker-credentials" \
     --role="roles/cloudkms.cryptoKeyEncrypterDecrypter" \
     --quiet >/dev/null
   echo "    granted roles/cloudkms.cryptoKeyEncrypterDecrypter on user-broker-credentials to ${FRONTEND_SA}"
+  if gcloud iam service-accounts describe "${ADVISORY_SA}" --project="${PROJECT_ID}" >/dev/null 2>&1; then
+    gcloud kms keys add-iam-policy-binding "user-broker-credentials" \
+      --keyring="portfolio-copilot" \
+      --location="${REGION}" \
+      --project="${PROJECT_ID}" \
+      --member="serviceAccount:${ADVISORY_SA}" \
+      --role="roles/cloudkms.cryptoKeyDecrypter" \
+      --quiet >/dev/null
+    echo "    granted roles/cloudkms.cryptoKeyDecrypter on user-broker-credentials to ${ADVISORY_SA}"
+  fi
 else
-  echo "    NOTE: Cloud KMS key user-broker-credentials not found in ${REGION}; run ./scripts/setup_kms.sh ${PROJECT_ID} ${REGION} to enable optional per-user Alpaca paper execution."
+  echo "    NOTE: Cloud KMS key user-broker-credentials not found in ${REGION}; run ./scripts/setup_kms.sh ${PROJECT_ID} ${REGION} to enable optional per-user Alpaca paper execution and quote lookup."
 fi
 
 for LEGACY_BINDING in "${SERVICE_NAME}-bigquery" "${SERVICE_NAME}-mcp"; do

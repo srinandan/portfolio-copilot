@@ -8,7 +8,7 @@ Operational scripts for GCP provisioning, Cloud Run deployment, Agent Registry m
 |---|---|---|
 | [`setup_all.sh`](setup_all.sh) | Runs base GCP setup (secrets, BigQuery, Firestore, service accounts, Cloud KMS key, Document AI, Model Armor, and skill registration). | `./scripts/setup_all.sh <PROJECT_ID> <REGION>` |
 | [`setup_secrets.sh`](setup_secrets.sh) | Creates Secret Manager secrets (including `REVIEWER_SCOPE_HMAC_KEY` for scoped headless Reviewer calls). | `./scripts/setup_secrets.sh <PROJECT_ID>` |
-| [`setup_kms.sh`](setup_kms.sh) | Creates the regional Cloud KMS symmetric key (`portfolio-copilot/user-broker-credentials`) and grants `roles/cloudkms.cryptoKeyEncrypterDecrypter` strictly to `portfolio-copilot-frontend-sa` for optional per-user Alpaca paper keys. | `make setup-kms` |
+| [`setup_kms.sh`](setup_kms.sh) | Creates the regional Cloud KMS symmetric key (`portfolio-copilot/user-broker-credentials`), granting `roles/cloudkms.cryptoKeyEncrypterDecrypter` to `portfolio-copilot-frontend-sa` and decrypt-only `roles/cloudkms.cryptoKeyDecrypter` to `portfolio-copilot-advisory-sa` for per-user Alpaca paper keys. | `make setup-kms` |
 | [`setup_bigquery.sh`](setup_bigquery.sh) | Creates BigQuery dataset `portfolio_copilot` and table `checking_transactions`. | `./scripts/setup_bigquery.sh <PROJECT_ID>` |
 | [`setup_firestore.sh`](setup_firestore.sh) | Provisions the default Firestore database in Native mode. | `./scripts/setup_firestore.sh <PROJECT_ID> <REGION>` |
 | [`setup_cloudrun.sh`](setup_cloudrun.sh) | Creates `portfolio-copilot-frontend-sa` and grants its project roles. | `./scripts/setup_cloudrun.sh <PROJECT_ID> <REGION>` |
@@ -18,7 +18,7 @@ Operational scripts for GCP provisioning, Cloud Run deployment, Agent Registry m
 | [`setup_documentai.sh`](setup_documentai.sh) | Enables Document AI, grants frontend SA permissions, and resolves or creates the Form W-2 processor. | `./scripts/setup_documentai.sh <PROJECT_ID> <LOCATION>` |
 | [`setup_processor.go`](setup_processor.go) | Go helper that resolves or creates the Form W-2 Document AI processor ID. | `go run ./scripts/setup_processor.go -project=<PROJECT_ID> -location=<LOCATION>` |
 | [`setup_model_armor.sh`](setup_model_armor.sh) | Configures project Model Armor floor settings and the self-contained regional `portfolio-copilot` template (backed by a Cloud DLP inspect template). | `./scripts/setup_model_armor.sh [PROJECT_ID] [ENABLE_MODEL_ARMOR] [ENFORCEMENT_MODE]` |
-| [`setup_cloudbuild_triggers.sh`](setup_cloudbuild_triggers.sh) | Configures Developer Connect GitHub tag triggers for `advisory-mcp`, `spending-mcp`, `copilot`, `reviewer`, and `frontend` Cloud Build pipelines (requires `OBO_ALLOWED_CLIENT_IDS`). | `OBO_ALLOWED_CLIENT_IDS=... ./scripts/setup_cloudbuild_triggers.sh <PROJECT_ID> <REGION>` |
+| [`setup_cloudbuild_triggers.sh`](setup_cloudbuild_triggers.sh) | Configures Developer Connect GitHub tag triggers for `advisory-mcp`, `spending-mcp`, `copilot`, `reviewer`, and `frontend` Cloud Build pipelines (requires `OBO_ALLOWED_CLIENT_IDS` and `SEC_EDGAR_USER_AGENT`). | `OBO_ALLOWED_CLIENT_IDS=... SEC_EDGAR_USER_AGENT=... ./scripts/setup_cloudbuild_triggers.sh <PROJECT_ID> <REGION>` |
 | [`ensure_labels.sh`](ensure_labels.sh) | Audits (`--check`) or idempotently backfills `appid=portfolio-copilot` (removing legacy `app`, plus `component` on Cloud Run services) across all label-capable GCP resources. | `make audit-labels` / `make ensure-labels` |
 
 ## Deployments and Bindings

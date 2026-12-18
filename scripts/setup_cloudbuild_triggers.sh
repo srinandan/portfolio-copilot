@@ -45,6 +45,7 @@ PROJECT_ID="${1:-${PROJECT_ID:-}}"
 REGION="${2:-${REGION:-us-central1}}"
 OBO_ALLOWED_CLIENT_IDS="${OBO_ALLOWED_CLIENT_IDS:-}"
 SPENDING_OBO_ALLOWED_CLIENT_IDS="${SPENDING_OBO_ALLOWED_CLIENT_IDS:-${OBO_ALLOWED_CLIENT_IDS}}"
+SEC_EDGAR_USER_AGENT="${SEC_EDGAR_USER_AGENT:-}"
 
 if [ -z "$PROJECT_ID" ]; then
   PROJECT_ID="$(gcloud config get-value project 2>/dev/null || true)"
@@ -57,7 +58,11 @@ if [[ -z "${OBO_ALLOWED_CLIENT_IDS//[,[:space:]]/}" ]]; then
   echo "Error: OBO_ALLOWED_CLIENT_IDS is required (MCP servers fail closed on Cloud Run without it)." >&2
   exit 1
 fi
-for val in "${OBO_ALLOWED_CLIENT_IDS}" "${SPENDING_OBO_ALLOWED_CLIENT_IDS}" "${REGION}"; do
+if [[ -z "${SEC_EDGAR_USER_AGENT//[[:space:]]/}" ]]; then
+  echo "Error: SEC_EDGAR_USER_AGENT is required (for example, 'PortfolioCopilot you@example.com')." >&2
+  exit 1
+fi
+for val in "${OBO_ALLOWED_CLIENT_IDS}" "${SPENDING_OBO_ALLOWED_CLIENT_IDS}" "${SEC_EDGAR_USER_AGENT}" "${REGION}"; do
   if [[ "${val}" == *"|"* || "${val}" == *$'\n'* || "${val}" == *$'\r'* ]]; then
     echo "Error: trigger substitution values must not contain '|' or newlines." >&2
     exit 1
@@ -178,11 +183,11 @@ declare -A SERVICES=(
   ["frontend"]="frontend/cloudbuild.yaml"
 )
 declare -A SUBSTITUTIONS=(
-  ["advisory-mcp"]="^|^_REGION=${REGION}|_AR_REPO=${AR_REPO}|_COMMIT_SHA=\$SHORT_SHA|_MCP_MODE=advisory|_SERVICE=portfolio-copilot-advisory-mcp|_COMPONENT=advisory-mcp|_ALLOW_HEADLESS_IAM_CALLERS=true|_MOUNT_REVIEWER_SECRET=true|_OBO_ALLOWED_CLIENT_IDS=${OBO_ALLOWED_CLIENT_IDS}"
+  ["advisory-mcp"]="^|^_REGION=${REGION}|_AR_REPO=${AR_REPO}|_COMMIT_SHA=\$SHORT_SHA|_MCP_MODE=advisory|_SERVICE=portfolio-copilot-advisory-mcp|_COMPONENT=advisory-mcp|_ALLOW_HEADLESS_IAM_CALLERS=true|_MOUNT_REVIEWER_SECRET=true|_SEC_EDGAR_USER_AGENT=${SEC_EDGAR_USER_AGENT}|_OBO_ALLOWED_CLIENT_IDS=${OBO_ALLOWED_CLIENT_IDS}"
   ["spending-mcp"]="^|^_REGION=${REGION}|_AR_REPO=${AR_REPO}|_COMMIT_SHA=\$SHORT_SHA|_MCP_MODE=spending|_SERVICE=portfolio-copilot-spending-mcp|_SERVICE_ACCOUNT=${SPENDING_SA}|_COMPONENT=spending-mcp|_ALLOW_HEADLESS_IAM_CALLERS=false|_MOUNT_REVIEWER_SECRET=false|_OBO_ALLOWED_CLIENT_IDS=${SPENDING_OBO_ALLOWED_CLIENT_IDS}"
   ["copilot"]="_REGION=${REGION},_AR_REPO=${AR_REPO}"
   ["reviewer"]="_REGION=${REGION},_AR_REPO=${AR_REPO}"
-  ["frontend"]="_REGION=${REGION},_AR_REPO=${AR_REPO}"
+  ["frontend"]="^|^_REGION=${REGION}|_AR_REPO=${AR_REPO}|_SEC_EDGAR_USER_AGENT=${SEC_EDGAR_USER_AGENT}"
 )
 
 for SERVICE in advisory-mcp spending-mcp copilot reviewer frontend; do

@@ -52,6 +52,9 @@ import json, os, sys
 args = sys.argv[1:]
 with open(os.environ["STUB_LOG"], "a", encoding="utf-8") as f:
     f.write(json.dumps(["bq", *args]) + "\\n")
+if "--row_access_policies" in args:
+    print(os.environ.get("STUB_BQ_RAPS", '[{{"rowAccessPolicyReference": {{"policyId": "user_self_access"}}, "grantees": ["allAuthenticatedUsers"]}}]'))
+    sys.exit(0)
 print(os.environ.get("STUB_BQ_SHOW", '{{"labels": {{"appid": "portfolio-copilot"}}}}'))
 """
     curl_stub = f"""#!{sys.executable}
@@ -218,6 +221,8 @@ class CloudBuildMcpConfigTest(unittest.TestCase):
 
         self.assertIn("--concurrency=10", text)
         self.assertIn("--clear-secrets", text)
+        self.assertIn("advisory mode requires _SEC_EDGAR_USER_AGENT", text)
+        self.assertIn("BROKER_KMS_KEY_NAME=", text)
         self.assertNotIn("--max=1", text)
 
 
@@ -238,9 +243,87 @@ class DeployMcpScriptTest(unittest.TestCase):
                 self.assertIn("OBO_ALLOWED_CLIENT_IDS", res.stderr)
                 self.assertFalse(log_path.exists())
 
+    def test_advisory_requires_sec_edgar_user_agent_and_spending_omits_it(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir, log_path = make_stub_bin(Path(tmp))
+            base_env = {
+                "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                "HOME": tmp,
+                "STUB_LOG": str(log_path),
+                "STUB_BQ_SHOW": json.dumps({"etag": "etag-1", "access": []}),
+                "OBO_ALLOWED_CLIENT_IDS": "client-1.apps.googleusercontent.com",
+            }
+            missing = subprocess.run(
+                ["bash", str(SCRIPTS_DIR / "deploy_mcp.sh"), PROJECT_ID, "us-central1", "advisory"],
+                env=base_env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn("SEC_EDGAR_USER_AGENT", missing.stderr)
+            self.assertFalse(log_path.exists())
+
+            ok_adv = subprocess.run(
+                ["bash", str(SCRIPTS_DIR / "deploy_mcp.sh"), PROJECT_ID, "us-central1", "advisory"],
+                env={**base_env, "SEC_EDGAR_USER_AGENT": "PortfolioCopilot ops@example.com"},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(ok_adv.returncode, 0, f"advisory deploy_mcp.sh failed: {ok_adv.stderr}")
+            calls = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines() if line]
+            submit = [c for c in calls if c[:3] == ["gcloud", "builds", "submit"]]
+            self.assertEqual(len(submit), 1)
+            subs = next(arg for arg in submit[0] if arg.startswith("--substitutions="))
+            self.assertIn("_SEC_EDGAR_USER_AGENT=PortfolioCopilot ops@example.com", subs)
+
+            log_path.unlink()
+            ok_spend = subprocess.run(
+                ["bash", str(SCRIPTS_DIR / "deploy_mcp.sh"), PROJECT_ID, "us-central1", "spending"],
+                env=base_env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(ok_spend.returncode, 0, f"spending deploy_mcp.sh failed: {ok_spend.stderr}")
+            calls = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines() if line]
+            submit = [c for c in calls if c[:3] == ["gcloud", "builds", "submit"]]
+            subs = next(arg for arg in submit[0] if arg.startswith("--substitutions="))
+            self.assertIn("_SEC_EDGAR_USER_AGENT=|", subs)
+
+
+class SetupKmsScriptTest(unittest.TestCase):
+    def test_grants_encrypt_decrypt_to_frontend_and_decrypt_only_to_advisory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir, log_path = make_stub_bin(Path(tmp))
+            env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "HOME": tmp, "STUB_LOG": str(log_path)}
+            res = subprocess.run(
+                ["bash", str(SCRIPTS_DIR / "setup_kms.sh"), PROJECT_ID, "us-central1"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, f"setup_kms.sh failed: {res.stderr}")
+            calls = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines() if line]
+            bindings = [c for c in calls if c[:4] == ["gcloud", "kms", "keys", "add-iam-policy-binding"]]
+            self.assertEqual(len(bindings), 2)
+            by_member = {
+                next(a.split("=", 1)[1] for a in c if a.startswith("--member=")): next(a.split("=", 1)[1] for a in c if a.startswith("--role="))
+                for c in bindings
+            }
+            self.assertEqual(
+                by_member,
+                {
+                    f"serviceAccount:portfolio-copilot-frontend-sa@{PROJECT_ID}.iam.gserviceaccount.com": "roles/cloudkms.cryptoKeyEncrypterDecrypter",
+                    f"serviceAccount:portfolio-copilot-advisory-sa@{PROJECT_ID}.iam.gserviceaccount.com": "roles/cloudkms.cryptoKeyDecrypter",
+                },
+            )
+
 
 class CloudBuildTriggersScriptTest(unittest.TestCase):
-    def test_requires_obo_allowed_client_ids_and_defines_split_mcp_triggers(self) -> None:
+    def test_requires_obo_and_sec_edgar_and_defines_split_mcp_triggers(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             bin_dir, log_path = make_stub_bin(Path(tmp))
             env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "HOME": tmp, "STUB_LOG": str(log_path)}
@@ -255,6 +338,17 @@ class CloudBuildTriggersScriptTest(unittest.TestCase):
             self.assertIn("OBO_ALLOWED_CLIENT_IDS", res.stderr)
             self.assertFalse(log_path.exists())
 
+            res_edgar = subprocess.run(
+                ["bash", str(SCRIPTS_DIR / "setup_cloudbuild_triggers.sh"), PROJECT_ID, "us-central1"],
+                env={**env, "OBO_ALLOWED_CLIENT_IDS": "client-1.apps.googleusercontent.com"},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(res_edgar.returncode, 0)
+            self.assertIn("SEC_EDGAR_USER_AGENT", res_edgar.stderr)
+            self.assertFalse(log_path.exists())
+
         text = (SCRIPTS_DIR / "setup_cloudbuild_triggers.sh").read_text(encoding="utf-8")
         self.assertIn('["advisory-mcp"]', text)
         self.assertIn('["spending-mcp"]', text)
@@ -264,6 +358,7 @@ class CloudBuildTriggersScriptTest(unittest.TestCase):
         self.assertIn("_OBO_ALLOWED_CLIENT_IDS=${SPENDING_OBO_ALLOWED_CLIENT_IDS}", text)
         self.assertIn("_ALLOW_HEADLESS_IAM_CALLERS=false", text)
         self.assertIn("_MOUNT_REVIEWER_SECRET=false", text)
+        self.assertIn("_SEC_EDGAR_USER_AGENT=${SEC_EDGAR_USER_AGENT}", text)
 
 
 if __name__ == "__main__":
