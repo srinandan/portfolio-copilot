@@ -1,13 +1,7 @@
 # ADR-0022: Intent-driven skill planning — semantic search, an in-process planner skill, and self-describing manifests
 
 ## Status
-**Accepted — implemented.** The core pipeline (Retrieve → Plan → Resolve →
-Schedule) ships: self-describing manifests, the deterministic resolver +
-scheduler, registry-sourced manifest retrieval, the in-process policy (structured
-predicates + keyword intent), and the `PLAN_CONSTRUCTED` audit + UI plan
-pre-render. Semantic-search retrieval and the optional LLM prune are deferred
-behind the retrieval/policy interfaces, to enable when catalog size or observed
-over-selection warrant. See the companion design doc §7 for the phase-to-PR map.
+**Superseded by [ADR-0034](0034-agent-harness-cloud-run-and-go-core.md) and [ADR-0036](0036-two-agent-a2a-streaming-and-go-hitl-gate.md).** Originally accepted and implemented; preserved on branch `agent-runtime` (`v0.5-agent-runtime-archive`). `agent-harness` discovers `SKILL.md` bundles directly from Agent Registry without sibling `manifest.json` files (removed in Issue #485), and the Go BFF enforces the Reviewer and HITL gates fail-closed.
 
 Refines [ADR-0004](0004-dynamic-planning-over-fixed-pipeline.md): it makes
 0004's "the planner composes its own plan from what it finds" concrete, and
