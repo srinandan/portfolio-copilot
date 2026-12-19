@@ -110,6 +110,6 @@ make load-testdata
 - Use conventional commits (`feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `chore:`).
 - Do not hardcode personal GCP project IDs, project numbers, or environment-specific Cloud Run URLs in Dockerfiles, Cloud Build configs, scripts, docs, or PR descriptions. Parameterize via `${PROJECT_ID}`, build args, or environment variables.
 - Do not commit secrets, tokens, or credentials; use Secret Manager or `0600` temporary `--flags-file` inputs.
-- Ensure each skill in `/skills` has valid YAML frontmatter, no `TODO` markers, and a valid `manifest.json` (`id` field) before registering in Agent Registry.
+- Ensure each skill in `/skills` has valid YAML frontmatter and no `TODO` markers before registering in Agent Registry.
 - Use the single `appid=portfolio-copilot` label (plus `component` on Cloud Run services) on label-capable GCP resources; do not add a legacy `app` label ([ADR-0044](docs/adr/0044-minimal-custom-iam-roles-and-appid-labeling.md)).
 - Keep all portfolio, HITL, and audit-log writes (Firestore `(default)` database) and brokerage calls (Alpaca paper trading) inside the trusted Go BFF (`frontend/server/`). Both agent services and `portfolio-copilot-advisory-mcp` remain read-only against `(default)`; `portfolio-copilot-agent` may persist ephemeral sandbox workspace files only in a dedicated named Firestore database (`agent-workspaces`) isolated via a database-scoped IAM Condition.

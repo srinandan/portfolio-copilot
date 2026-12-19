@@ -15,23 +15,11 @@ This directory holds the 8 runtime skills registered in Agent Registry (`global`
 | [`equity-research/`](equity-research/) | Evaluates single-stock valuation using SEC EDGAR XBRL fundamentals and market quotes (read-only). |
 | [`suitability/`](suitability/) | Combines equity valuation with the active IPS and holdings into an advisory buy/add/hold/trim/avoid recommendation. |
 
-## Skill Manifests
+## Skill Format and Validation
 
-Each skill directory includes a `SKILL.md` with YAML frontmatter and a sibling `manifest.json` declaring its `id`, `summary`, inputs, outputs, and compliance metadata:
+Each skill directory contains a `SKILL.md` with YAML frontmatter (`name` and `description`, used by `scripts/register_skill.sh` when creating or updating the Agent Registry resource) and a golden `*.evalset.json` fixture.
 
-```json
-{
-  "id": "action-drafting",
-  "summary": "Drafts a single compliant rebalancing trade from portfolio drift and the active policy.",
-  "applies_when": "The user asks to rebalance, trade, buy, sell, or act on portfolio drift.",
-  "requires": ["drift_report", "active_ips", "holdings"],
-  "optional": ["research_briefs"],
-  "produces": ["proposed_action"],
-  "parallelizable": false
-}
-```
-
-CI validates frontmatter, manifest `id` presence, and absence of `TODO` markers on changes under `skills/` (see `.github/workflows/skill-evals.yml`).
+CI validates `SKILL.md` frontmatter, absence of `TODO` markers, and `.evalset.json` JSON syntax on changes under `skills/` (see `.github/workflows/skill-evals.yml`).
 
 ## Registration and Lifecycle
 

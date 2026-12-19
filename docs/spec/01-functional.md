@@ -63,7 +63,7 @@ Validates drafted trade proposals against the active IPS and concentration limit
 
 ## Skills and Governance
 
-- Skills follow the Agent Skills format (`SKILL.md` with YAML frontmatter plus a sibling `manifest.json`).
+- Skills follow the Agent Skills format (`SKILL.md` with YAML frontmatter).
 - Skills live in Agent Registry (`agentregistry.googleapis.com`), supporting live revocation via `targetState` ([ADR-0006](../adr/0006-agent-registry-api-alignment.md)).
 - Audit log entries in Firestore record actor, skill version, reviewer task ID, trace ID, and human decision.
 

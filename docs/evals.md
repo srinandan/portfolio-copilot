@@ -8,8 +8,7 @@ When a pull request touches `skills/`, `.github/workflows/skill-evals.yml` runs 
 
 1. Verifies each `SKILL.md` begins with valid YAML frontmatter.
 2. Fails if any `SKILL.md` contains unresolved `TODO` markers.
-3. Verifies each sibling `manifest.json` parses cleanly and defines a non-empty `id`.
-4. Validates all `.evalset.json` fixture files as well-formed JSON.
+3. Validates all `.evalset.json` fixture files as well-formed JSON.
 
 ## EvalSet Fixtures
 

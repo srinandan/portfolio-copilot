@@ -43,7 +43,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Validate runtime skills, manifests, evalsets, and agent profiles
+      - name: Validate runtime skills, evalsets, and agent profiles
         run: |
           python3 - <<'PY'
           import json
@@ -62,14 +62,6 @@ jobs:
                   errors.append(f"{skill_md}: missing YAML frontmatter")
               if "TODO" in text:
                   errors.append(f"{skill_md}: contains TODO marker")
-              manifest = skill_dir / "manifest.json"
-              if manifest.exists():
-                  try:
-                      data = json.loads(manifest.read_text(encoding="utf-8"))
-                      if not data.get("id"):
-                          errors.append(f"{manifest}: missing id")
-                  except Exception as exc:
-                      errors.append(f"{manifest}: invalid JSON ({exc})")
               for evalset in skill_dir.glob("*.evalset.json"):
                   try:
                       json.loads(evalset.read_text(encoding="utf-8"))
@@ -86,5 +78,5 @@ jobs:
               for e in errors:
                   print(f"ERROR: {e}", file=sys.stderr)
               sys.exit(1)
-          print("All runtime skills, manifests, evalsets, and agent profiles validated cleanly.")
+          print("All runtime skills, evalsets, and agent profiles validated cleanly.")
           PY
